@@ -45,6 +45,10 @@ export interface RowConfigProps {
   view: 'summary' | 'page'
   form?: ConfigPageForm | undefined
   t?: (key: string) => string
+  /** 表单有未保存草稿时通知外层（抽屉用于关闭前确认）。 */
+  onDirtyChange?: (dirty: boolean) => void
+  /** 保存请求进行中时通知外层（抽屉据此暂时禁用关闭）。 */
+  onSavingChange?: (saving: boolean) => void
 }
 
 /** Client 侧 Cordis 上下文里我们真正用到的那部分。 */

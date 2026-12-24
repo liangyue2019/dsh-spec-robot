@@ -1,5 +1,5 @@
 /**
- * 「机器人设置」右侧抽屉：从问题面板右上角的齿轮按钮打开。
+ * 「QQ 机器人设置」右侧抽屉：从问题面板右上角的齿轮按钮打开。
  *
  * 数据来自客户端 `configForms` 服务（Host settings 文档的投影），与插件管理页里
  * `plugins.row.config` 用的是同一份表单和同一个写入通道，只是入口不同。
@@ -60,9 +60,20 @@ export default function SettingsDrawer(props: { ctx?: ClientContext; open: boole
   const [service, setService] = useState<ConfigFormsLike | undefined>(() => readService(ctx))
   const [form, setForm] = useState<ConfigFormLike | undefined>(undefined)
   const [snapshot, setSnapshot] = useState<ConfigFormSnapshot>(LOADING)
+  const [dirty, setDirty] = useState(false)
+  const [saving, setSaving] = useState(false)
 
-  /** 关闭：内部不持有状态，统一交回面板。 */
-  const close = useCallback(() => { onClose() }, [onClose])
+  /** 关闭：有未保存草稿时先确认，确认放弃后再交回面板。 */
+  const close = useCallback(() => {
+    // 保存请求已发出就不能真正撤回；保存中暂时不允许关闭，避免误导。
+    if (saving) return
+    if (dirty && typeof window !== 'undefined') {
+      const discard = window.confirm('有尚未保存的修改，关闭后将放弃这些修改。确定关闭吗？')
+      if (!discard) return
+    }
+    setDirty(false)
+    onClose()
+  }, [dirty, onClose, saving])
 
   useEffect(() => {
     if (!open || service) return
@@ -113,32 +124,44 @@ export default function SettingsDrawer(props: { ctx?: ClientContext; open: boole
       width={460}
       open={open}
       onClose={close}
-      maskClosable
+      maskClosable={!saving}
+      keyboard={!saving}
       closable={false}
-      styles={{ body: { padding: '4px 18px 28px' } }}
+      destroyOnHidden
+      styles={{ body: { padding: '4px 18px 0' } }}
       title={(
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ flex: 1, fontSize: 14, fontWeight: 600 }}>机器人设置</span>
-          <Button type="text" size="small" icon={<CloseOutlined />} title="关闭" aria-label="关闭" onClick={close} />
+          <span style={{ flex: 1, fontSize: 14, fontWeight: 600 }}>QQ 机器人设置</span>
+          <Button
+            type="text"
+            size="small"
+            icon={<CloseOutlined />}
+            title="关闭"
+            aria-label="关闭"
+            disabled={saving}
+            onClick={close}
+          />
         </div>
       )}
       footer={(
         <div style={{ textAlign: 'right' }}>
-          <Button size="small" onClick={close}>关闭</Button>
+          <Button size="small" disabled={saving} onClick={close}>关闭</Button>
         </div>
       )}
     >
-      <p style={{ ...mutedStyle, margin: '0 0 14px' }}>
-        改动即时生效；凭据（AppID / AppSecret）与 HTTP 路由需要重载插件。
-      </p>
       {service === undefined ? (
-        <p style={mutedStyle}>正在等待设置服务…（依赖插件管理页提供的 configForms 服务）</p>
+        <p style={{ ...mutedStyle, margin: '0 0 24px' }}>正在等待设置服务…（依赖插件管理页提供的 configForms 服务）</p>
       ) : form === undefined ? (
-        <p style={mutedStyle}>
+        <p style={{ ...mutedStyle, margin: '0 0 24px' }}>
           读不到 `qq-bot` 的设置命名空间。通常意味着 Host 侧的 Config 尚未声明 volatile 字段，或插件刚改完还没重载。
         </p>
       ) : (
-        <ConfigPanel view="page" form={pageForm} />
+        <ConfigPanel
+          view="page"
+          form={pageForm}
+          onDirtyChange={setDirty}
+          onSavingChange={setSaving}
+        />
       )}
     </Drawer>
   )

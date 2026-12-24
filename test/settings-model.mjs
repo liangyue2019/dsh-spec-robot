@@ -1,0 +1,116 @@
+/**
+ * 设置表单结构/纯逻辑测试，不依赖浏览器或 React。
+ * 运行：node test/settings-model.mjs
+ */
+import assert from 'node:assert/strict'
+import {
+  asLines,
+  CONFIG_GROUPS,
+  isFieldVisible,
+  parseLines,
+  readPath,
+  SETTINGS_TABS,
+  summarizeSettingsTabs,
+  tabForPath,
+  validateSettings,
+  valuesEqual,
+} from '../src/client/configModel.ts'
+
+const checks = []
+function check(name, fn) { checks.push([name, fn]) }
+const valueOf = (values) => (path) => values[path]
+
+check('三个设置 tab 的顺序与名称固定', () => {
+  assert.deepEqual(
+    SETTINGS_TABS.map((tab) => [tab.key, tab.label]),
+    [['bot', '机器人接入'], ['issues', '问题记录'], ['autofix', '自动修复']],
+  )
+})
+
+check('每个字段只属于一个 tab，三块分别有 4 / 7 / 11 个字段', () => {
+  const paths = []
+  const counts = { bot: 0, issues: 0, autofix: 0 }
+  for (const group of CONFIG_GROUPS) {
+    for (const field of group.fields) {
+      paths.push(field.path)
+      counts[group.tab] += 1
+      assert.equal(tabForPath(field.path), group.tab, `${field.path} 的 tab 归属不一致`)
+    }
+  }
+  assert.equal(new Set(paths).size, paths.length, '字段路径不应重复')
+  assert.deepEqual(counts, { bot: 4, issues: 7, autofix: 11 })
+})
+
+check('自动修复的两个条件必填项只在对应条件下报错', () => {
+  assert.deepEqual(validateSettings(valueOf({})), {})
+  assert.deepEqual(
+    validateSettings(valueOf({ 'autoFix.enabled': true, 'autoFix.repoUrl': '   ' })),
+    { 'autoFix.repoUrl': '启用流水线时必须填写仓库地址' },
+  )
+  assert.deepEqual(
+    validateSettings(valueOf({ 'autoFix.enabled': true, 'autoFix.repoUrl': 'git@example.com:o/r.git' })),
+    {},
+  )
+  assert.deepEqual(
+    validateSettings(valueOf({ 'autoFix.enabled': false, 'autoFix.deployRef': 'tag-pattern' })),
+    { 'autoFix.tagPattern': '选择「按 tag 正则匹配」时必须填写正则' },
+  )
+  assert.deepEqual(
+    validateSettings(valueOf({
+      'autoFix.enabled': false,
+      'autoFix.deployRef': 'tag-pattern',
+      'autoFix.tagPattern': '^v\\d+\\.\\d+\\.\\d+$',
+    })),
+    {},
+  )
+})
+
+check('Tag 正则字段随草稿里的版本来源立即显示或隐藏', () => {
+  const tagPattern = CONFIG_GROUPS
+    .flatMap((group) => group.fields)
+    .find((field) => field.path === 'autoFix.tagPattern')
+  assert.ok(tagPattern, '缺少 Tag 正则字段定义')
+  assert.equal(isFieldVisible(tagPattern, valueOf({ 'autoFix.deployRef': 'latest-tag' })), false)
+  assert.equal(isFieldVisible(tagPattern, valueOf({ 'autoFix.deployRef': 'tag-pattern' })), true)
+})
+
+check('tab 上的未保存数量与校验错误按字段路径汇总', () => {
+  const states = summarizeSettingsTabs(
+    ['appId', 'replyPrefix', 'autoFix.repoUrl'],
+    { 'autoFix.repoUrl': '启用流水线时必须填写仓库地址' },
+  )
+  assert.deepEqual(states, {
+    bot: { dirty: 2, invalid: false },
+    issues: { dirty: 0, invalid: false },
+    autofix: { dirty: 1, invalid: true },
+  })
+})
+
+check('草稿值与宿主值一致时不算未保存（数组按内容比较）', () => {
+  assert.equal(valuesEqual('abc', 'abc'), true)
+  assert.equal(valuesEqual('abc', 'abcd'), false)
+  assert.equal(valuesEqual(['bug', 'optimization'], ['bug', 'optimization']), true)
+  assert.equal(valuesEqual(['bug'], ['bug', 'optimization']), false)
+  assert.equal(valuesEqual(['bug'], 'bug'), false)
+  assert.equal(valuesEqual(true, true), true)
+})
+
+check('路径读写与列表字段转换保持原语义', () => {
+  assert.equal(readPath({ autoFix: { repoUrl: 'git@example.com:o/r.git' } }, 'autoFix.repoUrl'), 'git@example.com:o/r.git')
+  assert.equal(readPath(null, 'autoFix.repoUrl'), undefined)
+  assert.equal(asLines(['bug', 'optimization']), 'bug\noptimization')
+  assert.deepEqual(parseLines('bug, optimization\nbug\n\n'), ['bug', 'optimization'])
+})
+
+let failed = 0
+for (const [name, fn] of checks) {
+  try {
+    await fn()
+    console.log(`PASS  ${name}`)
+  } catch (error) {
+    failed += 1
+    console.log(`FAIL  ${name}\n      ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+console.log(`\n${checks.length - failed}/${checks.length} passed`)
+process.exit(failed === 0 ? 0 : 1)

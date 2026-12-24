@@ -109,7 +109,9 @@ QQBOT_CLIENT_SECRET=你的AppSecret
 | `pnpm build` | Vite 构建 → 包装 → `dist/client.js`（约 254 KiB） |
 | `pnpm typecheck` | `tsc --noEmit` |
 
-源码在 `src/client/`：`index.tsx`（插件入口、两个插槽注册）、`IssuePanel.tsx`（antd 面板）、`types.ts`。
+源码在 `src/client/`：`index.tsx`（插件入口、两个插槽注册）、`IssuePanel.tsx`（antd 面板）、`ConfigPanel.tsx`（三 tab 设置表单）、`configModel.ts`（配置分组与纯逻辑）、`SettingsDrawer.tsx`（设置抽屉）、`types.ts`。
+
+设置表单分「机器人接入 / 问题记录 / 自动修复」三个 tab，但共用同一份草稿与保存入口；修改先留在草稿中（tab 上有未保存/校验提示点），点击底部保存后才提交。`pnpm test` 同时运行 Host 冒烟测试和设置模型测试。
 
 ### 打包器与体积
 

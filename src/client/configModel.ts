@@ -1,0 +1,276 @@
+/**
+ * 设置表单的结构与纯逻辑：字段分组、tab 归属、可见性与校验。
+ *
+ * 单独放在这里，既不依赖 React / antd，也方便离线测试。
+ * 字段结构与 Host 的 Config schema 一一对应。
+ */
+
+export type FieldType = 'text' | 'secret' | 'number' | 'switch' | 'select' | 'lines' | 'paragraph'
+
+export interface FieldSpec {
+  /** 配置路径，点号分隔，相对于插件行 config 的根。 */
+  path: string
+  label: string
+  type: FieldType
+  hint?: string
+  placeholder?: string
+  options?: { value: string; label: string }[]
+  /** 仅在另一个字段等于某值时显示（条件展示，不改变存储）。 */
+  visibleWhen?: { path: string; equals: string }
+  /** 保存后需要重载插件才会生效。 */
+  reloadRequired?: boolean
+}
+
+export interface GroupSpec {
+  /** 所属 tab。 */
+  tab: SettingsTabKey
+  /** tab 内的小组标题。 */
+  title: string
+  fields: FieldSpec[]
+}
+
+export type SettingsTabKey = 'bot' | 'issues' | 'autofix'
+
+export interface SettingsTabSpec {
+  key: SettingsTabKey
+  label: string
+  /** 每个 tab 顶部的一行说明。 */
+  description: string
+}
+
+export const SETTINGS_TABS: SettingsTabSpec[] = [
+  {
+    key: 'bot',
+    label: '机器人接入',
+    description: '连接 QQ 与群聊的基础设置。凭据保存后需要重载插件才会生效。',
+  },
+  {
+    key: 'issues',
+    label: '问题记录',
+    description: '决定群消息如何被识别为问题、如何回复，以及问题保存在哪里。',
+  },
+  {
+    key: 'autofix',
+    label: '自动修复',
+    description: '配置自动分析与修复流水线。自动分析是只读的；修复仍需在问题卡片上手动触发。',
+  },
+]
+
+export const CONFIG_GROUPS: GroupSpec[] = [
+  {
+    tab: 'bot',
+    title: '凭据',
+    fields: [
+      {
+        path: 'appId',
+        label: 'AppID',
+        type: 'text',
+        placeholder: '留空则读 QQBOT_APP_ID 或 .env',
+        hint: '优先级：这里填的 > 进程环境变量 > .env 文件。',
+        reloadRequired: true,
+      },
+      {
+        path: 'clientSecret',
+        label: 'AppSecret',
+        type: 'secret',
+        placeholder: '留空则读 QQBOT_CLIENT_SECRET 或 .env',
+        hint: '会以明文写进 profile 的 cordis.patch.yml，更稳妥的做法仍然是用 .env。',
+        reloadRequired: true,
+      },
+    ],
+  },
+  {
+    tab: 'bot',
+    title: '群聊',
+    fields: [
+      { path: 'allowedGroups', label: '群白名单', type: 'lines', hint: '一行一个 group_openid；留空表示不限制。' },
+      { path: 'replyPrefix', label: '回复前缀', type: 'text' },
+    ],
+  },
+  {
+    tab: 'issues',
+    title: '识别与模型',
+    fields: [
+      { path: 'issueMode', label: '记录问题', type: 'switch', hint: '关闭后只聊天，不判定问题。' },
+      { path: 'provider', label: '大模型 provider', type: 'text', placeholder: '留空用 DSH 当前默认模型', hint: '分类用的模型；与 id 成对填写才生效。' },
+      { path: 'model', label: '大模型 id', type: 'text', placeholder: '例如 deepseek-flash', hint: '改动即时生效。' },
+      { path: 'issueKinds', label: '问题类型', type: 'lines', hint: '一行一个，例如 bug / optimization。' },
+    ],
+  },
+  {
+    tab: 'issues',
+    title: '回复与存储',
+    fields: [
+      { path: 'defaultReply', label: '默认回复', type: 'paragraph', hint: '未判定为问题时的回复；清空后回退到内置文案。' },
+      { path: 'issueStorePath', label: '问题库路径', type: 'text', hint: '留空用 DSH_HOME/qq-bot/issues.json。' },
+      { path: 'issueRoute', label: 'HTTP 路由', type: 'text' },
+    ],
+  },
+  {
+    tab: 'autofix',
+    title: '开关与分析',
+    fields: [
+      {
+        path: 'autoFix.enabled',
+        label: '启用流水线',
+        type: 'switch',
+        hint: '启用后才能运行自动分析与修复；启用时仓库地址必填。自动分析只读，修复仍需手动触发。',
+      },
+      {
+        path: 'autoFix.autoAnalyze',
+        label: '自动分析',
+        type: 'select',
+        options: [
+          { value: 'all', label: '全部问题（默认）' },
+          { value: 'high-bug', label: '仅高优先级 BUG' },
+          { value: 'off', label: '关闭（只手动）' },
+        ],
+        hint: '新登记的问题是否自动开始只读分析。',
+      },
+      {
+        path: 'autoFix.maxConcurrent',
+        label: '自动分析并发上限',
+        type: 'number',
+        hint: '同时运行多少条自动分析，默认 1；手动分析和修复不计入。',
+      },
+    ],
+  },
+  {
+    tab: 'autofix',
+    title: '代码来源',
+    fields: [
+      { path: 'autoFix.repoUrl', label: '仓库地址', type: 'text', placeholder: 'git@github.com:owner/repo.git', hint: '启用流水线时必填；SSH 或 HTTPS 地址。' },
+      { path: 'autoFix.baseBranch', label: '基线分支', type: 'text', placeholder: '留空读 origin/HEAD（通常 main）' },
+      {
+        path: 'autoFix.deployRef',
+        label: '版本来源',
+        type: 'select',
+        options: [
+          { value: 'latest-tag', label: '主分支最新 tag（默认）' },
+          { value: 'latest-commit', label: '主分支最新提交' },
+          { value: 'tag-pattern', label: '按 tag 正则匹配' },
+        ],
+        hint: '决定从哪个版本切出工作区。',
+      },
+      {
+        path: 'autoFix.tagPattern',
+        label: 'Tag 正则',
+        type: 'text',
+        placeholder: '例如 ^v\\d+\\.\\d+\\.\\d+$',
+        visibleWhen: { path: 'autoFix.deployRef', equals: 'tag-pattern' },
+        hint: '只在「按 tag 正则匹配」时生效，取匹配到的最新一个。',
+      },
+    ],
+  },
+  {
+    tab: 'autofix',
+    title: '交付与运行',
+    fields: [
+      {
+        path: 'autoFix.prMode',
+        label: 'PR 方式',
+        type: 'select',
+        options: [
+          { value: 'gh', label: 'gh 命令行' },
+          { value: 'api', label: 'GitHub REST API' },
+          { value: 'compare-link', label: '只推送 + 比对链接' },
+        ],
+      },
+      { path: 'autoFix.testCommand', label: '测试命令', type: 'text', placeholder: 'pnpm test', hint: '留空表示没有可跑的测试，复现只能人工。' },
+      { path: 'autoFix.mirrorDir', label: '镜像目录', type: 'text' },
+      { path: 'autoFix.worktreeRoot', label: '工作区根目录', type: 'text' },
+    ],
+  },
+]
+
+const TAB_BY_PATH = new Map<string, SettingsTabKey>(
+  CONFIG_GROUPS.flatMap((group) => group.fields.map((field) => [field.path, group.tab] as const)),
+)
+
+/** 某个配置字段属于哪个 tab；未知路径返回 undefined。 */
+export function tabForPath(path: string): SettingsTabKey | undefined {
+  return TAB_BY_PATH.get(path)
+}
+
+/** 按点号路径读取嵌套值。 */
+export function readPath(source: unknown, path: string): unknown {
+  return path.split('.').reduce<unknown>((acc, key) => {
+    if (acc === null || acc === undefined || typeof acc !== 'object') return undefined
+    return (acc as Record<string, unknown>)[key]
+  }, source)
+}
+
+/** 列表型字段：一行一个（也接受逗号分隔）。 */
+export function asLines(value: unknown): string {
+  return Array.isArray(value) ? value.join('\n') : typeof value === 'string' ? value : ''
+}
+
+/** 文本还原为数组，去掉空行与重复。 */
+export function parseLines(text: string): string[] {
+  const items = text
+    .split(/[\n,]/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+  return [...new Set(items)]
+}
+
+/** 条件字段是否应该显示。传入 valueOf 是为了让草稿里的选择也能立即影响可见性。 */
+export function isFieldVisible(field: FieldSpec, valueOf: (path: string) => unknown): boolean {
+  return field.visibleWhen === undefined || valueOf(field.visibleWhen.path) === field.visibleWhen.equals
+}
+
+/** 比较宿主值与草稿值；列表字段按内容比较，避免仅仅点过输入框就算未保存。 */
+export function valuesEqual(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true
+  if (!Array.isArray(left) || !Array.isArray(right)) return false
+  return left.length === right.length && left.every((item, index) => valuesEqual(item, right[index]))
+}
+
+/**
+ * 校验跨字段依赖。传入取值函数，以便同时覆盖宿主快照和本地草稿。
+ * 返回 path -> 错误文案；空对象表示通过。
+ */
+export function validateSettings(valueOf: (path: string) => unknown): Record<string, string> {
+  const errors: Record<string, string> = {}
+  const autoFixEnabled = valueOf('autoFix.enabled') === true
+  const repoUrl = valueOf('autoFix.repoUrl')
+  const deployRef = valueOf('autoFix.deployRef')
+  const tagPattern = valueOf('autoFix.tagPattern')
+
+  if (autoFixEnabled && (typeof repoUrl !== 'string' || repoUrl.trim().length === 0)) {
+    errors['autoFix.repoUrl'] = '启用流水线时必须填写仓库地址'
+  }
+  if (deployRef === 'tag-pattern'
+    && (typeof tagPattern !== 'string' || tagPattern.trim().length === 0)) {
+    errors['autoFix.tagPattern'] = '选择「按 tag 正则匹配」时必须填写正则'
+  }
+  return errors
+}
+
+export interface TabIndicatorState {
+  /** 该 tab 中已修改但尚未保存的字段数。 */
+  dirty: number
+  /** 该 tab 中是否有未完成的必填项。 */
+  invalid: boolean
+}
+
+/** 汇总每个 tab 的未保存数量与校验错误，用于 tab 上的 Orange/Red 提示点。 */
+export function summarizeSettingsTabs(
+  dirtyPaths: readonly string[],
+  fieldErrors: Record<string, string>,
+): Record<SettingsTabKey, TabIndicatorState> {
+  const result: Record<SettingsTabKey, TabIndicatorState> = {
+    bot: { dirty: 0, invalid: false },
+    issues: { dirty: 0, invalid: false },
+    autofix: { dirty: 0, invalid: false },
+  }
+  for (const path of dirtyPaths) {
+    const tab = tabForPath(path)
+    if (tab !== undefined) result[tab].dirty += 1
+  }
+  for (const path of Object.keys(fieldErrors)) {
+    const tab = tabForPath(path)
+    if (tab !== undefined) result[tab].invalid = true
+  }
+  return result
+}

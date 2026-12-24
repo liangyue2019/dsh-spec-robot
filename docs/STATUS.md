@@ -126,7 +126,12 @@ export function volatileForm(schema) {
   `settings/document-updated` 重新解析，所以热更新对闭包立即生效。
 - `ConfigPanel` 只渲染 `form.state.value` 里存在的字段，避免对未投影字段写回空值。
 
-表单现有四组：**凭据 / 连接与网关 / 问题面板 / 自动修复流水线**。
+表单按任务分成三个 tab：**机器人接入 / 问题记录 / 自动修复**（配置元数据在
+`src/client/configModel.ts`）。三个 tab 共用一份草稿、revision 和底部保存栏；
+有未保存改动、必填项未补齐时，tab 标题分别显示橙色/红色提示点。点击保存时若有
+必填错误，会切到对应 tab 并聚焦/滚动到第一个出错字段。抽屉关闭前若有草稿会确认，
+保存请求进行中会暂时禁用关闭，避免误以为能撤销已经发出的写入。
+
 「会话」整组已移除（2026-12-08）：默认 `issueMode=true` 时插件走 `triage()` →
 `ctx.llm.stream()` 分类，**不创建任何 Agent 会话**，所以 `agentPreset`/`workspace`/
 `runTimeoutSeconds`/`sessionIdleMinutes`/`maxSessions`/`enableTools` 全部空转；
@@ -226,5 +231,4 @@ export function volatileForm(schema) {
 抽屉的关闭控件是**自绘**的：`closable={false}` + 标题栏里自己的 × 按钮 + 底部「关闭」。
 原因：antd 内置的 × 在宿主页面里点了没反应（未定位到根因），自绘节点使用同一个 `onClose` 回调，
 另外留了底部按钮作为第二条路径。
-
 
