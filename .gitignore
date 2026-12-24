@@ -1,4 +1,6 @@
-﻿.env
+.env
 node_modules/
 dist/vite/
 dist/client.bundle.cjs
+__pycache__/
+*.pyc
