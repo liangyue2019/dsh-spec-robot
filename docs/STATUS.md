@@ -1,11 +1,16 @@
 # 项目状态交接（STATUS）
 
 > 给未来的自己或新会话看：读完这一页就能接手，不必回溯长对话。
-> 最后更新：2026-12-08
+> 最后更新：2026-12-24
 
 ## 一句话
 
 DSH 插件 `qq-bot`：把 QQ 官方机器人接进 DeepSeek Harness，群消息经分类后登记为「问题」，在 DSH 侧栏面板查看。
+
+## 研发流程（SDD）
+
+本仓库已接入 Spec Kit 1.5.1（DSH 集成）。SDD 会话须在 `qq-bot/` 仓库根打开；流程、命令与文档分工见
+[SDD-WORKFLOW.md](SDD-WORKFLOW.md)，原则见 `.specify/memory/constitution.md`。功能类改动先走 `/speckit-specify`。
 
 ## 仓库与目录
 
@@ -15,13 +20,15 @@ DSH 插件 `qq-bot`：把 QQ 官方机器人接进 DeepSeek Harness，群消息�
 
 ```
 qq-bot/
-├─ index.js            Host 插件（零 @deepseek-ai 依赖，纯 ESM JS）
-├─ src/client/         面板源码：index.tsx / IssuePanel.tsx / types.ts
+├─ index.js            Host 插件（纯 ESM JS；唯一 @deepseek-ai 依赖是公开的 schemastery）
+├─ src/client/         面板与设置源码：index.tsx / IssuePanel.tsx / ConfigPanel.tsx / SettingsDrawer.tsx / configModel.ts / types.ts
 ├─ build.mjs           Vite 构建 → 包装成 lazy-CJS 工厂
 ├─ vite.config.mjs     Vite 库模式配置
-├─ dist/client.js      产物（已提交，约 233 KiB）
-├─ test/smoke.mjs      15 条离线冒烟测试（无网络）
-└─ docs/DETAIL.md      插件详情页
+├─ dist/client.js      产物（已提交，约 582 KiB）
+├─ test/               smoke.mjs 15 条冒烟测试 + settings-model.mjs 7 条设置模型测试（无网络）
+├─ .specify/           SDD 宪法、模板与脚本（Python 变体）
+├─ .dsh/skills/        Spec Kit agent skills（DSH 集成）
+└─ docs/               DETAIL.md 插件详情、STATUS.md 本页、SDD-WORKFLOW.md 研发流程
 ```
 
 ## 关键契约（踩过坑，别改错）
@@ -43,7 +50,7 @@ qq-bot/
 
 ## 验证状态
 
-已验证：网关连接（ready）、图片下载、引用提取、分类与 BUG 纠正规则、面板插槽注册、构建守卫、15 条测试。
+已验证：网关连接（ready）、图片下载、引用提取、分类与 BUG 纠正规则、面板插槽注册、构建守卫、22 条测试。
 
 未验证：面板视觉渲染（我看不到页面）、长文本分段上限的实际表现、`RESUME` 断线续传（未实现）。
 
@@ -68,8 +75,9 @@ qq-bot/
 
 ```bash
 cd D:/PycharmProjects/pm-robot/qq-bot
-node build.mjs          # 构建（需先 pnpm install）
-node test/smoke.mjs     # 测试
+pnpm build              # 构建（需先 pnpm install）
+pnpm test               # 22 条离线测试（smoke + settings-model）
+pnpm typecheck          # 类型检查
 git push                # 仓库级 core.sshCommand 已指向系统 ssh
 ```
 
@@ -81,7 +89,7 @@ git push                # 仓库级 core.sshCommand 已指向系统 ssh
   key = `@local/dsh-plugin-qq-bot#qq-bot`。入口：**Plugins → 本插件 → qq-bot 行 → 配置**。
 - 表单用 antd `Input` / `Input.Password` / `Input.TextArea` / `Select` / `InputNumber` / `Switch`，
   外层自带 `ConfigProvider`（zhCN + 与面板一致的色板；本包的 antd 是内置的，拿不到宿主的 Provider）。
-  代价：面板产物 233 → **477 KiB**（rc-select / rc-input-number 及其图标占大头）。
+  代价：面板产物 233 → **582 KiB**（rc-select / rc-input-number 及其图标占大头）。
 - `vite.config.mjs` 的 `define` 除 `process.env.NODE_ENV` 外，还必须替换裸 `process.env`
   （个别 rc-* 依赖留着 `typeof process < "u" && process.env` 的死代码，否则构建守卫会拒绝产物）。
 - 保存走 `form.mutate(ops, revision)`。字段**没有**用 `.volatile()`，所以保存会重启插件、网关短暂重连。
@@ -95,7 +103,7 @@ git push                # 仓库级 core.sshCommand 已指向系统 ssh
   群里 `allowedGroups` 之外的消息同样静默丢弃。需要临时启用单聊时，在 profile 的
   `cordis.patch.yml` 里写 `respondToC2C: true` 并重载插件。
 
-已验证：Config 被 Host 识别（`status: schema`）、空配置与非法枚举的校验行为、15/15 测试通过、网关 ready。
+已验证：Config 被 Host 识别（`status: schema`）、空配置与非法枚举的校验行为、22/22 测试通过、网关 ready。
 未验证：配置页的视觉与保存交互（需要刷新页面后人工确认）。
 
 ## 关键约束：设置表单只显示 volatile 字段
@@ -231,4 +239,3 @@ export function volatileForm(schema) {
 抽屉的关闭控件是**自绘**的：`closable={false}` + 标题栏里自己的 × 按钮 + 底部「关闭」。
 原因：antd 内置的 × 在宿主页面里点了没反应（未定位到根因），自绘节点使用同一个 `onClose` 回调，
 另外留了底部按钮作为第二条路径。
-

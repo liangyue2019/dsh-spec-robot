@@ -2,6 +2,15 @@
 
 QQ 官方机器人 ↔ DeepSeek Harness 的桥接插件。设计说明与配置项见 [docs/DETAIL.md](docs/DETAIL.md)。
 
+## 研发流程（SDD）
+
+本仓库采用 Spec Kit（`specify-cli 1.5.1`，DSH 集成）做规格驱动开发：非平凡变更先写规格与验收标准，
+再规划、拆任务、实现并用测试与收敛检查验证。skills 位于 `.dsh/skills/`，在仓库根打开 DSH 会话后使用
+`/speckit-*`。
+
+- 原则与硬约束：[.specify/memory/constitution.md](.specify/memory/constitution.md)
+- 日常流程、命令与文档分工：[docs/SDD-WORKFLOW.md](docs/SDD-WORKFLOW.md)
+
 ## 目录结构
 
 ```
@@ -87,7 +96,7 @@ QQBOT_CLIENT_SECRET=你的AppSecret
 已验证（本机）：
 
 - `node --check index.js` 语法通过
-- 离线冒烟测试 10/10（`node test/smoke.mjs`）
+- 离线冒烟测试 15/15（`node test/smoke.mjs`），设置模型测试 7/7（`node test/settings-model.mjs`）
 - 安装后 `application: applied`，插件行已挂载
 - 用指向本地不可达端口的临时探针配置，确认 `qq_send` / `qq_bot_status` 真的出现在工具表——说明插件被加载且注册成功
 - 覆盖行 id `qq-bot` 生效
@@ -106,7 +115,7 @@ QQBOT_CLIENT_SECRET=你的AppSecret
 | 命令 | 作用 |
 | --- | --- |
 | `pnpm install` | 安装 antd / vite / typescript |
-| `pnpm build` | Vite 构建 → 包装 → `dist/client.js`（约 254 KiB） |
+| `pnpm build` | Vite 构建 → 包装 → `dist/client.js`（当前约 582 KiB） |
 | `pnpm typecheck` | `tsc --noEmit` |
 
 源码在 `src/client/`：`index.tsx`（插件入口、两个插槽注册）、`IssuePanel.tsx`（antd 面板）、`ConfigPanel.tsx`（三 tab 设置表单）、`configModel.ts`（配置分组与纯逻辑）、`SettingsDrawer.tsx`（设置抽屉）、`types.ts`。
@@ -125,6 +134,8 @@ QQBOT_CLIENT_SECRET=你的AppSecret
 | antd 全量（Card + Typography 等） | 494.7 KiB | 161.4 KiB | 134.0 KiB |
 | 去掉 Card / Typography，卡片手写 | 253.5 KiB | 83.0 KiB | 69.6 KiB |
 | 修正 `process.env` 替换后（dev 分支被摇掉） | **233.3 KiB** | **77.4 KiB** | **65.2 KiB** |
+
+> 当前产物（含三 tab 设置面板）约 **582 KiB**，为 `pnpm build` 的输出；上表是更早阶段的体积记录，gzip/brotli 未重测。
 
 ### 构建陷阱：Vite 库模式的 `process.env.NODE_ENV`
 
@@ -248,8 +259,8 @@ define: { 'process.env.NODE_ENV': '"production"' }
 
 **工程**
 
-- 零依赖纯 JS，不 import `@deepseek-ai/*`
-- 12 条离线冒烟测试（`node test/smoke.mjs`）
+- Host 为纯 ESM JavaScript；唯一 `@deepseek-ai/*` 运行时依赖是随 npm 发布的 `@deepseek-ai/schemastery`
+- 15 条离线冒烟测试（`node test/smoke.mjs`）+ 7 条设置模型测试（`node test/settings-model.mjs`）
 - 插件清单、原创图标、中英双语 locale、详情页
 
 ## 尚未实现
@@ -265,7 +276,7 @@ define: { 'process.env.NODE_ENV': '"production"' }
 
 ## 实现要点
 
-- **零依赖**：不 import 任何 `@deepseek-ai/*` 包，避免本地 bundle 的模块解析问题。工具定义直接写原始 JSON Schema（与 `defineTool` 编译产物同形），参数校验在插件内完成。
+- **少依赖**：不 import DSH 内部实现包，避免本地 bundle 的模块解析问题；唯一的 `@deepseek-ai/*` 运行时依赖是公开的 `@deepseek-ai/schemastery`（供 `Config` schema）。工具定义直接写原始 JSON Schema（与 `defineTool` 编译产物同形），参数校验在插件内完成。
 - **出站 WebSocket**：取 `access_token` → 取网关地址 → `HELLO` → `IDENTIFY` → 心跳 → 分发事件；断线指数退避重连。
 - **一个 QQ 会话一个 Agent 会话**：`group:<openid>` / `c2c:<openid>` 映射到 DSH Session，串行执行，空闲回收。
 - **被动回复**：用事件 ID 作为 `msg_id`，分段发送，最多 5 段。
