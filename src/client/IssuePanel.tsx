@@ -2,7 +2,13 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { Alert, Button, Card, Empty, Image, Segmented, Space, Spin, Tag } from 'antd'
 import { SettingOutlined } from '@ant-design/icons'
 import SettingsDrawer from './SettingsDrawer'
-import { panelActions, pipelineStatusLabel, verificationVerdictLabel } from './pipelineView'
+import {
+  briefFeatures,
+  panelActions,
+  pipelineStatusLabel,
+  sddChangesForDisplay,
+  verificationVerdictLabel,
+} from './pipelineView'
 import type {
   AnalysisPlan,
   AnalysisSpec,
@@ -248,16 +254,48 @@ function VerificationBlock({ verification }: { verification: VerificationResult 
   )
 }
 
-/** 流水线结论：默认折叠成一段摘要，可展开看全文、相关文件与步骤。 */
+/** 分析简述：默认可见的分析结果、方向与 feature 路径；候选只展示、不当作授权目标。 */
+function BriefBlock({ pipeline }: { pipeline: IssuePipeline }) {
+  const brief = briefFeatures(pipeline)
+  if (!brief.analysis && !brief.direction && brief.features.length === 0 && brief.candidates.length === 0) return null
+  return (
+    <div style={{ marginTop: 6, fontSize: 12, lineHeight: 1.6, color: INK }}>
+      {brief.analysis ? <div><b>分析结果：</b>{brief.analysis}</div> : null}
+      {brief.direction ? <div><b>方向：</b>{brief.direction}</div> : null}
+      {brief.features.length > 0 ? (
+        <div style={{ marginTop: 2 }}>
+          <b>feature 路径：</b>
+          {brief.features.map((feature) => (
+            <div key={`${feature.action}-${feature.path}`} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Tag color={feature.action === 'create' ? 'green' : 'blue'} style={{ marginInlineEnd: 0 }}>{feature.label}</Tag>
+              <code style={{ wordBreak: 'break-all' }}>{feature.path}</code>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {brief.candidates.length > 0 ? (
+        <div style={{ marginTop: 2 }}>
+          <b>候选（未确定，非授权目标）：</b>{brief.candidates.join('、')}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+/** 流水线结论：分析简述默认可见，分析详情可展开；旧 001 记录保持旧摘要展示。 */
 function PipelineBlock({ pipeline }: { pipeline: IssuePipeline }) {
   const [open, setOpen] = useState(false)
+  const [detailsOpen, setDetailsOpen] = useState(false)
   const meta = PIPELINE_META[pipeline.status] ?? { label: pipelineStatusLabel(pipeline.status), color: 'default' }
+  const hasBrief = Boolean(pipeline.brief)
   const analysisText = (pipeline.summary ?? '').trim()
   const fixText = (pipeline.fixSummary ?? '').trim()
   const text = [analysisText, fixText].filter(Boolean).join('\n\n') || (pipeline.error ?? '').trim()
   const limit = 140
   const collapsible = text.length > limit
   const hasFix = Boolean(pipeline.fixBranch || pipeline.fixCommitShort || pipeline.prUrl)
+  const sddChanges = sddChangesForDisplay(pipeline)
+  const sddViolations = Array.isArray(pipeline.sddViolations) ? pipeline.sddViolations : []
   return (
     <div style={{ border: `1px solid ${BORDER}`, borderRadius: 6, padding: '8px 10px', background: '#fafbfc' }}>
       <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
@@ -265,7 +303,7 @@ function PipelineBlock({ pipeline }: { pipeline: IssuePipeline }) {
         {pipeline.ref ? <Muted size={11}>版本 {pipeline.ref}</Muted> : null}
         {pipeline.sessionId ? <Muted size={11}>会话 {pipeline.sessionId.slice(0, 14)}…</Muted> : null}
         <span style={{ flex: 1 }} />
-        {collapsible ? (
+        {!hasBrief && collapsible ? (
           <Button
             type="link"
             size="small"
@@ -276,13 +314,33 @@ function PipelineBlock({ pipeline }: { pipeline: IssuePipeline }) {
           </Button>
         ) : null}
       </div>
-      {text.length > 0 ? (
+      {!hasBrief && text.length > 0 ? (
         <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 6, whiteSpace: 'pre-wrap', color: INK }}>
           {open || !collapsible ? text : `${text.slice(0, limit)}…`}
         </div>
       ) : null}
-      {pipeline.error && text !== pipeline.error.trim() ? (
+      {hasBrief && fixText.length > 0 ? (
+        <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 6, whiteSpace: 'pre-wrap', color: INK }}>
+          {fixText}
+        </div>
+      ) : null}
+      {pipeline.error && (hasBrief || text !== pipeline.error.trim()) ? (
         <div style={{ fontSize: 12, lineHeight: 1.5, marginTop: 6, color: '#c53030' }}>{pipeline.error}</div>
+      ) : null}
+      {sddViolations.length > 0 ? (
+        <Alert
+          style={{ marginTop: 6 }}
+          type="error"
+          showIcon
+          message="SDD 文档校验未通过（未进入验证/发布）"
+          description={(
+            <div style={{ wordBreak: 'break-all' }}>
+              {sddViolations.map((violation, index) => (
+                <div key={index}>{violation.file ? `${violation.file}：` : ''}{violation.reason}</div>
+              ))}
+            </div>
+          )}
+        />
       ) : null}
       {hasFix ? (
         <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10, fontSize: 11, color: INK_TERTIARY, marginTop: 6 }}>
@@ -298,14 +356,69 @@ function PipelineBlock({ pipeline }: { pipeline: IssuePipeline }) {
           ) : null}
         </div>
       ) : null}
-      {open && Array.isArray(pipeline.files) && pipeline.files.length > 0 ? (
-        <div style={{ fontSize: 11, color: INK_TERTIARY, marginTop: 6 }}>
-          相关文件：{pipeline.files.join('、')}
-        </div>
-      ) : null}
-      {open && Array.isArray(pipeline.steps) && pipeline.steps.length > 0 ? (
-        <div style={{ fontSize: 11, color: INK_TERTIARY, marginTop: 4 }}>
-          步骤：{pipeline.steps.join('；')}
+      {hasBrief ? (
+        <>
+          <BriefBlock pipeline={pipeline} />
+          <div style={{ marginTop: 4 }}>
+            <Button
+              type="link"
+              size="small"
+              style={{ padding: 0, height: 'auto', fontSize: 11 }}
+              onClick={() => setDetailsOpen((value) => !value)}
+            >
+              {detailsOpen ? '收起分析详情' : '展开分析详情'}
+            </Button>
+          </div>
+          {detailsOpen ? (
+            <div>
+              {analysisText.length > 0 ? (
+                <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 4, whiteSpace: 'pre-wrap', color: INK }}>
+                  <b>分析详情：</b>{analysisText}
+                </div>
+              ) : null}
+              {Array.isArray(pipeline.files) && pipeline.files.length > 0 ? (
+                <div style={{ fontSize: 11, color: INK_TERTIARY, marginTop: 6 }}>
+                  相关文件：{pipeline.files.join('、')}
+                </div>
+              ) : null}
+              {Array.isArray(pipeline.steps) && pipeline.steps.length > 0 ? (
+                <div style={{ fontSize: 11, color: INK_TERTIARY, marginTop: 4 }}>
+                  步骤：{pipeline.steps.join('；')}
+                </div>
+              ) : null}
+              {pipeline.spec ? <SpecBlock spec={pipeline.spec} /> : null}
+              {pipeline.plan ? <PlanBlock plan={pipeline.plan} /> : null}
+            </div>
+          ) : null}
+        </>
+      ) : (
+        <>
+          {open && Array.isArray(pipeline.files) && pipeline.files.length > 0 ? (
+            <div style={{ fontSize: 11, color: INK_TERTIARY, marginTop: 6 }}>
+              相关文件：{pipeline.files.join('、')}
+            </div>
+          ) : null}
+          {open && Array.isArray(pipeline.steps) && pipeline.steps.length > 0 ? (
+            <div style={{ fontSize: 11, color: INK_TERTIARY, marginTop: 6 }}>
+              步骤：{pipeline.steps.join('；')}
+            </div>
+          ) : null}
+          {pipeline.spec ? <SpecBlock spec={pipeline.spec} /> : null}
+          {pipeline.plan ? <PlanBlock plan={pipeline.plan} /> : null}
+        </>
+      )}
+      {sddChanges.length > 0 ? (
+        <div style={{ marginTop: 8, borderTop: `1px dashed ${BORDER}`, paddingTop: 6 }}>
+          <div style={{ fontSize: 12, fontWeight: 600, color: INK }}>SDD 文档变更</div>
+          {sddChanges.map((feature) => (
+            <div key={`${feature.action}-${feature.path}`} style={{ fontSize: 12, lineHeight: 1.55, marginTop: 3 }}>
+              <Tag color={feature.action === 'create' ? 'green' : 'blue'} style={{ marginInlineEnd: 4 }}>{feature.label}</Tag>
+              <code style={{ wordBreak: 'break-all' }}>{feature.path}</code>
+              <div style={{ fontSize: 11, color: INK_SECONDARY, wordBreak: 'break-all' }}>
+                {feature.files.length > 0 ? feature.files.join('、') : '（无文档文件）'}
+              </div>
+            </div>
+          ))}
         </div>
       ) : null}
       {pipeline.status === 'verifying' && !pipeline.verification ? (
@@ -313,8 +426,6 @@ function PipelineBlock({ pipeline }: { pipeline: IssuePipeline }) {
           验证中：独立验证会话正在核对规格、计划与测试结果，修复和发布入口暂不可用。
         </div>
       ) : null}
-      {pipeline.spec ? <SpecBlock spec={pipeline.spec} /> : null}
-      {pipeline.plan ? <PlanBlock plan={pipeline.plan} /> : null}
       {pipeline.fixReport ? <FixReportBlock report={pipeline.fixReport} /> : null}
       {pipeline.verification ? <VerificationBlock verification={pipeline.verification} /> : null}
     </div>

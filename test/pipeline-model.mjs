@@ -11,10 +11,17 @@ import {
   buildPullRequestBody,
   canStartAnalysis,
   canStartFix,
+  classifySddChangeSet,
   computeVerdict,
   diffDeviations,
   forbiddenFixPaths,
+  isAppendOnlyTasks,
+  isAllowedSddDoc,
+  missingRequiredSddDocs,
   publishGate,
+  sddHistoryViolations,
+  validateBrief,
+  validateFeaturePath,
   validateFixReportDraft,
   validatePlan,
   validateSpec,
@@ -1102,6 +1109,447 @@ check('A11 runTestCommand：只发 exit 不发 close 的假 child 也能收尾',
   })
   assert.equal(result.status, 'passed')
   assert.equal(result.outputSummary, 'ok')
+})
+
+// ── 002 SDD：validateBrief / 路径 / 变更分类 / 历史 / 发布门 / PR 正文 ───────
+
+function briefRaw(overrides = {}) {
+  return {
+    analysis: '  错误码被归为 other。 ',
+    direction: '  归类到参数校验类并补测试。 ',
+    featurePaths: [
+      { path: ' specs/001-existing ', action: 'modify' },
+      { path: 'specs/003-new-feature', action: 'create' },
+    ],
+    candidates: [],
+    ...overrides,
+  }
+}
+
+function sddVerifiedPipeline(overrides = {}) {
+  const featurePaths = [{ path: 'specs/001-existing', action: 'modify' }]
+  return verifiedPipeline({
+    sdd: { schemaVersion: 1, analysisId: 'analysis-1', mode: 'auto', enabled: true, hasSpecify: true, baseSha: 'base-1', detectedAt: 1 },
+    brief: {
+      schemaVersion: 1,
+      analysisId: 'analysis-1',
+      analysis: '分析结果',
+      direction: '修复方向',
+      featurePaths,
+      candidates: [],
+      recordedAt: 1,
+    },
+    sddChanges: {
+      schemaVersion: 1,
+      analysisId: 'analysis-1',
+      fixCommit: 'commit-1',
+      features: [{
+        path: 'specs/001-existing',
+        action: 'modify',
+        files: ['specs/001-existing/spec.md', 'specs/001-existing/plan.md', 'specs/001-existing/tasks.md'],
+        created: [],
+      }],
+      recordedAt: 1,
+    },
+    ...overrides,
+  })
+}
+
+check('validateFeaturePath：路径形态/长度/越界全部拒绝，合法路径 trim 后通过', () => {
+  assert.equal(validateFeaturePath(' specs/001-usage-dashboard ').ok, true)
+  assert.equal(validateFeaturePath('specs/1234-a-b-2').value, 'specs/1234-a-b-2')
+  for (const bad of [
+    '', '   ', 'specs/01-x', 'specs/1-x', 'specs/001-', 'specs/001-Usage', 'specs/001-a_b',
+    'specs/001-a/b', 'specs/001-a/', '/specs/001-a', 'C:/specs/001-a', 'specs\\001-a',
+    'specs/001-a/../b', 'specs/./001-a', 'specs//001-a', 'specs/001-a b', 'specs/001-a:b',
+    'specs/001-中文', 'src/001-a', 'specs/001-a\tb',
+  ]) {
+    assert.equal(validateFeaturePath(bad).ok, false, `应拒绝路径：${JSON.stringify(bad)}`)
+  }
+  assert.equal(validateFeaturePath('specs/001-' + 'a'.repeat(61)).ok, false)
+  assert.equal(validateFeaturePath('specs/001-' + 'a'.repeat(60)).ok, true)
+  assert.equal(validateFeaturePath('specs/' + '1'.repeat(120)).ok, false)
+  assert.equal(validateFeaturePath(123).ok, false)
+})
+
+check('validateBrief：SDD 开启合法输入通过并规范化，忽略 raw 的插件字段', () => {
+  const result = validateBrief({
+    ...briefRaw(),
+    schemaVersion: 99,
+    analysisId: 'fake',
+    recordedAt: 1,
+  }, { sddEnabled: true })
+  assert.equal(result.ok, true, errorsOf(result))
+  assert.equal(result.value.analysis, '错误码被归为 other。')
+  assert.equal(result.value.direction, '归类到参数校验类并补测试。')
+  assert.deepEqual(result.value.featurePaths, [
+    { path: 'specs/001-existing', action: 'modify' },
+    { path: 'specs/003-new-feature', action: 'create' },
+  ])
+  assert.deepEqual(result.value.candidates, [])
+  assert.equal(result.value.schemaVersion, undefined)
+  assert.equal(result.value.analysisId, undefined)
+  assert.equal(result.value.recordedAt, undefined)
+  const off = validateBrief({ analysis: 'a', direction: 'b', featurePaths: [] }, { sddEnabled: false })
+  assert.equal(off.ok, true)
+})
+
+check('validateBrief：缺字段/错误类型/超长/未知 action/重复/越界/SDD 开闭约束', () => {
+  const invalid = [
+    [null, 'brief 必须是对象'],
+    [{}, 'analysis'],
+    [{ ...briefRaw(), analysis: '   ' }, 'analysis'],
+    [{ ...briefRaw(), analysis: 1 }, 'analysis'],
+    [{ ...briefRaw(), analysis: 'x'.repeat(1001) }, '1000'],
+    [{ ...briefRaw(), direction: '' }, 'direction'],
+    [{ ...briefRaw(), direction: 'x'.repeat(1001) }, '1000'],
+    [{ ...briefRaw(), featurePaths: undefined }, 'featurePaths'],
+    [{ ...briefRaw(), featurePaths: 'specs/001-x' }, 'featurePaths'],
+    [{ ...briefRaw(), featurePaths: [{ path: 'specs/001-x', action: 'delete' }] }, 'action'],
+    [{ ...briefRaw(), featurePaths: [null] }, '对象'],
+    [{ ...briefRaw(), featurePaths: [{ path: '', action: 'modify' }] }, '不能为空'],
+    [{ ...briefRaw(), featurePaths: [{ path: 'specs/001-x', action: 'modify' }, { path: 'specs/001-x', action: 'create' }] }, '重复'],
+    [{ ...briefRaw(), featurePaths: Array.from({ length: 9 }, (_, i) => ({ path: `specs/00${i + 1}-x`, action: 'create' })) }, '最多 8'],
+  ]
+  for (const [raw, pattern] of invalid) {
+    const result = validateBrief(raw, { sddEnabled: true })
+    assert.equal(result.ok, false, `应拒绝：${JSON.stringify(raw)}`)
+    assert.match(errorsOf(result), new RegExp(pattern), `错误应包含 ${pattern}：${errorsOf(result)}`)
+  }
+  const emptyOn = validateBrief({ ...briefRaw(), featurePaths: [] }, { sddEnabled: true })
+  assert.equal(emptyOn.ok, false)
+  assert.match(errorsOf(emptyOn), /未给出 feature 路径/)
+  const nonEmptyOff = validateBrief(briefRaw(), { sddEnabled: false })
+  assert.equal(nonEmptyOff.ok, false)
+  assert.match(errorsOf(nonEmptyOff), /未启用 SDD/)
+  const oneBad = validateBrief({
+    ...briefRaw(),
+    featurePaths: [{ path: 'bad', action: 'modify' }, { path: 'specs/002-x', action: 'create' }],
+  }, { sddEnabled: true })
+  assert.equal(oneBad.ok, false)
+  assert.match(errorsOf(oneBad), /featurePaths\[0\]/)
+  const many = validateBrief({
+    ...briefRaw(),
+    analysis: '',
+    direction: '',
+    featurePaths: [{ path: 'bad', action: 'nope' }],
+  }, { sddEnabled: true })
+  assert.equal(many.ok, false)
+  assert.ok((many.errors ?? []).length >= 3, '应一次列出多项错误')
+})
+
+check('validateBrief candidates：仅展示、最多 5、语法合法、不得与 featurePaths/自身重复、关闭时为空', () => {
+  const ok = validateBrief({ ...briefRaw(), candidates: ['specs/004-maybe'] }, { sddEnabled: true })
+  assert.equal(ok.ok, true, errorsOf(ok))
+  assert.deepEqual(ok.value.candidates, ['specs/004-maybe'])
+  assert.equal(validateBrief({ ...briefRaw(), candidates: ['specs/004-a', 'specs/004-b', 'specs/004-c', 'specs/004-d', 'specs/004-e', 'specs/004-f'] }, { sddEnabled: true }).ok, false)
+  assert.equal(validateBrief({ ...briefRaw(), candidates: ['specs/bad'] }, { sddEnabled: true }).ok, false)
+  assert.equal(validateBrief({ ...briefRaw(), candidates: ['specs/004-a', 'specs/004-a'] }, { sddEnabled: true }).ok, false)
+  const duplicateTarget = validateBrief({ ...briefRaw(), candidates: ['specs/001-existing'] }, { sddEnabled: true })
+  assert.equal(duplicateTarget.ok, false)
+  assert.match(errorsOf(duplicateTarget), /candidates 不能与 featurePaths 重复/)
+  const disabledWithCandidates = validateBrief({ analysis: 'a', direction: 'b', featurePaths: [], candidates: ['specs/004-maybe'] }, { sddEnabled: false })
+  assert.equal(disabledWithCandidates.ok, false)
+  assert.match(errorsOf(disabledWithCandidates), /未启用 SDD/)
+  // candidates 绝不进入 value.featurePaths。
+  assert.equal(ok.value.featurePaths.some((item) => item.path === 'specs/004-maybe'), false)
+})
+
+check('isAllowedSddDoc：目标 feature 下非 checklist 的 Markdown 才允许', () => {
+  const target = 'specs/001-existing'
+  assert.equal(isAllowedSddDoc(target, 'specs/001-existing/spec.md'), true)
+  assert.equal(isAllowedSddDoc(target, 'specs/001-existing/notes/extra.md'), true)
+  assert.equal(isAllowedSddDoc(target, 'specs/001-existing/checklists/requirements.md'), false)
+  assert.equal(isAllowedSddDoc(target, 'specs/001-existing/checklist-notes.md'), false)
+  assert.equal(isAllowedSddDoc(target, 'specs/001-existing/Checklist.MD'), false)
+  assert.equal(isAllowedSddDoc(target, 'specs/001-existing/notes.txt'), false)
+  assert.equal(isAllowedSddDoc(target, 'specs/002-other/spec.md'), false)
+  assert.equal(isAllowedSddDoc(target, 'specs/001-existing'), false)
+  assert.equal(isAllowedSddDoc(target, 'src/a.md'), false)
+})
+
+check('classifySddChangeSet：授权目标 .md（A/M/T）允许；其它 SDD 路径按规则违规', () => {
+  const targets = [
+    { path: 'specs/001-existing', action: 'modify' },
+    { path: 'specs/003-new', action: 'create' },
+  ]
+  const allowed = classifySddChangeSet({
+    enabled: true,
+    targets,
+    changes: [
+      { file: 'specs/001-existing/spec.md', status: 'M' },
+      { file: 'specs/001-existing/plan.md', status: 'M' },
+      { file: 'specs/001-existing/tasks.md', status: 'M' },
+      { file: 'specs/001-existing/notes/extra.md', status: 'A' },
+      { file: 'specs/003-new/spec.md', status: 'A' },
+      { file: 'src/app.js', status: 'M' },
+    ],
+  })
+  assert.deepEqual(allowed.violations, [])
+  assert.deepEqual(allowed.sddFiles, [
+    'specs/001-existing/notes/extra.md',
+    'specs/001-existing/plan.md',
+    'specs/001-existing/spec.md',
+    'specs/001-existing/tasks.md',
+    'specs/003-new/spec.md',
+  ])
+  assert.equal(allowed.allowed.find((entry) => entry.file === 'specs/003-new/spec.md').status, 'A')
+  const cases = [
+    [{ file: '.specify/memory/constitution.md', status: 'M' }, 'protected-path'],
+    [{ file: '.specify/templates/spec-template.md', status: 'M' }, 'protected-path'],
+    [{ file: '.specify/scripts/check.sh', status: 'M' }, 'protected-path'],
+    [{ file: 'specs/002-other/spec.md', status: 'M' }, 'outside-feature'],
+    [{ file: 'specs/README.md', status: 'A' }, 'outside-feature'],
+    [{ file: 'specs/001-existing/checklists/requirements.md', status: 'M' }, 'checklist'],
+    [{ file: 'specs/001-existing/checklist-notes.md', status: 'A' }, 'checklist'],
+    [{ file: 'specs/001-existing/Checklist.MD', status: 'A' }, 'checklist'],
+    [{ file: 'specs/001-existing/notes.tmp', status: 'A' }, 'outside-feature'],
+    [{ file: 'specs/001-existing/spec.md', status: 'D' }, 'deleted-doc'],
+    [{ file: 'specs/002-other/spec.md', status: 'D' }, 'outside-feature'],
+    [{ file: 'specs/001-existing/checklists/requirements.md', status: 'D' }, 'checklist'],
+  ]
+  for (const [change, expectedRule] of cases) {
+    const result = classifySddChangeSet({ enabled: true, targets, changes: [change] })
+    assert.equal(result.sddFiles.length, 0, `不应允许：${JSON.stringify(change)}`)
+    assert.equal(result.violations.length, 1, `应有一条违规：${JSON.stringify(change)}`)
+    assert.equal(result.violations[0].rule, expectedRule, `规则不符：${JSON.stringify(change)}`)
+    assert.equal(result.violations[0].file, change.file)
+    assert.equal(typeof result.violations[0].reason, 'string')
+  }
+  const rename = classifySddChangeSet({
+    enabled: true,
+    targets,
+    changes: [
+      { file: 'specs/001-existing/spec.md', status: 'D' },
+      { file: 'specs/001-existing/renamed.md', status: 'A' },
+    ],
+  })
+  assert.equal(rename.violations.some((item) => item.rule === 'deleted-doc'), true)
+})
+
+check('classifySddChangeSet：SDD 关闭时任何 specs/.specify 改动违规（sdd-disabled-write）', () => {
+  const result = classifySddChangeSet({
+    enabled: false,
+    targets: [],
+    changes: [
+      { file: 'specs/001-existing/spec.md', status: 'M' },
+      { file: '.specify/memory/constitution.md', status: 'M' },
+      { file: 'src/app.js', status: 'M' },
+    ],
+  })
+  assert.deepEqual(result.sddFiles, [])
+  assert.deepEqual(result.violations.map((item) => item.rule), ['sdd-disabled-write', 'sdd-disabled-write'])
+  assert.deepEqual(result.violations.map((item) => item.file), ['specs/001-existing/spec.md', '.specify/memory/constitution.md'])
+})
+
+check('missingRequiredSddDocs：三份必需文档必须在 HEAD 存在且本次实际改动（create 必须本轮新建）', () => {
+  const target = [{ path: 'specs/001-existing', action: 'modify' }]
+  const all = ['specs/001-existing/spec.md', 'specs/001-existing/plan.md', 'specs/001-existing/tasks.md']
+  assert.deepEqual(missingRequiredSddDocs({ targets: target, existing: all, changed: all }), [])
+  const noSpec = missingRequiredSddDocs({ targets: target, existing: all.slice(1), changed: all.slice(1) })
+  assert.equal(noSpec.length, 1)
+  assert.equal(noSpec[0].rule, 'missing-required')
+  assert.match(noSpec[0].reason, /spec\.md/)
+  const unchangedTasks = missingRequiredSddDocs({ targets: target, existing: all, changed: all.slice(0, 2) })
+  assert.equal(unchangedTasks.length, 1)
+  assert.match(unchangedTasks[0].reason, /未在本次修复中实际改动/)
+  assert.match(unchangedTasks[0].reason, /tasks\.md/)
+  const created = ['specs/001-existing/plan.md', 'specs/001-existing/tasks.md']
+  const filled = missingRequiredSddDocs({
+    targets: target,
+    existing: all,
+    changed: all,
+    created: created,
+  })
+  assert.deepEqual(filled, [], 'modify 的既有 plan/tasks 允许本轮创建后满足')
+  const createTargets = [{ path: 'specs/003-new', action: 'create' }]
+  const createFiles = ['specs/003-new/spec.md', 'specs/003-new/plan.md', 'specs/003-new/tasks.md']
+  assert.deepEqual(missingRequiredSddDocs({
+    targets: createTargets,
+    existing: createFiles,
+    changed: createFiles,
+    created: createFiles,
+  }), [])
+  const createNotNew = missingRequiredSddDocs({
+    targets: createTargets,
+    existing: createFiles,
+    changed: createFiles,
+    created: createFiles.slice(0, 1),
+  })
+  assert.equal(createNotNew.length, 2)
+  assert.match(createNotNew[0].reason, /本轮新建/)
+})
+
+check('isAppendOnlyTasks：只允许相同内容或末尾追加（CRLF 归一化）', () => {
+  const old = '# 任务\n\n- [x] T001 旧\n'
+  assert.equal(isAppendOnlyTasks(old, old), true)
+  assert.equal(isAppendOnlyTasks(old, old + '- [ ] T002 新\n'), true)
+  assert.equal(isAppendOnlyTasks(old.replace(/\n/g, '\r\n'), old + '- [ ] T002 新\n'), true)
+  assert.equal(isAppendOnlyTasks(old, old.replace('T001', 'T001x')), false)
+  assert.equal(isAppendOnlyTasks(old, '# 任务\n\n'), false)
+  assert.equal(isAppendOnlyTasks(old, ''), false)
+  assert.equal(isAppendOnlyTasks(old, old + '新增一行'), true)
+  assert.equal(isAppendOnlyTasks('', 'anything'), true)
+})
+
+check('sddHistoryViolations：tasks 只能追加；其它既有文档不得清空或删除 Markdown 标题', () => {
+  const oldTasks = '# 任务\n\n## 一\n\n- [x] T001\n'
+  assert.deepEqual(sddHistoryViolations({ file: 'specs/001-x/tasks.md', oldText: oldTasks, newText: oldTasks + '\n- [ ] T002\n' }), [])
+  const rewritten = sddHistoryViolations({ file: 'specs/001-x/tasks.md', oldText: oldTasks, newText: '# 任务\n\n- [ ] T002\n' })
+  assert.equal(rewritten[0].rule, 'tasks-not-append')
+  const oldSpec = '# 规格\n\n## 行为\n\n旧正文\n\n### 验收\n\n- 旧\n'
+  assert.deepEqual(sddHistoryViolations({ file: 'specs/001-x/spec.md', oldText: oldSpec, newText: oldSpec + '\n追加记录\n' }), [])
+  assert.deepEqual(sddHistoryViolations({
+    file: 'specs/001-x/spec.md',
+    oldText: oldSpec,
+    newText: oldSpec.replace('旧正文', '新正文'),
+  }), [])
+  const removed = sddHistoryViolations({
+    file: 'specs/001-x/spec.md',
+    oldText: oldSpec,
+    newText: '# 规格\n\n## 行为\n\n新正文\n',
+  })
+  assert.equal(removed.length, 1)
+  assert.equal(removed[0].rule, 'history-removed')
+  assert.match(removed[0].reason, /验收/)
+  const emptied = sddHistoryViolations({ file: 'specs/001-x/spec.md', oldText: oldSpec, newText: '   \n' })
+  assert.equal(emptied[0].rule, 'history-removed')
+})
+
+check('publishGate：SDD 启用必须有当前 fixCommit 的 sddChanges 且覆盖 brief 全部目标与必需文档', () => {
+  const good = sddVerifiedPipeline()
+  assert.equal(publishGate(good, {}).ok, true)
+  const missingChanges = sddVerifiedPipeline({ sddChanges: undefined })
+  assert.equal(publishGate(missingChanges, {}).ok, false)
+  assert.match(publishGate(missingChanges, {}).message, /SDD 文档变更记录/)
+  assert.equal(publishGate(sddVerifiedPipeline({ sddChanges: { ...good.sddChanges, analysisId: 'old' } }), {}).ok, false)
+  assert.equal(publishGate(sddVerifiedPipeline({ sddChanges: { ...good.sddChanges, fixCommit: 'old' } }), {}).ok, false)
+  assert.equal(publishGate(sddVerifiedPipeline({ sddChanges: { ...good.sddChanges, features: [] } }), {}).ok, false)
+  assert.equal(publishGate(sddVerifiedPipeline({
+    sddChanges: { ...good.sddChanges, features: [{ ...good.sddChanges.features[0], action: 'create' }] },
+  }), {}).ok, false, 'action 必须与 brief 一致')
+  assert.equal(publishGate(sddVerifiedPipeline({
+    sddChanges: { ...good.sddChanges, features: [{ ...good.sddChanges.features[0], path: 'specs/002-other' }] },
+  }), {}).ok, false, 'path 必须与 brief 一致')
+  assert.equal(publishGate(sddVerifiedPipeline({
+    sddChanges: {
+      ...good.sddChanges,
+      features: [{
+        ...good.sddChanges.features[0],
+        files: ['specs/001-existing/spec.md', 'specs/001-existing/plan.md'],
+      }],
+    },
+  }), {}).ok, false, 'features.files 必须覆盖 spec/plan/tasks')
+  // 旧记录（无 sdd）不加 SDD 门。
+  assert.equal(publishGate(verifiedPipeline(), {}).ok, true)
+  // sdd.enabled=false 不要求 sddChanges。
+  assert.equal(publishGate(verifiedPipeline({ sdd: { enabled: false } }), {}).ok, true)
+  // 幂等早退保护旧 PR：即使 SDD 启用且 sddChanges 缺失也返回已有链接。
+  const existing = publishGate(sddVerifiedPipeline({
+    sddChanges: undefined,
+    prNumber: 3,
+    prUrl: 'https://github.com/o/r/pull/3',
+  }), {})
+  assert.equal(existing.ok, true)
+  assert.equal(existing.existing, true)
+  // partial 确认逻辑不变；SDD 记录匹配时仍需要确认。
+  const partial = partialPipeline({
+    sdd: good.sdd,
+    brief: good.brief,
+    sddChanges: good.sddChanges,
+  })
+  assert.equal(publishGate(partial, { confirmPartial: false }).needsConfirm, true)
+  assert.equal(publishGate(partial, { confirmPartial: true }).ok, true)
+  assert.equal(publishGate({ ...partial, sddChanges: undefined }, { confirmPartial: true }).ok, false)
+})
+
+check('buildPullRequestBody：仅当前 sddChanges 输出「SDD 文档变更」小节；不匹配时不输出空小节', () => {
+  const good = sddVerifiedPipeline()
+  const issue = { id: 1, title: 't' }
+  const body = buildPullRequestBody(issue, good)
+  assert.match(body, /## SDD 文档变更/)
+  assert.match(body, /修改 `specs\/001-existing`/)
+  assert.match(body, /specs\/001-existing\/spec\.md/)
+  assert.equal(body.includes('undefined'), false)
+  const create = buildPullRequestBody(issue, sddVerifiedPipeline({
+    brief: {
+      ...good.brief,
+      featurePaths: [{ path: 'specs/003-new', action: 'create' }],
+    },
+    sddChanges: {
+      ...good.sddChanges,
+      features: [{
+        path: 'specs/003-new',
+        action: 'create',
+        files: ['specs/003-new/spec.md', 'specs/003-new/plan.md', 'specs/003-new/tasks.md'],
+        created: ['specs/003-new/spec.md', 'specs/003-new/plan.md', 'specs/003-new/tasks.md'],
+      }],
+    },
+  }))
+  assert.match(create, /新建 `specs\/003-new`/)
+  assert.match(create, /specs\/003-new\/tasks\.md/)
+  for (const variant of [
+    sddVerifiedPipeline({ sddChanges: undefined }),
+    sddVerifiedPipeline({ sddChanges: { ...good.sddChanges, analysisId: 'old' } }),
+    sddVerifiedPipeline({ sddChanges: { ...good.sddChanges, fixCommit: 'old' } }),
+    verifiedPipeline(),
+    verifiedPipeline({ sddChanges: good.sddChanges, analysisId: undefined }),
+  ]) {
+    assert.equal(variant ? buildPullRequestBody(issue, variant).includes('## SDD 文档变更') : false, false)
+  }
+  // 已有的 fixFiles/偏差章节不变，SDD 文件也在改动文件里。
+  assert.match(body, /改动文件：/)
+  assert.match(body, /偏差文件：/)
+  // 新增字段同样经过 redactor。
+  const secret = 'sdd-secret-value-123'
+  const redacted = buildPullRequestBody(issue, sddVerifiedPipeline({
+    sddChanges: {
+      ...good.sddChanges,
+      features: [{
+        ...good.sddChanges.features[0],
+        files: [...good.sddChanges.features[0].files, `specs/001-existing/${secret}.md`],
+      }],
+    },
+  }), { redact: (value) => value.split(secret).join('***') })
+  assert.equal(redacted.includes(secret), false)
+  assert.match(redacted, /\*\*\*/)
+})
+
+check('classifySddChangeSet：任意位置的 checklists/ 目录段或 checklist* 文件都违规（含 SDD 关闭）', () => {
+  const guarded = [
+    'checklists/requirements.md',
+    'docs/checklists/x.md',
+    'checklist-root.md',
+    'src/checklist-helper.js',
+    'specs/002-other/checklists/requirements.md',
+    'specs/001-existing/checklists/requirements.md',
+    'specs/001-existing/Checklist-Notes.md',
+    'specs/001-existing/deep/checklists/a.txt',
+  ]
+  for (const enabled of [true, false]) {
+    for (const file of guarded) {
+      const result = classifySddChangeSet({
+        enabled,
+        targets: [{ path: 'specs/001-existing', action: 'modify' }],
+        changes: [{ file, status: 'A' }],
+      })
+      assert.equal(
+        result.violations.some((item) => item.rule === 'checklist' && item.file === file),
+        true,
+        `enabled=${enabled} 应拦截 checklist 路径：${file}`,
+      )
+      assert.equal(result.sddFiles.includes(file), false, `不得允许 checklist 路径：${file}`)
+    }
+  }
+  // 非 checklist 的非 SDD 路径仍不归 SDD 分类（继续走 001 forbidden/deviation）。
+  for (const file of ['src/app.js', 'docs/guide.md', 'test/x.mjs']) {
+    const result = classifySddChangeSet({
+      enabled: true,
+      targets: [{ path: 'specs/001-existing', action: 'modify' }],
+      changes: [{ file, status: 'M' }],
+    })
+    assert.deepEqual(result.violations, [], `${file} 不应归 SDD 分类`)
+  }
 })
 
 let failed = 0

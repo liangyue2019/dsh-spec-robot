@@ -27,7 +27,7 @@ check('三个设置 tab 的顺序与名称固定', () => {
   )
 })
 
-check('每个字段只属于一个 tab，三块分别有 4 / 7 / 11 个字段', () => {
+check('每个字段只属于一个 tab，三块分别有 4 / 7 / 12 个字段', () => {
   const paths = []
   const counts = { bot: 0, issues: 0, autofix: 0 }
   for (const group of CONFIG_GROUPS) {
@@ -38,7 +38,25 @@ check('每个字段只属于一个 tab，三块分别有 4 / 7 / 11 个字段', 
     }
   }
   assert.equal(new Set(paths).size, paths.length, '字段路径不应重复')
-  assert.deepEqual(counts, { bot: 4, issues: 7, autofix: 11 })
+  assert.deepEqual(counts, { bot: 4, issues: 7, autofix: 12 })
+})
+
+check('autoFix.sddMode 属于 autofix tab，三选项 auto/off/on，提示不自动创建 .specify/', () => {
+  const field = CONFIG_GROUPS
+    .flatMap((group) => group.fields)
+    .find((entry) => entry.path === 'autoFix.sddMode')
+  assert.ok(field, '缺少 autoFix.sddMode 字段定义')
+  assert.equal(tabForPath('autoFix.sddMode'), 'autofix')
+  assert.equal(field.type, 'select')
+  assert.equal(field.label, 'SDD 模式')
+  assert.deepEqual(field.options.map((option) => option.value), ['auto', 'off', 'on'])
+  assert.match(field.options.find((option) => option.value === 'auto').label, /自动检测/)
+  assert.match(field.options.find((option) => option.value === 'off').label, /关闭/)
+  assert.match(field.options.find((option) => option.value === 'on').label, /强制开启/)
+  assert.match(field.hint, /\.specify\//)
+  assert.match(field.hint, /不会自动创建|不创建/)
+  const autofixFields = CONFIG_GROUPS.filter((group) => group.tab === 'autofix').flatMap((group) => group.fields)
+  assert.equal(autofixFields.filter((entry) => entry.path === 'autoFix.sddMode').length, 1)
 })
 
 check('自动修复的两个条件必填项只在对应条件下报错', () => {

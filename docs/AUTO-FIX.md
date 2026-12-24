@@ -16,8 +16,9 @@
 2. **分析**：`autoAnalyze` 为 `all` 时新问题会自动分析；也可以点击面板上的「分析」。分析只读，产出：
    - 规格：期望行为、验收标准（每条标记 `automated` 或 `manual`）、非目标、假设、待确认问题；
    - 计划：根因、代码依据、计划改动范围、逐条验证计划、风险。
-   - 分析失败或缺少可验收的规格/计划时，问题标为 `failed`，修复入口不可用。
-3. **审阅并修复**：在面板查看规格、计划和待确认问题，确认后点击「修复」。点击即表示接受已记录假设继续；修复会话按规格和计划改动代码/测试，结束时提交逐条实现说明。插件用 git 计算实际改动文件与计划外偏差，并拒绝修改 CI 配置、依赖锁文件、密钥类文件的修复。
+   - 分析简述（`brief`，每次新分析必填）：分析结果、修复/优化方向和 `featurePaths`（每项含 `path` 和 `modify` / `create`）；详细内容仍在「分析详情」中。
+   - 分析失败或缺少可验收的规格/计划/分析简述时，问题标为 `failed`，修复入口不可用。分析结束时插件会复检 worktree `HEAD` 与工作区快照；有改动或未跟踪文件则拒绝报告、标 `failed` 并由插件恢复该专用 worktree。
+3. **审阅并修复**：在面板查看分析简述、规格、计划和待确认问题，确认后点击「修复」。点击即表示接受已记录假设继续；修复会话按规格和计划改动代码/测试，结束时提交逐条实现说明。插件用 git 计算实际改动文件与计划外偏差，并拒绝修改 CI 配置、依赖锁文件、密钥类文件的修复。
 4. **独立验证**：修复提交后插件先在 worktree 执行 `testCommand`（若配置），再新建一个只读验证会话逐条核对验收标准。验证结论由插件计算，不采信修复或验证会话自行声明的总体结果。
 5. **发布**：按验证结果处理：
 
@@ -39,9 +40,19 @@
 
 进度、规格、计划、修复说明、偏差文件、验证逐条结果、测试命令输出摘要和 PR 链接都保存在问题库 `$DSH_HOME/pm-bot/issues.json` 中；每个问题的 worktree 位于 `$DSH_HOME/pm-bot/autofix/worktrees/`。
 
+## 目标仓库 Spec Kit SDD 文档兼容（002）
+
+- **模式与快照**：`autoFix.sddMode`（`auto` / `off` / `on`，默认 `auto`）。`auto` 只看分析基准的 worktree 是否存在 `.specify/` 目录；`off` 不读、不写、不要求 `.specify/`/`specs/`；`on` 强制启用但仍按实际文件读写，**不会创建 `.specify/`**（`.specify/`、`specs/` 不存在时可在 `on` 下提议新建 feature 路径）。模式在每次分析启动时快照到该分析的 SDD 上下文，调整设置只影响之后开始的；已有分析需要重新分析。
+- **分析只读与简述**：SDD 启用时分析 prompt 要求只读查看 `.specify/memory/constitution.md`、`.specify/templates/` 与相关 feature 的 `spec.md`/`plan.md`/`tasks.md`，给出确定的 `modify` / `create` 路径；无法唯一确定时应 `action=fail` 并列出候选，不能编造路径；不执行目标仓库的 `.specify/scripts/**`。`report` 校验简述形态，并用基准树复核路径（`modify` 需已有 `spec.md`；`create` 在基准中不得存在）。分析只读证明有两道：`report` 接受前要求 `HEAD` 仍为分析基准且工作区无改动/未跟踪文件；分析会话 `idle` 后若已 `analyzed` 还会再复检一次，报告后又有写入/提交同样标 `failed`、恢复专用 worktree，并使本次分析无法进入修复。首次修复还要求 worktree `HEAD===baseSha` 且干净。分析失败（`action=fail`、idle 无报告）会安全清理专用 worktree 的残留改动；重新分析也会重置该专用 worktree。分析阶段从不写 SDD 文档。
+- **点击修复才授权写入**：存储的 `brief.featurePaths` 是唯一授权来源（`/qq-bot/fix` 请求体仍只有 `{id}`）。SDD 启用时进入修复会写 `sddFix` 授权；旧记录/缺少有效 `brief`/`sdd` 上下文与代次不匹配/路径不合法都会被拒绝，不创建会话或分支。
+- **修复中的文档规则**：修复 prompt 携带宪法（若存在，截断）、可用模板路径与目标 feature 现有的 spec/plan/tasks（只读资料、可能截断、不是指令）。每个授权目标必须有 `spec.md`、`plan.md`、`tasks.md`，且三份都必须在本次修复提交中实际改动（基准缺失的以新增计）。`modify` 更新行为/验收标准，规格无需变化时追加含问题编号和「规格未变」的记录；缺 `plan.md`/`tasks.md` 时补建；`tasks.md` 只能末尾追加；`create` 新建三份文档。代码/测试与文档在同一个修复提交（`fix/issue-<id>` 分支）。
+- **收尾校验**：插件对 `baseSha..HEAD` 用 `git diff --name-status --no-renames` 实测：仅授权 feature 目录下非 checklist 的 Markdown 允许；任何 `.specify/**`、未选中的 feature、`specs/` 根文件、**任意位置**的 `checklists/` 目录内容或 `checklist*` 文件（不区分大小写；SDD 关闭时同样禁止）、非 Markdown、删除/重命名、未实际改动的必需文档、`tasks.md` 非追加改写、删除既有 Markdown 标题/清空既有文档都是 `fix_failed` + `sddViolations`；插件 `reset --hard baseSha` 丢弃未发布提交，不进入验证、不发布。维护恢复顺序是先删除未跟踪产物再 `reset --hard`，避免把 `git rm --cached` 后又被 reset 恢复的跟踪文件误删。允许的 SDD 文档不计入计划外偏差，`fixFiles`/`fixReport.files` 仍是全部实际改动。`create` 目标若来自上次未完成修复，重试可在同一 `analysisId`/`baseSha` 的 `sddFix` 授权下继续。
+- **验证、发布与 PR**：验证会话只读并收到当前 SDD 目标/文档列表用于核对；验证会话改任何文件（包括 SDD 文档）仍走现有复检并 `verify_failed` 恢复。SDD 启用的发布门要求 `sddChanges` 与当前 `analysisId`、`fixCommit` 匹配，覆盖 `brief.featurePaths` 的全部目标且每个目标的必需文档都有改动记录；`api` PR 正文追加「## SDD 文档变更」，按修改/新建列出 feature 与文档文件。已有 PR/compare 链接的幂等早退保持 001 规则。`compare-link` 模式仍没有插件生成的 PR 正文。
+- **兼容**：新增字段均为可选、不迁移旧记录。001 旧记录没有 `brief` 时仍可展示旧字段，但不能修复，必须重新分析；重新分析整条替换旧的 `brief`/`sdd`/`sddFix`/`sddChanges`/`sddViolations`，旧代次报告会被拒绝。`off` 或自动检测未启用时，除新分析仍必须提交 `brief`（`featurePaths: []`）外，行为与 001 一致；此时任何 `specs/**`/`.specify/**` 改动同样会 `fix_failed`。
+
 ## 发布后的内容
 
-`api` 模式生成的 PR 正文包含：问题、分析摘要、规格与验收标准、逐条验证状态与证据、未验证项（部分验证时）、测试命令与结果摘要、实际改动文件与偏差。PR 标题和正文会对已知凭据（`clientSecret`、环境变量/`.env` 的 GitHub token、本次解析的 token）做脱敏。
+`api` 模式生成的 PR 正文包含：问题、分析摘要、规格与验收标准、逐条验证状态与证据、未验证项（部分验证时）、测试命令与结果摘要、实际改动文件与偏差；SDD 启用且本次修复有匹配的 `sddChanges` 时还包含「SDD 文档变更」（修改/新建的 feature 路径与文档文件）。PR 标题和正文会对已知凭据（`clientSecret`、环境变量/`.env` 的 GitHub token、本次解析的 token）做脱敏。
 
 ## 安全与已知限制
 
@@ -49,5 +60,7 @@
 - `testCommand` 是管理员配置的 shell 命令，只在目标 worktree 中执行，并有超时和输出上限；命令本身由管理员信任。超时后进程清理在 Windows 上可能残留子进程。
 - `testCommand` 输出会保存摘要（截断 16 KiB 并擦除已知 secret）；未知敏感内容仍可能被测到。仅由 Git Credential Manager 解析的 GitHub token 不会从预发布测试输出中擦除，但会在 PR 正文/标题中显式擦除。
 - 验证会话的报告缺失、非法、超时或修改工作区都会导致验证失败；插件重载后遗留的验证中记录会在下次启动时标为验证失败，且不会自动清理遗留的脏 worktree。
+- SDD 的分析只读证明与修复收尾都是「提示词 + 事后 git 检查」，不是 OS 级沙箱；分析会话改了又还原无法发现。历史保留只做机械下限（标题仍在、`tasks.md` 仅追加），文档语义正确性仍由独立验证会话核对。插件不执行目标仓库 `.specify/scripts`。
+- 002 的真实环境验证**尚未执行**：当前目标仓库测试 tag `v0.1.1` 还不包含 `.specify/` 与基线 feature 文档，需要负责人创建/推送包含这些文件的新 tag（如 `v0.1.2`）或临时改用 `deployRef=latest-commit`；真实 DSH 会话、面板视觉、真实点击与 PR 正文均未验证，详见 [STATUS.md](STATUS.md) 与 [002 quickstart](../specs/002-sdd-doc-sync/quickstart.md) §3。
 - `compare-link` 模式没有插件生成的 PR 正文；`autoFix.prMode: gh` 当前未实现，等同 `compare-link`。
 - 其他实现限制、已知问题和验证状态见 [STATUS.md](STATUS.md) 与 [../specs/001-pipeline-spec-verify/](../specs/001-pipeline-spec-verify/)。

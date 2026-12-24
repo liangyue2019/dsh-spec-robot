@@ -102,6 +102,145 @@ function criterionIds(spec) {
     .filter(Boolean)
 }
 
+/** feature 路径允许的形态：specs/<3 位及以上数字>-<slug>。 */
+const FEATURE_PATH_PATTERN = /^specs\/[0-9]{3,}-[a-z0-9]+(?:-[a-z0-9]+)*$/
+/** feature 路径总长度上限。 */
+const FEATURE_PATH_MAX_LENGTH = 120
+/** feature slug 长度上限（去掉 `specs/<数字>-` 前缀之后）。 */
+const FEATURE_SLUG_MAX_LENGTH = 60
+/** SDD 启用时单次分析最多允许的 feature 路径数。 */
+const FEATURE_PATHS_MAX = 8
+/** 未决候选路径最多数量。 */
+const CANDIDATE_PATHS_MAX = 5
+/** 分析简述每个文字字段的长度上限。 */
+const BRIEF_TEXT_MAX_LENGTH = 1000
+/** 每个 feature 必需的 SDD 文档（相对 feature 目录）。 */
+const REQUIRED_SDD_DOCS = ['spec.md', 'plan.md', 'tasks.md']
+
+/** 是否包含 checklist 目录段或以 checklist 开头的文件名（大小写不敏感）。 */
+function isChecklistRelativePath(relativePath) {
+  const segments = relativePath.split('/')
+  if (segments.slice(0, -1).some((segment) => segment.toLowerCase() === 'checklists')) return true
+  const base = (segments[segments.length - 1] ?? '').toLowerCase()
+  return base.startsWith('checklist')
+}
+
+/**
+ * 校验一条 feature 路径的纯语法（不访问 git/文件系统）。
+ * @param {unknown} rawPath 候选路径。
+ * @returns {{ ok: boolean, value?: string, errors: string[] }}
+ */
+export function validateFeaturePath(rawPath) {
+  const errors = []
+  if (typeof rawPath !== 'string') {
+    return { ok: false, errors: ['path 必须是字符串'] }
+  }
+  const value = rawPath.trim()
+  if (value.length === 0) return { ok: false, errors: ['path 不能为空'] }
+  if (value.length > FEATURE_PATH_MAX_LENGTH) {
+    errors.push(`path 不能超过 ${FEATURE_PATH_MAX_LENGTH} 字符`)
+  }
+  if (value.includes('\\')) errors.push('path 不能包含反斜杠')
+  if (value.startsWith('/')) errors.push('path 不能是绝对路径')
+  if (/^[A-Za-z]:/.test(value)) errors.push('path 不能带盘符')
+  if (value.endsWith('/')) errors.push('path 不能以 / 结尾')
+  const segments = value.split('/')
+  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
+    errors.push('path 不能包含空段、. 或 ..')
+  }
+  if (/[\s\u0000-\u001f\u007f]/.test(value)) errors.push('path 不能包含空白或控制字符')
+  if (value.includes(':')) errors.push('path 不能包含冒号')
+  if (!FEATURE_PATH_PATTERN.test(value)) {
+    errors.push('path 必须匹配 specs/<3 位及以上数字>-<slug>（小写字母/数字/连字符）')
+  } else {
+    const slug = value.slice(value.indexOf('-') + 1)
+    if (slug.length > FEATURE_SLUG_MAX_LENGTH) {
+      errors.push(`path 的 slug 不能超过 ${FEATURE_SLUG_MAX_LENGTH} 字符`)
+    }
+  }
+  if (errors.length > 0) return { ok: false, errors }
+  return { ok: true, value, errors: [] }
+}
+
+/**
+ * 校验分析会话提交的结构化简述（纯逻辑，无 git/文件系统访问）。
+ * 插件字段（schemaVersion/analysisId/recordedAt）会被忽略，由 Host 填写。
+ * @param {unknown} raw 模型提交的 brief。
+ * @param {{ sddEnabled?: boolean }} [options] 本次分析的 SDD 启用状态。
+ * @returns {{ ok: boolean, value?: object, errors: string[] }}
+ */
+export function validateBrief(raw, options = {}) {
+  const errors = []
+  if (!isObject(raw)) return { ok: false, errors: ['brief 必须是对象'] }
+
+  const analysis = requireText(raw.analysis, 'analysis', BRIEF_TEXT_MAX_LENGTH, errors)
+  const direction = requireText(raw.direction, 'direction', BRIEF_TEXT_MAX_LENGTH, errors)
+
+  const featurePaths = []
+  const featurePathKeys = new Set()
+  if (!Array.isArray(raw.featurePaths)) {
+    errors.push('featurePaths 必须是数组')
+  } else {
+    if (raw.featurePaths.length > FEATURE_PATHS_MAX) errors.push(`featurePaths 最多 ${FEATURE_PATHS_MAX} 项`)
+    raw.featurePaths.forEach((item, index) => {
+      const label = `featurePaths[${index}]`
+      if (!isObject(item)) {
+        errors.push(`${label} 必须是对象`)
+        return
+      }
+      const pathResult = validateFeaturePath(item.path)
+      if (!pathResult.ok) {
+        for (const error of pathResult.errors) errors.push(`${label}.${error}`)
+      } else {
+        const key = pathResult.value.toLowerCase()
+        if (featurePathKeys.has(key)) errors.push(`featurePaths 的 path 重复：${pathResult.value}`)
+        featurePathKeys.add(key)
+      }
+      const action = text(item.action)
+      if (action !== 'modify' && action !== 'create') {
+        errors.push(`${label}.action 只能是 modify 或 create`)
+      }
+      if (pathResult.ok && (action === 'modify' || action === 'create')) {
+        featurePaths.push({ path: pathResult.value, action })
+      }
+    })
+  }
+
+  const candidates = []
+  if (raw.candidates !== undefined && raw.candidates !== null) {
+    if (!Array.isArray(raw.candidates)) {
+      errors.push('candidates 必须是字符串数组')
+    } else {
+      if (raw.candidates.length > CANDIDATE_PATHS_MAX) errors.push(`candidates 最多 ${CANDIDATE_PATHS_MAX} 条`)
+      const candidateKeys = new Set()
+      raw.candidates.forEach((item, index) => {
+        const pathResult = validateFeaturePath(item)
+        if (!pathResult.ok) {
+          for (const error of pathResult.errors) errors.push(`candidates[${index}].${error}`)
+          return
+        }
+        const key = pathResult.value.toLowerCase()
+        if (candidateKeys.has(key)) errors.push(`candidates 的 path 重复：${pathResult.value}`)
+        if (featurePathKeys.has(key)) errors.push(`candidates 不能与 featurePaths 重复：${pathResult.value}`)
+        candidateKeys.add(key)
+        candidates.push(pathResult.value)
+      })
+    }
+  }
+
+  const sddEnabled = options.sddEnabled === true
+  if (sddEnabled) {
+    if (Array.isArray(raw.featurePaths) && raw.featurePaths.length === 0) {
+      errors.push('已启用 SDD 但未给出 feature 路径')
+    }
+  } else if ((Array.isArray(raw.featurePaths) && raw.featurePaths.length > 0) || candidates.length > 0) {
+    errors.push('未启用 SDD 时不应给出 feature 路径')
+  }
+
+  if (errors.length > 0) return { ok: false, errors }
+  return { ok: true, value: { analysis, direction, featurePaths, candidates }, errors: [] }
+}
+
 /**
  * 校验并规范化一次分析产出的小型规格（模型 raw）。
  * 插件字段（analysisId/repo/baseRef/baseSha/createdAt）不由这里信任或填写。
@@ -456,6 +595,185 @@ export function forbiddenFixPaths(files) {
   return [...new Set(result)].sort()
 }
 
+/**
+ * 文件是否是某个授权 feature 目录下允许修改的 SDD Markdown 文档。
+ * 只按路径分类，不校验改动状态或历史内容。
+ * @param {string} targetPath 授权 feature 路径（specs/<NNN>-<slug>）。
+ * @param {string} file 仓库相对文件路径。
+ * @returns {boolean}
+ */
+export function isAllowedSddDoc(targetPath, file) {
+  if (typeof targetPath !== 'string' || typeof file !== 'string') return false
+  const target = normalizeRepoPath(targetPath)
+  const path = normalizeRepoPath(file)
+  if (target.length === 0 || !path.startsWith(`${target}/`)) return false
+  const relativePath = path.slice(target.length + 1)
+  if (!relativePath.toLowerCase().endsWith('.md')) return false
+  return !isChecklistRelativePath(relativePath)
+}
+
+/**
+ * 对 `git diff --name-status --no-renames base..HEAD` 的改动做 SDD 路径分类。
+ *
+ * - 只处理 `.specify/**` 与 `specs/**`；其它文件不归本函数（继续走 001 的 forbidden/deviation）。
+ * - `enabled=false` 时任何 SDD 路径改动都是违规（`sdd-disabled-write`）。
+ * - `enabled=true` 时仅授权 feature 目录下的非 checklist Markdown（A/M/T）允许。
+ * @param {{ enabled?: boolean, targets?: object[], changes?: { file: string, status: string }[] }} [input]
+ * @returns {{ violations: { file?: string, rule: string, reason: string }[], sddFiles: string[], allowed: { file: string, status: string }[] }}
+ */
+export function classifySddChangeSet(input = {}) {
+  const enabled = input.enabled === true
+  const targets = (Array.isArray(input.targets) ? input.targets : [])
+    .filter((item) => isObject(item) && typeof item.path === 'string')
+    .map((item) => ({ path: normalizeRepoPath(item.path), action: text(item.action) }))
+  const changes = Array.isArray(input.changes) ? input.changes : []
+  const violations = []
+  const allowed = []
+  for (const change of changes) {
+    if (!isObject(change)) continue
+    const file = normalizeRepoPath(change.file)
+    if (file.length === 0) continue
+    const status = String(change.status ?? '').trim().toUpperCase().slice(0, 1)
+    const isSpecify = file === '.specify' || file.startsWith('.specify/')
+    const isSpecs = file === 'specs' || file.startsWith('specs/')
+    // 任何位置的 checklists/ 目录内容或 checklist* 文件都受保护（不只目标 feature 目录内）；
+    // 这对 SDD 关闭的修复同样生效，必须先于按路径分类判断。
+    if (isChecklistRelativePath(file)) {
+      violations.push({ file, rule: 'checklist', reason: `不得改动任何 checklists 目录或 checklist* 文件：${file}` })
+      continue
+    }
+    if (!isSpecify && !isSpecs) continue
+    if (!enabled) {
+      violations.push({ file, rule: 'sdd-disabled-write', reason: `未启用 SDD 时不得改动 ${file}` })
+      continue
+    }
+    if (isSpecify) {
+      violations.push({ file, rule: 'protected-path', reason: `.specify 属于受保护路径，不得修改：${file}` })
+      continue
+    }
+    const target = targets.find((item) => file.startsWith(`${item.path}/`))
+    if (!target) {
+      violations.push({ file, rule: 'outside-feature', reason: `不在本次授权的 feature 路径内：${file}` })
+      continue
+    }
+    const relativePath = file.slice(target.path.length + 1)
+    if (isChecklistRelativePath(relativePath)) {
+      violations.push({ file, rule: 'checklist', reason: `不得改动任何 checklist 目录或 checklist* 文件：${file}` })
+      continue
+    }
+    if (status === 'D' || status === 'R' || status === 'C') {
+      violations.push({ file, rule: 'deleted-doc', reason: `不得删除或重命名既有 SDD 文档：${file}` })
+      continue
+    }
+    if (status !== 'A' && status !== 'M' && status !== 'T') {
+      violations.push({ file, rule: 'deleted-doc', reason: `不允许的 SDD 改动状态 ${status || '(空)'}：${file}` })
+      continue
+    }
+    if (!file.toLowerCase().endsWith('.md')) {
+      violations.push({ file, rule: 'outside-feature', reason: `SDD 文档仅限 Markdown 文件：${file}` })
+      continue
+    }
+    allowed.push({ file, status })
+  }
+  allowed.sort((left, right) => (left.file < right.file ? -1 : left.file > right.file ? 1 : 0))
+  return {
+    violations,
+    sddFiles: [...new Set(allowed.map((entry) => entry.file))].sort(),
+    allowed,
+  }
+}
+
+/**
+ * 校验每个授权 feature 的 spec.md / plan.md / tasks.md 是否在 HEAD 存在且在本次修复中实际改动。
+ * 纯函数：`existing`/`changed`/`created` 由 Host 从 git 实况整理后传入。
+ * @param {{ targets?: object[], existing?: string[], changed?: string[], created?: string[] }} [input]
+ * @returns {{ file: string, rule: string, reason: string }[]}
+ */
+export function missingRequiredSddDocs(input = {}) {
+  const targets = (Array.isArray(input.targets) ? input.targets : []).filter((item) => isObject(item) && typeof item.path === 'string')
+  const toSet = (value) => new Set((Array.isArray(value) ? value : []).map((item) => normalizeRepoPath(item)).filter(Boolean))
+  const existing = toSet(input.existing)
+  const changed = toSet(input.changed)
+  const created = input.created === undefined || input.created === null ? null : toSet(input.created)
+  const violations = []
+  for (const target of targets) {
+    const path = normalizeRepoPath(target.path)
+    for (const doc of REQUIRED_SDD_DOCS) {
+      const file = `${path}/${doc}`
+      if (!existing.has(file)) {
+        violations.push({ file, rule: 'missing-required', reason: `缺少必需 SDD 文档：${file}` })
+        continue
+      }
+      if (!changed.has(file)) {
+        violations.push({ file, rule: 'missing-required', reason: `必需 SDD 文档未在本次修复中实际改动：${file}` })
+        continue
+      }
+      if (text(target.action) === 'create' && created && !created.has(file)) {
+        violations.push({ file, rule: 'missing-required', reason: `新建 feature 的必需文档必须本轮新建：${file}` })
+      }
+    }
+  }
+  return violations
+}
+
+/** 归一化换行并去掉行尾空白。 */
+function normalizeForHistory(value) {
+  return String(value ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+}
+
+/**
+ * tasks.md 是否只能在末尾追加：CRLF 归一化后，新内容等于旧内容或以旧内容为前缀并追加新行。
+ * @param {string} oldText 基准版本内容。
+ * @param {string} newText 新版本内容。
+ * @returns {boolean}
+ */
+export function isAppendOnlyTasks(oldText, newText) {
+  const oldValue = normalizeForHistory(oldText).replace(/\s+$/, '')
+  const newValue = normalizeForHistory(newText).replace(/\s+$/, '')
+  if (newValue === oldValue) return true
+  if (oldValue.length === 0) return true
+  return newValue.startsWith(`${oldValue}\n`)
+}
+
+/**
+ * SDD 文档历史保留的纯规则检查。
+ *
+ * - tasks.md：只能是旧内容（去尾空白）的相同内容或末尾追加。
+ * - 其它既有文档：不得清空，且基准版本的每个 Markdown 标题行必须仍出现在新内容中。
+ * @param {{ file: string, oldText: string, newText: string }} doc 单个文档。
+ * @returns {{ file?: string, rule: string, reason: string }[]}
+ */
+export function sddHistoryViolations(doc) {
+  if (!isObject(doc)) return []
+  const file = normalizeRepoPath(doc.file)
+  if (!file) return []
+  const oldText = typeof doc.oldText === 'string' ? doc.oldText : ''
+  const newText = typeof doc.newText === 'string' ? doc.newText : ''
+  const base = (file.split('/').pop() ?? '').toLowerCase()
+  if (base === 'tasks.md') {
+    if (!isAppendOnlyTasks(oldText, newText)) {
+      return [{ file, rule: 'tasks-not-append', reason: `tasks.md 只能追加，不能重写或删除既有内容：${file}` }]
+    }
+    return []
+  }
+  if (newText.trim().length === 0) {
+    return [{ file, rule: 'history-removed', reason: `既有 SDD 文档被清空：${file}` }]
+  }
+  const oldLines = normalizeForHistory(oldText).split('\n')
+  const newLines = new Set(normalizeForHistory(newText).split('\n'))
+  const violations = []
+  for (const line of oldLines) {
+    if (/^#{1,6}\s/.test(line) && !newLines.has(line)) {
+      violations.push({
+        file,
+        rule: 'history-removed',
+        reason: `删除既有章节标题（允许改正文/追加，不得删章节）：${file} — ${line.trim()}`,
+      })
+    }
+  }
+  return violations
+}
+
 /** 是否有人工检查类的验收标准（任何一条都不允许自动判为已验证）。 */
 function hasManualCriterion(input) {
   const criteria = Array.isArray(input.criteria) ? input.criteria : []
@@ -619,6 +937,10 @@ export function publishGate(pipeline, options = {}) {
   if (recomputed === 'failed') {
     return { ok: false, message: '验证失败，不能发布' }
   }
+  // SDD 启用时还必须存在与当前分析/修复提交匹配的文档变更记录，且覆盖每个目标的必需文档。
+  if (p.sdd && p.sdd.enabled === true && !sddChangesAreCurrent(p)) {
+    return { ok: false, message: '缺少当前修复提交的 SDD 文档变更记录，请重新修复' }
+  }
   if (recomputed === 'partial') {
     const approval = p.publishApproval
     const hasApproval = Boolean(
@@ -633,6 +955,41 @@ export function publishGate(pipeline, options = {}) {
     return { ok: true, verdict: 'partial' }
   }
   return { ok: true, verdict: 'verified' }
+}
+
+/** sddChanges 是否绑定当前 analysisId/fixCommit，并与 brief.featurePaths 一致且覆盖三份必需文档。 */
+function sddChangesAreCurrent(pipeline) {
+  const changes = pipeline.sddChanges
+  if (!isObject(changes)) return false
+  if (!pipeline.analysisId || !pipeline.fixCommit) return false
+  if (changes.analysisId !== pipeline.analysisId || changes.fixCommit !== pipeline.fixCommit) return false
+  if (!Array.isArray(changes.features) || changes.features.length === 0) return false
+  const targets = Array.isArray(pipeline.brief?.featurePaths) ? pipeline.brief.featurePaths : []
+  if (targets.length !== changes.features.length) return false
+  const expected = new Set()
+  for (const target of targets) {
+    if (!isObject(target)) return false
+    const path = text(target.path)
+    const action = text(target.action)
+    if (!path || (action !== 'modify' && action !== 'create')) return false
+    expected.add(`${path.toLowerCase()}|${action}`)
+  }
+  if (expected.size !== targets.length) return false
+  const seen = new Set()
+  for (const feature of changes.features) {
+    if (!isObject(feature)) return false
+    const path = text(feature.path)
+    const action = text(feature.action)
+    const key = `${path.toLowerCase()}|${action}`
+    if (!expected.has(key) || seen.has(key)) return false
+    seen.add(key)
+    if (!Array.isArray(feature.files)) return false
+    const files = new Set(feature.files.map((file) => normalizeRepoPath(file)))
+    for (const doc of REQUIRED_SDD_DOCS) {
+      if (!files.has(`${path}/${doc}`)) return false
+    }
+  }
+  return seen.size === expected.size
 }
 
 /** 按字符数截断（不追加省略号，保持内容可读）。 */
@@ -701,6 +1058,25 @@ export function buildPullRequestBody(issue, pipeline, options = {}) {
   lines.push('')
   lines.push('## 分析摘要')
   lines.push(limit(p.summary || '', 1500) || '（无）')
+
+  const sddChanges = isObject(p.sddChanges) ? p.sddChanges : undefined
+  if (sddChanges && p.analysisId && p.fixCommit
+    && sddChanges.analysisId === p.analysisId && sddChanges.fixCommit === p.fixCommit
+    && Array.isArray(sddChanges.features) && sddChanges.features.length > 0) {
+    lines.push('')
+    lines.push('## SDD 文档变更')
+    lines.push('')
+    for (const feature of sddChanges.features) {
+      if (!isObject(feature)) continue
+      const path = limit(text(feature.path), 200)
+      if (!path) continue
+      const label = feature.action === 'create' ? '新建' : '修改'
+      const files = Array.isArray(feature.files)
+        ? feature.files.filter((file) => typeof file === 'string' && file.trim().length > 0).map((file) => limit(file, 300))
+        : []
+      lines.push(`- ${label} \`${path}\`：${files.length > 0 ? files.join('、') : '（无文档文件）'}`)
+    }
+  }
 
   const spec = isObject(p.spec) ? p.spec : undefined
   const verification = isObject(p.verification) ? p.verification : undefined

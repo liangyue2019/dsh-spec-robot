@@ -128,6 +128,17 @@ export const CONFIG_GROUPS: GroupSpec[] = [
         hint: '新登记的问题是否自动开始只读分析。',
       },
       {
+        path: 'autoFix.sddMode',
+        label: 'SDD 模式',
+        type: 'select',
+        options: [
+          { value: 'auto', label: '自动检测（默认）' },
+          { value: 'off', label: '关闭' },
+          { value: 'on', label: '强制开启' },
+        ],
+        hint: '目标仓库 Spec Kit 文档兼容：auto 按是否存在 .specify/ 自动检测；off 不读/不写/不要求 SDD 文档；on 强制写 specs/ 文档，但不会自动创建 .specify/。在每次分析开始时快照，修改只影响之后开始的分析。',
+      },
+      {
         path: 'autoFix.maxConcurrent',
         label: '自动分析并发上限',
         type: 'number',

@@ -26,8 +26,8 @@ qq-bot/
 ├─ src/client/         面板与设置源码：index.tsx / IssuePanel.tsx / ConfigPanel.tsx / SettingsDrawer.tsx / configModel.ts / pipelineView.ts / types.ts
 ├─ build.mjs           Vite 构建 → 包装成 lazy-CJS 工厂
 ├─ vite.config.mjs     Vite 库模式配置
-├─ dist/client.js      产物（已提交，2026-12-24 构建约 592 KiB）
-├─ test/               四个离线脚本：smoke.mjs 45 条 + settings-model.mjs 7 条 + pipeline-model.mjs 44 条 + pipeline-view.mjs 16 条（无网络，共 112 条）
+├─ dist/client.js      产物（已提交，2026-12-24 构建约 597 KiB）
+├─ test/               四个离线脚本：smoke.mjs 69 条 + settings-model.mjs 8 条 + pipeline-model.mjs 57 条 + pipeline-view.mjs 20 条（无网络，共 154 条）
 ├─ .specify/           SDD 宪法、模板与脚本（Python 变体）
 ├─ .dsh/skills/        Spec Kit agent skills（DSH 集成）
 └─ docs/               DETAIL.md 插件详情、STATUS.md 本页、SDD-WORKFLOW.md 研发流程
@@ -58,11 +58,13 @@ qq-bot/
 
 ## 验证状态
 
-离线已验证（2026-12-24，001-pipeline-spec-verify 实现后）：`pnpm test` 四个脚本 112/112 通过（smoke 45、settings-model 7、pipeline-model 44、pipeline-view 16）；`pnpm typecheck` 无错误；`pnpm build` 通过并重新生成 `dist/client.js`（592 KiB，构建守卫未触发）。覆盖结构化 spec/plan 校验与拒绝、受约束修复输入/偏差/禁止文件、测试命令退出码/信号/超时/输出截断、三类验证结论、人工检查项不能自动 pass、发布门与 confirm 路由、验证报告缺失/非法、工作区改动恢复、超时/reject/sessionController 不可用、启动恢复与重新分析代次（假 sessionController + 临时本地 git 仓库，不访问真实 QQ/LLM/GitHub/公网）。详见下方「001 验证状态」。
+离线已验证（2026-12-25，002-sdd-doc-sync 独立评审补齐后）：`pnpm test` 四个脚本 154/154 通过（smoke 69、settings-model 8、pipeline-model 57、pipeline-view 20）；`pnpm typecheck` 无错误；`pnpm build` 通过并重新生成 `dist/client.js`（597 KiB，构建守卫未触发）。001 的 112 条离线测试全部保留并通过，另新增 002 的 SDD 检测/快照、`brief` 与路径校验、分析只读证明（report 时与 idle 复检）、报告后写入的失效处理、修复文档更新/新建、全局 checklist 与受保护路径/历史拦截、重试授权、验证/发布门与 PR 正文、面板纯逻辑等覆盖（假 sessionController + 临时本地 git 仓库，不访问真实 QQ/LLM/GitHub/公网）。详见下方「001 验证状态」与「002 验证状态」。
 
 历史已验证：网关连接（ready）、图片下载、引用提取、分类与 BUG 纠正规则、面板插槽注册、构建守卫。
 
 真实环境已验证（2026-12-24，T052/T053 主路径）：在目标仓库 `agent-usage-statistics@v0.1.1`（基 `7a4e3be`）上用测试 issue #7 跑通分析 → 修复 → 独立验证 → `verified` → 自动发布；真实 DSH 分析/修复/验证会话可用，`exec.agent.id` 与记录的阶段 agent id 一致（`verify_report` 被接受），真实 `testCommand=node --test` 退出码 0（16/16），真实 GitHub API 创建 draft PR #3。
+
+上述真实验证基于尚未包含 `.specify/` 的 `v0.1.1`，属于 001 主路径；**002 的 SDD 真实环境验证尚未执行**（见下方「002 验证状态」）。
 
 仍未验证 / 未覆盖：面板视觉与真实点击交互（T051）、`verify_partial` 人工确认与发布、真实 Windows 上 `testCommand` 的 shell/子进程树/超时 kill、非验证会话写 `verify_report` 的直接拒绝、验证会话修改文件后的真实恢复、真实 GitHub API 422 复用、真实 QQ 消息到问题登记与 LLM 分类全链路。T051–T053 保持任务未勾选；详见下方「001 验证状态」与 `specs/001-pipeline-spec-verify/quickstart.md` §3。
 
@@ -88,7 +90,7 @@ qq-bot/
 ```bash
 cd D:/PycharmProjects/pm-robot/qq-bot
 pnpm build              # 构建（需先 pnpm install）
-pnpm test               # 112 条离线测试（smoke + settings-model + pipeline-model + pipeline-view）
+pnpm test               # 154 条离线测试（smoke + settings-model + pipeline-model + pipeline-view）
 pnpm typecheck          # 类型检查
 git push                # 仓库级 core.sshCommand 已指向系统 ssh
 ```
@@ -115,7 +117,7 @@ git push                # 仓库级 core.sshCommand 已指向系统 ssh
   群里 `allowedGroups` 之外的消息同样静默丢弃。需要临时启用单聊时，在 profile 的
   `cordis.patch.yml` 里写 `respondToC2C: true` 并重载插件。
 
-已验证：Config 被 Host 识别（`status: schema`）、空配置与非法枚举的校验行为、112/112 离线测试通过、网关 ready。
+已验证：Config 被 Host 识别（`status: schema`）、空配置与非法枚举的校验行为、154/154 离线测试通过、网关 ready。
 未验证：配置页的视觉与保存交互（需要刷新页面后人工确认）。
 
 ## 关键约束：设置表单只显示 volatile 字段
@@ -170,7 +172,7 @@ export function volatileForm(schema) {
 4. `spawnAnalysisSession()`：`sessionController.create({cwd})` → `resolveAgent` → `prompt(...)`。
    **注意 `prompt` 是 Remote 方法，必须传第二个参数 `AbortSignal`**，否则报
    `Cannot read properties of undefined (reading 'throwIfAborted')`。
-5. 结论回写只有一条路（001 起）：分析会话必须调用 `qq_issue_pipeline action=report` 并同时带合法 `spec+plan`（`analysisAgentId` 严格绑定）；`whenIdle` 后仍无有效结构化报告 → `failed`。旧的「最后一段助手文本兜底」已移除。
+5. 结论回写只有一条路（002 起）：分析会话必须调用 `qq_issue_pipeline action=report` 并同时带合法 `spec+plan+brief`（`analysisAgentId` 严格绑定），且 `report` 接受前复检 worktree `HEAD === baseSha`、工作区干净；报告后会话 idle 时再复检一次，发现后续写入会标 `failed` 并恢复专用 worktree；`whenIdle` 后仍无有效结构化报告 → `failed`。旧的「最后一段助手文本兜底」已移除。
 
 实测（问题 #3「图片上传失败」，仓库 agent-usage-statistics@v0.1.0）：117 秒完成，
 工作区全程 `clean`、`HEAD == v0.1.0`；模型正确判定「仓库不匹配」，并指出上传逻辑其实在
@@ -254,13 +256,13 @@ export function volatileForm(schema) {
 - **面板**：`IssuePanel.tsx` 渲染规格/计划/待确认问题（warning Alert）/修复实现说明（偏差告警）/验证结果（结论、逐条状态+证据、testRun、workspaceViolations）；按钮由 `src/client/pipelineView.ts` 的 `panelActions` 决定；`verifying` 全部禁用、`verify_partial` 只出现「确认并发布（部分验证）」。旧记录缺字段不报错，旧 `analyzed`（无 spec/plan）可重分析但修复不可用，旧 `fixed` 不显示发布。
 - **启动恢复**：`apply()` 中 `recoverInterruptedVerifications()` 在 `backfillIssueStatuses()` 之前把遗留 `verifying` 标 `verify_failed`（`verification.verdict='failed'`、criteria 全 unverified、testRun `not_run`、reason 含「中断」）；不恢复会话、不自动重试、不覆盖已有终态 verification。恢复不改 worktree（见已知限制）。
 - **并发与 fail-closed**：每个问题有同步的内存操作占位（analyze/fix 启动、publishing 锁覆盖验证收尾→自动发布窗口），重复并发 analyze/fix、发布中的 analyze、进行中的重复验证都被拒绝；`snapshotWorkspace` 失败不再被吞掉，而是 `verify_failed` + `workspaceUnchanged=false`（绝不 verified/自动发布）。重新分析用 `git ls-remote --heads <repoUrl> refs/heads/fix/issue-<id>` 检查远端同名分支，不再用 `git branch -r --contains`（避免本地分支在基准提交时被 origin/main 误判为已推送）。
-- **配置**：未新增 Config 字段/运行时依赖；复用 `autoFix.testCommand`。超时/输出上限为常量（测试可通过 `__setPipelineTestTimeoutsForTests` 注入短超时）；`settings-model.mjs` 的 4/7/11 字段计数断言仍通过。
+- **配置**：未新增 Config 字段/运行时依赖；复用 `autoFix.testCommand`。超时/输出上限为常量（测试可通过 `__setPipelineTestTimeoutsForTests` 注入短超时）；001 时的 `settings-model.mjs` 4/7/11 字段计数断言在 002 新增 `autoFix.sddMode` 后更新为 4/7/12。
 
 ### 001 验证状态（与 README 同步）
 
 **离线已验证（可重复）**：
 
-- `pnpm test` → smoke 45/45、settings-model 7/7、pipeline-model 44/44、pipeline-view 16/16（112/112；覆盖 SC-001..SC-006 与 quickstart A1–A23 的离线可测部分、发布门/confirm/PR 正文/超时/恢复/重新分析代次等）。
+- 001 实现时点：smoke 45/45、settings-model 7/7、pipeline-model 44/44、pipeline-view 16/16（112/112）。002 之后当前为 154/154（smoke 69、settings-model 8、pipeline-model 57、pipeline-view 20），见下方「002 验证状态」。
 - `pnpm typecheck`：无错误。
 - `pnpm build`：通过构建守卫，输出 `dist/client.js`（592 KiB）。
 - 用**临时本地 git 仓库 + 假 sessionController/whenIdle + 假 fetch** 覆盖集成流程：分析→结构化 report→修复→fix_report→独立验证→verified 自动发布 / partial 等确认 / testCommand 失败、真实超时、注入 runner 的信号 / 报告缺失或非法 / 工作区改动 / 验证收尾快照失败（损坏 git index）/ 超时 / reject / sessionController 缺失 / 启动恢复 / 重分析（未推送本地分支在 baseSha 可重分析、远端已有分支拒绝）/ 无改动、缺或非法 fix_report、禁止文件 / 并发重复 analyze / 发布中 analyze 被拒 / 先 analyze 后并发手动 publish 被拒（verified 自动发布失败后保持未发布一致状态）/ 重复验证进行中 / API 422 复用与幂等 / PR 正文按字段 redactor 脱敏（含 `.env` GitHub token）。
@@ -293,6 +295,41 @@ export function volatileForm(schema) {
 - 旧记录不迁移；旧 `fixed` 即使手工带 verification 也按评审决议拒绝直接发布。
 - 旧的自动分析兜底（最后助手文本 → analyzed）已移除：升级前未完成的 `analyzing` 会话在空闲后会被标 `failed`，需要重新分析。
 - 启动恢复只改状态，不清理遗留的专用 worktree：若崩溃时验证会话或测试命令留下未提交改动/未跟踪文件，之后 `startFix`/`startAnalysis` 会以「工作区不干净」拒绝；需人工检查该问题 worktree 并清理（`reset --hard <fixCommit>` + 只删验证新增的未跟踪文件）后继续。插件不在启动恢复中自动清理，以免误删用户文件。
+
+## 002-sdd-doc-sync：目标仓库 Spec Kit 文档兼容（离线已验证；真实环境未验证）
+
+实现内容（2026-12-24）：
+
+- **配置与快照**：新增 `autoFix.sddMode`（`auto` / `off` / `on`，默认 `auto`），设置表单归在「自动修复」tab，字段计数 `4 / 7 / 12`；每次分析开始时按 `autoFix.sddMode` 对 worktree 的 SDD 情况做快照写入 `pipeline.sdd`（`off` 不探测；`auto` 仅 `.specify/` 为目录时启用；`on` 强制启用但不创建 `.specify/`）。修复只使用分析快照，中途改设置不影响已有分析。
+- **分析简述（brief）**：所有新 `report`（含 SDD 关闭）都必须带结构化 `brief`：`analysis`、`direction`、`featurePaths[{path, action: modify|create}]`、可选 `candidates`。`pipelineModel.validateBrief` 校验形态/长度/去重/候选；SDD 启用时非空且按基准树校验 `modify` 需已有 `spec.md`、`create` 不得已存在；关闭时 `featurePaths`/`candidates` 必须为空。旧字段 `summary/files/steps/spec/plan` 保留。
+- **分析只读证明**：`report` 接受前复检 worktree `HEAD === baseSha` 且 `git status --porcelain=v1 -z` 为空；不满足则拒绝报告、标 `failed`、写可读错误并 `reset --hard baseSha` + 清理本次未跟踪文件；通过后写 `analysisWorkspaceCheck`。报告被接受后分析会话 `idle` 时再次复检；发现报告后的写入/提交则标 `failed`、恢复专用 worktree、清 `analysisWorkspaceCheck` 并使修复入口不可用。`action=fail` 或 idle 无有效报告时也会安全清理专用 worktree 的残留改动；重新分析会重置上一轮失败留下的脏 worktree（先清未跟踪再 `reset --hard`）。分析 prompt 启用 SDD 时要求只读查看 `.specify/memory/constitution.md`、`specs/` 既有文档，并禁止执行 `.specify/scripts/**`；关闭时明确不读/不要求 SDD。
+- **修复门与授权**：`startFix` 要求当前代次 `brief`、`sdd` 匹配且重验基准树路径；拒绝旧 001 无 `brief` 记录、越权/不合法 feature 路径、SDD 上下文过期（不建会话/分支/写文件）。首次修复（`analyzed`）还要求 worktree `HEAD===baseSha` 且工作区干净（在切换分支前），不满足则作废该分析并恢复 worktree；`fix_failed`/`verify_failed` 等重试仍沿用允许的修复分支语义，不要求 HEAD 回到 base。`create` 目标在当前 HEAD 已存在时，只放行同一 `analysisId`/`baseSha` 且 `sddFix` 已授权的重试。`sddFix` 只在 SDD 启用时写入，固定来自已校验存储 `brief.featurePaths`；`/qq-bot/fix` 仍只收 `{id}`。
+- **修复文档规则**：SDD 启用时修复 prompt 提供宪法、模板路径、目标现有 spec/plan/tasks（只读、截断）、授权目标与规则：先文档后代码/测试同一提交、每目标三份必需文档、`tasks.md` 只追加、缺 plan/tasks 补建、规格未变需在 `spec.md` 追加问题编号与「规格未变」、`create` 新建三份、禁止 `.specify/**`/其他 feature/任意位置 `checklists/` 或 `checklist*`/非 Markdown/删历史/运行目标脚本。全局 checklist 规则（任意位置、不区分大小写）同样写入 SDD 关闭时的修复 prompt。
+- **收尾校验与失败**：`watchFixSession` 用 `git diff --name-status --no-renames` + `git show` 校验实际集合、必需文档实际改动且非空、`tasks.md` 追加、既有 Markdown 标题保留；任何越权（`.specify/**`、其他 feature、任意位置 `checklists/` 或 `checklist*`、非 md、删除/重命名）→ `fix_failed` + `sddViolations` + `reset --hard baseSha`、清 `fixCommit`/`sddChanges`、不建验证会话不发布；全局 checklist 路径在 SDD 关闭时同样拦截。恢复顺序为先删未跟踪产物再 `reset --hard`（analysis report 恢复、`resetDedicatedWorktree`、`restoreWorktreeState` 均如此），避免误删被 `git rm --cached` 后由 reset 恢复的跟踪文件。允许的 SDD 文档不计 `deviations`。通过后写 `sddChanges`（绑定 `analysisId` + `fixCommit`），代码与文档同提交。
+- **验证/发布/PR**：SDD 启用时验证 prompt 增加只读 SDD 目标/文档上下文；验证会话改 SDD 文档仍由 001 快照复检 → `verify_failed` 并恢复。`publishGate` 在 sdd 启用时要求当前 `sddChanges` 覆盖 `brief.featurePaths` 全部目标与三份必需文档改动；`buildPullRequestBody` 仅对当前匹配 `sddChanges` 追加「## SDD 文档变更」（修改/新建 + 文件列表）。旧 PR 幂等早退不变。
+- **面板与兼容**：`IssuePanel` 默认展示 `BriefBlock`（分析结果/方向/feature 路径动作/候选未确定），把 summary/files/steps/SpecBlock/PlanBlock 移入显式「展开分析详情/收起分析详情」，显示当前 `sddChanges` 与 `sddViolations`。旧 001 记录仍可按旧摘要只读展示，但修复按钮/入口不可用，需重新分析；重新分析整条替换旧 `brief/sdd/sddFix/sddChanges/sddViolations`。未新增运行时依赖、HTTP 路由或 pipeline 状态。
+
+### 002 验证状态
+
+**离线已验证（2026-12-25，独立评审补齐后重跑，可重复）**：
+
+- `pnpm test` → smoke 69/69、settings-model 8/8、pipeline-model 57/57、pipeline-view 20/20（共 154/154；001 原有 112 条保留并通过，新增 42 条覆盖 002）。
+- `pnpm typecheck`：无错误。
+- `pnpm build`：通过构建守卫，输出 `dist/client.js`（597 KiB）；React 仍为 external，无新增依赖。
+- 覆盖（临时本地 git 仓库 + 假 `sessionController`/`whenIdle`/`fetch`）：`auto`/`off`/`on`/非法值回退检测与 prompt、`brief` 必填与全量形态/路径/基准树/重复/候选校验、分析只读快照拒绝与 worktree 恢复、报告后写入+提交的 idle 复检失效、首次修复 HEAD/clean 门与修复先于 idle 启动、分析失败/无报告 idle 后清理与重新分析、`git rm --cached` 场景的恢复顺序、修复门（旧 001 无 brief、代次/上下文失配、越权路径、create 重试授权、不按当前 sddMode 重算快照）、modify 成功（三份文档实际改动 + 同提交 + 偏差排除 + 验证 prompt）、create 成功、缺 plan/tasks 补建、任意位置 checklist 与受保护路径/非 md/删除/`tasks.md` 改写/删标题/缺必需文档/SDD 关闭写入的表驱动失败、重试、重新分析代次清理、验证只读恢复、`publishGate` SDD 门、API PR 正文与 `sddMode` 设置字段（计数 4/7/12）等。
+
+**真实环境未验证（T049–T054 保持未勾选）**：
+
+- 目标仓库 main 已包含 `.specify/`，但测试使用的 `latest-tag` 仍是 `v0.1.1`（不包含 `.specify/` 与基线 feature 文档）。真实 SDD 验证前需由负责人创建并推送包含这些文件的新 tag（如 `v0.1.2`），或临时将 `deployRef` 改为 `latest-commit`；不能把未满足前置的流程称为通过。
+- 真实 DSH 分析会话的 SDD 只读证明与 `brief` 面板显示、分析详情展开、真实点击修复后的文档更新/新建与同提交、验证/发布会话、真实 PR 正文「SDD 文档变更」、真实 `sddMode=off/on` 与旧 001 记录面板行为均**未验证**；按 [specs/002-sdd-doc-sync/quickstart.md](../specs/002-sdd-doc-sync/quickstart.md) §3 执行并留证后再更新本节。
+- `specs/002-sdd-doc-sync/checklists/sdd-doc-safety.md` 是评审方拥有的 checklist，实现阶段未修改、未代为勾选；其未决项与实现覆盖的对应关系以评审结论为准。
+
+### 已知限制（002）
+
+- 分析只读证明与修复收尾校验是「提示词 + 事后 git 快照」，不是 OS 级沙箱；分析会话改了又还原无法被发现。报告后的写入会在分析会话 `idle` 与首次修复前被复检拦截，但若分析会话在修复已经启动后仍继续写入，插件没有 OS 级隔离，仍依赖提示词与专用 worktree 的行为约束。
+- 历史保留是机械下限（既有 Markdown 标题仍在、`tasks.md` 仅末尾追加）；文档语义正确性、验收标准质量仍由独立验证会话核对，不由插件判断。
+- 插件不执行目标仓库 `.specify/scripts`，也不自动创建 `.specify/` 的宪法/模板/脚本；不解析 feature 语义。
+- 旧 001 记录不迁移；缺 `brief` 的旧记录只能读取/展示，重新分析后才能按 002 修复。已有 PR/发布链接保持原样。
 
 ## 入口
 

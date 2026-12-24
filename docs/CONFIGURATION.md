@@ -82,6 +82,7 @@ QQBOT_CLIENT_SECRET=你的AppSecret
 | --- | --- | --- |
 | `autoFix.enabled` | `false` | 是否启用问题流水线；启用时 `repoUrl` 必填 |
 | `autoFix.autoAnalyze` | `all` | 新问题自动分析规则：`all` / `high-bug` / `off` |
+| `autoFix.sddMode` | `auto` | 目标仓库 Spec Kit 文档兼容：`auto`=工作区存在 `.specify/` 才启用；`off`=关闭（不读/不写/不要求 SDD 文档）；`on`=强制启用但不会自动创建 `.specify/`。模式在每次分析开始时快照，修改只影响之后开始的新分析 |
 | `autoFix.maxConcurrent` | `1` | 自动分析的并发上限；手动分析与修复不计入 |
 | `autoFix.repoUrl` | `''` | 目标仓库地址（SSH 或 HTTPS） |
 | `autoFix.baseBranch` | `''` | 基线分支；留空读取 `origin/HEAD`，通常为 `main` |

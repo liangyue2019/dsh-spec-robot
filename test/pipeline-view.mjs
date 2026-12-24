@@ -6,9 +6,12 @@
  */
 import assert from 'node:assert/strict'
 import {
+  briefFeatures,
+  briefIsCurrent,
   criterionStatusLabel,
   panelActions,
   pipelineStatusLabel,
+  sddChangesForDisplay,
   verificationIsCurrent,
   verificationVerdictLabel,
 } from '../src/client/pipelineView.ts'
@@ -63,6 +66,25 @@ const VERIFIED = {
   finishedAt: 2,
 }
 
+const BRIEF = {
+  schemaVersion: 1,
+  analysisId: 'analysis-1',
+  analysis: '分析结果',
+  direction: '修复方向',
+  featurePaths: [{ path: 'specs/001-existing', action: 'modify' }],
+  candidates: [],
+  recordedAt: 1,
+}
+const SDD = {
+  schemaVersion: 1,
+  analysisId: 'analysis-1',
+  mode: 'auto',
+  enabled: true,
+  hasSpecify: true,
+  baseSha: 'base-1',
+  detectedAt: 1,
+}
+
 /** 基准 pipeline（verified 且证据当前）。 */
 function pipeline(overrides = {}) {
   return {
@@ -74,6 +96,8 @@ function pipeline(overrides = {}) {
     fixBranch: 'fix/issue-1',
     fixCommit: 'commit-1',
     worktree: '/tmp/worktree',
+    brief: BRIEF,
+    sdd: SDD,
     ...overrides,
   }
 }
@@ -244,6 +268,101 @@ check('缺少新字段的旧 pipeline 调用 panelActions 不抛错', () => {
   const legacy = { status: 'analyzed', summary: '旧摘要', worktree: '/x', files: ['a'], steps: ['b'] }
   assert.doesNotThrow(() => panelActions(legacy, true))
   assert.equal(panelActions(legacy, true).fix, false)
+})
+
+check('briefIsCurrent：合法 002 brief 通过；缺字段/代次/形状不合法返回 false', () => {
+  const current = pipeline({ status: 'analyzed' })
+  assert.equal(briefIsCurrent(current), true)
+  assert.equal(briefIsCurrent(undefined), false)
+  assert.equal(briefIsCurrent(null), false)
+  assert.equal(briefIsCurrent({ status: 'analyzed' }), false)
+  assert.equal(briefIsCurrent({ ...current, brief: undefined }), false)
+  assert.equal(briefIsCurrent({ ...current, sdd: undefined }), false)
+  assert.equal(briefIsCurrent({ ...current, brief: { ...BRIEF, analysisId: 'old' } }), false)
+  assert.equal(briefIsCurrent({ ...current, sdd: { ...SDD, analysisId: 'old' } }), false)
+  assert.equal(briefIsCurrent({ ...current, brief: { ...BRIEF, analysis: '   ' } }), false)
+  assert.equal(briefIsCurrent({ ...current, brief: { ...BRIEF, direction: '' } }), false)
+  assert.equal(briefIsCurrent({ ...current, brief: { ...BRIEF, featurePaths: [{ path: 'specs/01-x', action: 'modify' }] } }), false)
+  assert.equal(briefIsCurrent({ ...current, brief: { ...BRIEF, featurePaths: [{ path: 'specs/001-x', action: 'delete' }] } }), false)
+  assert.equal(briefIsCurrent({ ...current, brief: { ...BRIEF, featurePaths: [] } }), false, 'SDD 启用时不能为空')
+  assert.equal(briefIsCurrent({
+    ...current,
+    sdd: { ...SDD, enabled: false },
+    brief: { ...BRIEF, featurePaths: [] },
+  }), true, 'SDD 关闭且 featurePaths 为空合法')
+  assert.equal(briefIsCurrent({
+    ...current,
+    sdd: { ...SDD, enabled: false },
+  }), false, 'SDD 关闭时 featurePaths 必须为空')
+  assert.equal(briefIsCurrent({ ...current, brief: { ...BRIEF, featurePaths: undefined } }), false)
+  assert.equal(briefIsCurrent({ ...current, brief: { ...BRIEF, featurePaths: [BRIEF.featurePaths[0], BRIEF.featurePaths[0]] } }), false)
+})
+
+check('panelActions：无 brief 的旧 analyzed/fix_failed/verify_failed/fixed 不提供修复但可重新分析', () => {
+  for (const status of ['analyzed', 'fix_failed', 'verify_failed']) {
+    const actions = panelActions(pipeline({ status, brief: undefined, sdd: undefined }), true)
+    assert.equal(actions.fix, false, `${status} 旧记录不应显示修复`)
+    assert.equal(actions.analyze, true, `${status} 仍可重新分析`)
+  }
+  const legacyFixed = panelActions(pipeline({ status: 'fixed', verification: undefined, brief: undefined, sdd: undefined }), true)
+  assert.equal(legacyFixed.fix, false)
+  assert.equal(legacyFixed.analyze, true)
+  // verify_partial 的确认发布不因无 brief 被改动。
+  const partial = panelActions(pipeline({
+    status: 'verify_partial',
+    verification: { ...VERIFIED, verdict: 'partial' },
+    brief: undefined,
+    sdd: undefined,
+  }), true)
+  assert.equal(partial.confirmPartial, true)
+  assert.equal(partial.publish, true)
+  // autofixReady=false 仍全部 false（即使 brief 合法）。
+  assert.deepEqual(panelActions(pipeline({ status: 'analyzed' }), false), ALL_FALSE)
+})
+
+check('briefFeatures：动作标签、候选仅展示；旧字段缺失安全返回空', () => {
+  const display = briefFeatures(pipeline({
+    brief: {
+      ...BRIEF,
+      featurePaths: [
+        { path: 'specs/001-existing', action: 'modify' },
+        { path: 'specs/003-new', action: 'create' },
+      ],
+      candidates: ['specs/004-maybe'],
+    },
+  }))
+  assert.equal(display.analysis, '分析结果')
+  assert.equal(display.direction, '修复方向')
+  assert.deepEqual(display.features.map((item) => item.label), ['修改', '新建'])
+  assert.deepEqual(display.features.map((item) => item.path), ['specs/001-existing', 'specs/003-new'])
+  assert.deepEqual(display.candidates, ['specs/004-maybe'])
+  assert.equal(display.features.some((item) => item.path === 'specs/004-maybe'), false, '候选不能进入写入目标')
+  assert.deepEqual(briefFeatures(undefined), { analysis: '', direction: '', features: [], candidates: [] })
+  assert.deepEqual(briefFeatures({ status: 'analyzed' }), { analysis: '', direction: '', features: [], candidates: [] })
+  assert.doesNotThrow(() => briefFeatures({ brief: { analysis: 1, featurePaths: 'x' } }))
+})
+
+check('sddChangesForDisplay：仅当前 analysisId+fixCommit 的 features 展示，stale/旧记录为空', () => {
+  const changes = {
+    schemaVersion: 1,
+    analysisId: 'analysis-1',
+    fixCommit: 'commit-1',
+    features: [
+      { path: 'specs/001-existing', action: 'modify', files: ['specs/001-existing/spec.md', 'specs/001-existing/plan.md', 'specs/001-existing/tasks.md'], created: [] },
+      { path: 'specs/003-new', action: 'create', files: ['specs/003-new/spec.md'], created: ['specs/003-new/spec.md'] },
+    ],
+    recordedAt: 1,
+  }
+  const display = sddChangesForDisplay(pipeline({ sddChanges: changes }))
+  assert.deepEqual(display.map((item) => item.label), ['修改', '新建'])
+  assert.deepEqual(display[0].files, changes.features[0].files)
+  assert.deepEqual(display[1].created, changes.features[1].created)
+  assert.deepEqual(sddChangesForDisplay(pipeline({ sddChanges: { ...changes, analysisId: 'old' } })), [])
+  assert.deepEqual(sddChangesForDisplay(pipeline({ sddChanges: { ...changes, fixCommit: 'old' } })), [])
+  assert.deepEqual(sddChangesForDisplay(pipeline({ sddChanges: { ...changes, features: [] } })), [])
+  assert.deepEqual(sddChangesForDisplay(pipeline({ sddChanges: undefined })), [])
+  assert.deepEqual(sddChangesForDisplay(undefined), [])
+  assert.doesNotThrow(() => sddChangesForDisplay({ status: 'verified', analysisId: 'analysis-1', fixCommit: 'commit-1' }))
 })
 
 check('verificationIsCurrent：analysisId / fixCommit / verdict 全匹配才算当前', () => {

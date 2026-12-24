@@ -74,6 +74,114 @@ function hasStructuredAnalysis(pipeline: IssuePipeline): boolean {
   return true
 }
 
+const FEATURE_PATH_PATTERN = /^specs\/[0-9]{3,}-[a-z0-9]+(?:-[a-z0-9]+)*$/
+const FEATURE_ACTION_LABELS: Record<string, string> = { modify: '修改', create: '新建' }
+
+function isValidFeaturePath(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  if (value.length === 0 || value.length > 120) return false
+  if (!FEATURE_PATH_PATTERN.test(value)) return false
+  const slug = value.slice(value.indexOf('-') + 1)
+  return slug.length <= 60
+}
+
+/**
+ * 当前 pipeline 是否有一份与当前分析代次匹配、形状合法的 brief 与 SDD 上下文。
+ * 客户端只做形状/代次门禁，不重复 git 基准树校验（Host 仍是最终门禁）。
+ */
+export function briefIsCurrent(pipeline: IssuePipeline | undefined | null): boolean {
+  if (!pipeline) return false
+  const brief = pipeline.brief
+  const sdd = pipeline.sdd
+  if (!brief || typeof brief !== 'object' || !sdd || typeof sdd !== 'object') return false
+  if (!pipeline.analysisId) return false
+  if (brief.analysisId !== pipeline.analysisId || sdd.analysisId !== pipeline.analysisId) return false
+  if (typeof brief.analysis !== 'string' || brief.analysis.trim().length === 0) return false
+  if (typeof brief.direction !== 'string' || brief.direction.trim().length === 0) return false
+  if (!Array.isArray(brief.featurePaths) || brief.featurePaths.length > 8) return false
+  const seen = new Set<string>()
+  for (const item of brief.featurePaths) {
+    if (!item || typeof item !== 'object') return false
+    if (!isValidFeaturePath(item.path)) return false
+    if (item.action !== 'modify' && item.action !== 'create') return false
+    const key = item.path.toLowerCase()
+    if (seen.has(key)) return false
+    seen.add(key)
+  }
+  if (sdd.enabled === true) return brief.featurePaths.length > 0
+  if (sdd.enabled === false) return brief.featurePaths.length === 0
+  return false
+}
+
+export interface BriefFeatureDisplay {
+  path: string
+  action: 'modify' | 'create'
+  label: string
+}
+
+export interface BriefDisplay {
+  analysis: string
+  direction: string
+  features: BriefFeatureDisplay[]
+  candidates: string[]
+}
+
+/** 把 brief 整理成面板展示数据；候选仅展示，永不进入 features（写入目标）。 */
+export function briefFeatures(pipeline: IssuePipeline | undefined | null): BriefDisplay {
+  const empty: BriefDisplay = { analysis: '', direction: '', features: [], candidates: [] }
+  const brief = pipeline?.brief
+  if (!brief || typeof brief !== 'object') return empty
+  const rawFeatures = Array.isArray(brief.featurePaths) ? brief.featurePaths : []
+  const features: BriefFeatureDisplay[] = []
+  for (const item of rawFeatures) {
+    if (!item || typeof item !== 'object') continue
+    if (typeof item.path !== 'string' || item.path.length === 0) continue
+    if (item.action !== 'modify' && item.action !== 'create') continue
+    features.push({ path: item.path, action: item.action, label: FEATURE_ACTION_LABELS[item.action] })
+  }
+  const candidates = Array.isArray(brief.candidates)
+    ? brief.candidates.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    : []
+  return {
+    analysis: typeof brief.analysis === 'string' ? brief.analysis : '',
+    direction: typeof brief.direction === 'string' ? brief.direction : '',
+    features,
+    candidates,
+  }
+}
+
+export interface SddChangeDisplay {
+  path: string
+  action: 'modify' | 'create'
+  label: string
+  files: string[]
+  created: string[]
+}
+
+/** 仅返回与当前 analysisId + fixCommit 匹配的 SDD 文档改动；过期/旧记录返回空数组。 */
+export function sddChangesForDisplay(pipeline: IssuePipeline | undefined | null): SddChangeDisplay[] {
+  if (!pipeline) return []
+  const changes = pipeline.sddChanges
+  if (!changes || typeof changes !== 'object') return []
+  if (!pipeline.analysisId || !pipeline.fixCommit) return []
+  if (changes.analysisId !== pipeline.analysisId || changes.fixCommit !== pipeline.fixCommit) return []
+  if (!Array.isArray(changes.features) || changes.features.length === 0) return []
+  const result: SddChangeDisplay[] = []
+  for (const item of changes.features) {
+    if (!item || typeof item !== 'object') continue
+    if (typeof item.path !== 'string' || item.path.length === 0) continue
+    if (item.action !== 'modify' && item.action !== 'create') continue
+    result.push({
+      path: item.path,
+      action: item.action,
+      label: FEATURE_ACTION_LABELS[item.action],
+      files: Array.isArray(item.files) ? item.files.filter((file): file is string => typeof file === 'string') : [],
+      created: Array.isArray(item.created) ? item.created.filter((file): file is string => typeof file === 'string') : [],
+    })
+  }
+  return result
+}
+
 /** 与 Host `canStartAnalysis` 一致的按钮侧分析门禁。 */
 function canAnalyze(pipeline: IssuePipeline | undefined): boolean {
   if (!pipeline) return true
@@ -103,15 +211,16 @@ export function panelActions(pipeline: IssuePipeline | undefined | null, autofix
   const status = pipeline.status
   if (['preparing', 'analyzing', 'fixing', 'verifying'].includes(status)) return none
   const structured = hasStructuredAnalysis(pipeline)
+  const briefCurrent = briefIsCurrent(pipeline)
   const current = verificationIsCurrent(pipeline)
   const published = Boolean(pipeline.prNumber || pipeline.prUrl || pipeline.publishedAt || status === 'pr_ready')
 
   switch (status) {
     case 'analyzed':
     case 'fix_failed':
-      return { analyze: canAnalyze(pipeline), fix: structured, publish: false, confirmPartial: false }
+      return { analyze: canAnalyze(pipeline), fix: structured && briefCurrent, publish: false, confirmPartial: false }
     case 'verify_failed':
-      return { analyze: canAnalyze(pipeline), fix: structured, publish: false, confirmPartial: false }
+      return { analyze: canAnalyze(pipeline), fix: structured && briefCurrent, publish: false, confirmPartial: false }
     case 'failed':
       return { analyze: canAnalyze(pipeline), fix: false, publish: false, confirmPartial: false }
     case 'verified': {
@@ -132,7 +241,7 @@ export function panelActions(pipeline: IssuePipeline | undefined | null, autofix
       // 历史「已修复（待推送）」不允许直接发布（FR-024）；有当前 spec/plan 且无有效验证时可重新修复。
       return {
         analyze: canAnalyze(pipeline),
-        fix: structured && !current,
+        fix: structured && briefCurrent && !current,
         publish: false,
         confirmPartial: false,
       }

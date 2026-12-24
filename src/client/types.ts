@@ -159,6 +159,74 @@ export interface AnalysisPlan {
   risks: string[]
 }
 
+/** 本次分析建议修改或新建的 feature 路径。 */
+export interface FeatureTarget {
+  path: string
+  action: 'modify' | 'create'
+}
+
+/** 分析会话提交、插件校验后写回的结构化分析简述。 */
+export interface AnalysisBrief {
+  schemaVersion: 1
+  analysisId: string
+  analysis: string
+  direction: string
+  featurePaths: FeatureTarget[]
+  candidates: string[]
+  recordedAt: number
+}
+
+/** 分析启动时按 sddMode 快照的 SDD 上下文。 */
+export interface SddContext {
+  schemaVersion: 1
+  analysisId: string
+  mode: 'auto' | 'off' | 'on'
+  enabled: boolean
+  hasSpecify: boolean
+  baseSha: string
+  detectedAt: number
+}
+
+/** 用户点击修复后，插件写入的 SDD 写入授权。 */
+export interface SddFixGrant {
+  schemaVersion: 1
+  analysisId: string
+  baseSha: string
+  targets: FeatureTarget[]
+  startedAt: number
+}
+
+/** 某个 feature 在本次修复中的 SDD 文档改动。 */
+export interface SddChangeFeature {
+  path: string
+  action: 'modify' | 'create'
+  files: string[]
+  created: string[]
+}
+
+/** 修复收尾校验通过后写入的 SDD 文档改动记录。 */
+export interface SddChanges {
+  schemaVersion: 1
+  analysisId: string
+  fixCommit: string
+  features: SddChangeFeature[]
+  recordedAt: number
+}
+
+/** 一次 SDD 改动违规（修复失败原因，展示用）。 */
+export interface SddViolation {
+  file?: string
+  rule: string
+  reason: string
+}
+
+/** 分析报告接受前的只读工作区证明。 */
+export interface AnalysisWorkspaceCheck {
+  head: string
+  clean: true
+  checkedAt: number
+}
+
 /** 修复会话的逐条实现说明（不是验证结论）。 */
 export interface FixImplementation {
   acId: string
@@ -307,6 +375,20 @@ export interface IssuePipeline {
   /** 验证会话开始时间与会话 id。 */
   verifyStartedAt?: number
   verifySessionId?: string
+
+  // ── SDD 兼容（002，全部可选：旧记录缺省即按无 SDD 处理） ──
+  /** 当前分析代次的分析简述。 */
+  brief?: AnalysisBrief
+  /** 当前分析的 SDD 上下文快照。 */
+  sdd?: SddContext
+  /** 本次修复的 SDD 写入授权（重试依据）。 */
+  sddFix?: SddFixGrant
+  /** 本次修复实际产生的 SDD 文档改动（绑定 fixCommit）。 */
+  sddChanges?: SddChanges
+  /** 最近一次修复的 SDD 违规原因。 */
+  sddViolations?: SddViolation[]
+  /** 分析报告通过时的只读证明。 */
+  analysisWorkspaceCheck?: AnalysisWorkspaceCheck
 }
 
 export interface Board {
