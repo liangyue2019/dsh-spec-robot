@@ -102,7 +102,7 @@ export const CONFIG_GROUPS: GroupSpec[] = [
     title: '回复与存储',
     fields: [
       { path: 'defaultReply', label: '默认回复', type: 'paragraph', hint: '未判定为问题时的回复；清空后回退到内置文案。' },
-      { path: 'issueStorePath', label: '问题库路径', type: 'text', hint: '留空用 DSH_HOME/qq-bot/issues.json。' },
+      { path: 'issueStorePath', label: '问题库路径', type: 'text', hint: '留空用 DSH_HOME/pm-bot/issues.json。' },
       { path: 'issueRoute', label: 'HTTP 路由', type: 'text' },
     ],
   },

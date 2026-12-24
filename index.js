@@ -33,6 +33,27 @@ const MAX_PASSIVE_REPLIES = 5
 /** 判定为「不是需要登记的问题」时的默认回复；同时是设置页 defaultReply 的默认值。 */
 const DEFAULT_NOT_ISSUE_REPLY = '我暂时没看出需要登记的问题。可以说说具体现象、期望结果或复现步骤，我再帮你记进问题面板。'
 
+/** 运行数据在 DSH_HOME 下的命名空间目录名。 */
+export const DATA_DIR_NAME = 'pm-bot'
+
+/**
+ * 解析运行数据路径：问题库、媒体附件与自动修复缓存都放在 $DSH_HOME/pm-bot 下。
+ * 未设置 DSH_HOME 时回退 ~/.dsh。路径集中在这里，测试可注入环境变量与主目录。
+ * @param {Record<string, string | undefined>} [env] 环境变量。
+ * @param {string} [home] 用户主目录。
+ * @returns {{ root: string, issues: string, media: string, autofix: string }}
+ */
+export function resolveDataPaths(env = globalThis.process?.env, home = homedir()) {
+  const dshHome = str(env?.DSH_HOME) || join(home, '.dsh')
+  const root = join(dshHome, DATA_DIR_NAME)
+  return {
+    root,
+    issues: join(root, 'issues.json'),
+    media: join(root, 'media'),
+    autofix: join(root, 'autofix'),
+  }
+}
+
 /**
  * 插件行的配置 schema。
  *
@@ -1497,11 +1518,10 @@ export function apply(ctx, rawConfig) {
     })
   }
 
-  /** 问题库文件路径：默认放在 DSH_HOME 下，避免污染工作区。 */
+  /** 问题库文件路径：默认放在 DSH_HOME/pm-bot 下，避免污染工作区。 */
   function issueStorePath() {
     if (config.issueStorePath) return config.issueStorePath
-    const home = str(globalThis.process?.env?.DSH_HOME) || join(homedir(), '.dsh')
-    return join(home, 'qq-bot', 'issues.json')
+    return resolveDataPaths().issues
   }
 
   /** 读取问题库；文件缺失或损坏时返回空库。 */
@@ -1569,8 +1589,7 @@ export function apply(ctx, rawConfig) {
 
   /** 媒体根目录。 */
   function mediaRoot() {
-    const home = str(globalThis.process?.env?.DSH_HOME) || join(homedir(), '.dsh')
-    return join(home, 'qq-bot', 'media')
+    return resolveDataPaths().media
   }
 
   /**
@@ -1755,8 +1774,7 @@ export function apply(ctx, rawConfig) {
   // ── M1：只读分析流水线 ─────────────────────────────────────────
   /** 流水线本地根目录：缓存仓库 + 每个问题的只读工作区。 */
   function autofixRoot() {
-    const home = str(globalThis.process?.env?.DSH_HOME) || join(homedir(), '.dsh')
-    return join(home, 'qq-bot', 'autofix')
+    return resolveDataPaths().autofix
   }
 
   /**

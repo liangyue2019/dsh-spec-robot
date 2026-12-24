@@ -96,7 +96,7 @@ QQBOT_CLIENT_SECRET=你的AppSecret
 已验证（本机）：
 
 - `node --check index.js` 语法通过
-- 离线冒烟测试 15/15（`node test/smoke.mjs`），设置模型测试 7/7（`node test/settings-model.mjs`）
+- 离线冒烟测试 16/16（`node test/smoke.mjs`），设置模型测试 7/7（`node test/settings-model.mjs`）
 - 安装后 `application: applied`，插件行已挂载
 - 用指向本地不可达端口的临时探针配置，确认 `qq_send` / `qq_bot_status` 真的出现在工具表——说明插件被加载且注册成功
 - 覆盖行 id `qq-bot` 生效
@@ -184,9 +184,9 @@ define: { 'process.env.NODE_ENV': '"production"' }
 ```
 
 - **分类器**：直接调用 `ctx.llm.stream()`，**不创建任何 Session**——分类不应该在侧栏留下可见对话。按 `issueKinds` 判定 `bug` / 优化建议，并给出优先级 `high` / `medium` / `low`（显示为高/中/低）；解析失败或没有 llm 服务时回退关键词规则（宁可漏记，不乱记）。
-- **图片与引用**：入站事件里的图片会带鉴权下载到 `$DSH_HOME/qq-bot/media/<问题编号>/`，通过 `/qq-bot/media/...` 只读路由在面板里预览。实测结构：图片在 `msg_elements[].attachments`（**不是**顶层 `attachments`），被引用消息在 `parallel_message.msg_nodes`，引用标记在 `message_scene.ext` 的 `ref_msg_idx=...`。**注意**：机器人协议拿不到 QQ 客户端界面，所以记录的是图片原图与引用文本，不是聊天窗口截图。
+- **图片与引用**：入站事件里的图片会带鉴权下载到 `$DSH_HOME/pm-bot/media/<问题编号>/`，通过 `/qq-bot/media/...` 只读路由在面板里预览。实测结构：图片在 `msg_elements[].attachments`（**不是**顶层 `attachments`），被引用消息在 `parallel_message.msg_nodes`，引用标记在 `message_scene.ext` 的 `ref_msg_idx=...`。**注意**：机器人协议拿不到 QQ 客户端界面，所以记录的是图片原图与引用文本，不是聊天窗口截图。
 - **优先级**：`bug` 由分类器给出高/中/低（高=阻塞主流程或数据错误或多人受影响；中=功能异常但可绕行；低=体验/文案/小建议），非 bug 固定为低。
-- **问题库**：`~/.dsh/qq-bot/issues.json`（`$DSH_HOME/qq-bot/` 下），可用 `issueStorePath` 改路径。
+- **问题库**：`~/.dsh/pm-bot/issues.json`（`$DSH_HOME/pm-bot/` 下），可用 `issueStorePath` 改路径。
 - **面板**：左侧栏顶部菜单（插件 / 自动化任务 / 调用统计 那一排）新增「问题」入口，点击后主区域显示面板；展示编号、类型、状态、标题、摘要与提交者，每 15 秒刷新一次，右下角显示问题库路径。
 - **数据接口**：Host 注册只读路由 `GET /qq-bot/issues`（可用 `issueRoute` 改），返回 `{ nextId, issues, storePath }`。
 - **查询/改状态**：`qq_issues` 工具，`action: list` 查看，`action: update` 配合 `id` + `status`（open / doing / done）。
@@ -198,7 +198,7 @@ define: { 'process.env.NODE_ENV': '"production"' }
 | `issueMode` | `true` | 关闭后退回原来的聊天模式 |
 | `defaultReply` | 内置文案 | 判定为「不是问题」时的回复 |
 | `issueKinds` | `['bug','optimization']` | 允许登记的类型 |
-| `issueStorePath` | `$DSH_HOME/qq-bot/issues.json` | 问题库路径 |
+| `issueStorePath` | `$DSH_HOME/pm-bot/issues.json` | 问题库路径 |
 | `issueRoute` | `/qq-bot/issues` | 面板数据路由 |
 
 ## 排错
@@ -260,7 +260,7 @@ define: { 'process.env.NODE_ENV': '"production"' }
 **工程**
 
 - Host 为纯 ESM JavaScript；唯一 `@deepseek-ai/*` 运行时依赖是随 npm 发布的 `@deepseek-ai/schemastery`
-- 15 条离线冒烟测试（`node test/smoke.mjs`）+ 7 条设置模型测试（`node test/settings-model.mjs`）
+- 16 条离线冒烟测试（`node test/smoke.mjs`）+ 7 条设置模型测试（`node test/settings-model.mjs`）
 - 插件清单、原创图标、中英双语 locale、详情页
 
 ## 尚未实现

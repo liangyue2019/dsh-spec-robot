@@ -25,7 +25,7 @@ qq-bot/
 ├─ build.mjs           Vite 构建 → 包装成 lazy-CJS 工厂
 ├─ vite.config.mjs     Vite 库模式配置
 ├─ dist/client.js      产物（已提交，约 582 KiB）
-├─ test/               smoke.mjs 15 条冒烟测试 + settings-model.mjs 7 条设置模型测试（无网络）
+├─ test/               smoke.mjs 16 条冒烟测试 + settings-model.mjs 7 条设置模型测试（无网络）
 ├─ .specify/           SDD 宪法、模板与脚本（Python 变体）
 ├─ .dsh/skills/        Spec Kit agent skills（DSH 集成）
 └─ docs/               DETAIL.md 插件详情、STATUS.md 本页、SDD-WORKFLOW.md 研发流程
@@ -44,13 +44,19 @@ qq-bot/
 
 ## 运行数据
 
-- 问题库：`$DSH_HOME/qq-bot/issues.json`（默认 `~/.dsh/qq-bot/`）
-- 图片证据：`$DSH_HOME/qq-bot/media/<问题编号>/`
+- 运行数据根目录：`$DSH_HOME/pm-bot/`（默认 `~/.dsh/pm-bot/`，由 `DATA_DIR_NAME = 'pm-bot'` 统一决定）
+- 问题库：`$DSH_HOME/pm-bot/issues.json`
+- 图片证据：`$DSH_HOME/pm-bot/media/<问题编号>/`
+- 自动修复缓存：`$DSH_HOME/pm-bot/autofix/`
 - 凭据优先级：`config` > 进程环境变量 > `.env`（插件目录或上一级），逐字段
+
+> 2026-12-24：数据目录从 `qq-bot/` 改名为 `pm-bot/`。代码不自动迁移旧目录；本机旧数据已手工迁移，
+> 并同步改写了 `issues.json` 里的 `pipeline.worktree` 路径与各 git worktree 的指针。
+> 其他旧安装升级时需按同样方式迁移，否则问题库为空、旧工作区路径失效。
 
 ## 验证状态
 
-已验证：网关连接（ready）、图片下载、引用提取、分类与 BUG 纠正规则、面板插槽注册、构建守卫、22 条测试。
+已验证：网关连接（ready）、图片下载、引用提取、分类与 BUG 纠正规则、面板插槽注册、构建守卫、23 条测试。
 
 未验证：面板视觉渲染（我看不到页面）、长文本分段上限的实际表现、`RESUME` 断线续传（未实现）。
 
@@ -76,7 +82,7 @@ qq-bot/
 ```bash
 cd D:/PycharmProjects/pm-robot/qq-bot
 pnpm build              # 构建（需先 pnpm install）
-pnpm test               # 22 条离线测试（smoke + settings-model）
+pnpm test               # 23 条离线测试（smoke + settings-model）
 pnpm typecheck          # 类型检查
 git push                # 仓库级 core.sshCommand 已指向系统 ssh
 ```
@@ -103,7 +109,7 @@ git push                # 仓库级 core.sshCommand 已指向系统 ssh
   群里 `allowedGroups` 之外的消息同样静默丢弃。需要临时启用单聊时，在 profile 的
   `cordis.patch.yml` 里写 `respondToC2C: true` 并重载插件。
 
-已验证：Config 被 Host 识别（`status: schema`）、空配置与非法枚举的校验行为、22/22 测试通过、网关 ready。
+已验证：Config 被 Host 识别（`status: schema`）、空配置与非法枚举的校验行为、23/23 测试通过、网关 ready。
 未验证：配置页的视觉与保存交互（需要刷新页面后人工确认）。
 
 ## 关键约束：设置表单只显示 volatile 字段
@@ -151,7 +157,7 @@ export function volatileForm(schema) {
 
 链路（`startAnalysis`）：
 
-1. `syncRepoCache()`：`~/.dsh/qq-bot/autofix/repos/<slug>` 缓存克隆；已存在则 `fetch --tags --force`。
+1. `syncRepoCache()`：`~/.dsh/pm-bot/autofix/repos/<slug>` 缓存克隆；已存在则 `fetch --tags --force`。
 2. `resolveBaseBranch()` / `resolveDeployVersion()`：基线分支上 `git tag --merged` 取最新 tag
    （或 `latest-commit` / `tag-pattern`），排序用 `compareTags`（语义化，正式版 > 预发布）。
 3. `prepareWorktree()`：`git worktree add --detach <root>/issue-<id> <ref>`，已存在则复用。

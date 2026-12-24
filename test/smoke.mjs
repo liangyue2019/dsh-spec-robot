@@ -55,6 +55,21 @@ process.env.QQBOT_DOTENV = MISSING_DOTENV
 
 const { apply } = await import('../index.js')
 
+check('运行数据统一放在 DSH_HOME/pm-bot 下', async () => {
+  const { DATA_DIR_NAME, resolveDataPaths } = await import('../index.js')
+  const dshHome = join(tmpdir(), 'qqbot-dsh-home')
+  const userHome = join(tmpdir(), 'qqbot-user-home')
+  const root = join(dshHome, 'pm-bot')
+  const paths = resolveDataPaths({ DSH_HOME: dshHome }, userHome)
+  assert(DATA_DIR_NAME === 'pm-bot', `目录名应为 pm-bot，实际 ${DATA_DIR_NAME}`)
+  assert(paths.root === root, `根目录异常：${paths.root}`)
+  assert(paths.issues === join(root, 'issues.json'), `问题库路径异常：${paths.issues}`)
+  assert(paths.media === join(root, 'media'), `媒体路径异常：${paths.media}`)
+  assert(paths.autofix === join(root, 'autofix'), `自动修复路径异常：${paths.autofix}`)
+  const fallback = resolveDataPaths({}, userHome)
+  assert(fallback.root === join(userHome, '.dsh', 'pm-bot'), `DSH_HOME 缺省时回退异常：${fallback.root}`)
+})
+
 check('未配置凭证时只告警、不注册工具', () => {
   const ctx = makeContext()
   apply(ctx, {})
