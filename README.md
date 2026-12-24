@@ -1,315 +1,166 @@
-# qq-bot（骨架版）
+# qq-bot：QQ 机器人 ↔ DeepSeek Harness
 
-QQ 官方机器人 ↔ DeepSeek Harness 的桥接插件。设计说明与配置项见 [docs/DETAIL.md](docs/DETAIL.md)。
+把 QQ 官方机器人接入 DeepSeek Harness（DSH）的插件：接收 QQ 群聊消息、映射到 DSH Agent 会话并回复；默认开启问题模式，把群里的缺陷和优化建议登记到问题面板，并可从面板触发自动分析、修复、独立验证和发布。
 
-## 研发流程（SDD）
+## 功能
 
-本仓库采用 Spec Kit（`specify-cli 1.5.1`，DSH 集成）做规格驱动开发：非平凡变更先写规格与验收标准，
-再规划、拆任务、实现并用测试与收敛检查验证。skills 位于 `.dsh/skills/`，在仓库根打开 DSH 会话后使用
-`/speckit-*`。
+### QQ 接入与会话
 
-- 原则与硬约束：[.specify/memory/constitution.md](.specify/memory/constitution.md)
-- 日常流程、命令与文档分工：[docs/SDD-WORKFLOW.md](docs/SDD-WORKFLOW.md)
+- 通过 QQ 官方机器人出站 WebSocket 接入，不需要公网 IP、不开放入站端口。
+- 支持群 @ 消息；单聊（C2C）可在配置中开启（默认关闭）。
+- 一个 QQ 群/单聊对应一个 DSH Agent 会话，同一会话内的消息串行处理。
+- 被动回复使用事件 ID 作为 `msg_id`，长文本按配置分段（默认最多 5 段）。
+- 支持空闲会话回收、会话数量上限、显式模型路由、Agent preset 与工作目录配置。
+- 机器人提供工具，可在长任务中主动发送进展消息，也支持查询状态和登记的问题。
 
-## 目录结构
+### 问题模式（默认开启）
 
-```
-qq-bot/
-├─ index.js            # Host 插件：网关客户端、会话路由、两个工具
-├─ package.json        # dsh.bundle.patch 指向下面的 patch
-├─ cordis.patch.yml    # 插入一行 qq-bot 插件行
-├─ locale/{en,zh}.json # 插件管理页的标题与描述
-├─ icon.svg            # 插件图标
-└─ docs/DETAIL.md      # 插件详情页正文
-```
+群消息先经过分类器判断是否为“问题”，再决定如何回复：
 
-## 安装状态
-
-已安装到本机 `desktop` profile（bundle `@local/dsh-plugin-qq-bot`，安装结果 `application: applied`），在插件管理页可以看到「QQ 机器人」这一项。
-
-插件行 id 是 `qq-bot`。改配置时在 profile 的 `cordis.patch.yml` 里加一条覆盖行（`config` 整体替换，需要写全）：
-
-```yaml
-# C:\Users\10319\.dsh\profiles\desktop\cordis.patch.yml
-- id: qq-bot
-  name: "@local/dsh-plugin-qq-bot"
-  config:
-    appId: '你的 AppID'
-    clientSecret: '你的 AppSecret'
-    agentPreset: 'standard'                    # 可选
-    workspace: 'D:\PycharmProjects\pm-robot'   # 可选
-```
-
-未填凭证时插件保持待配置状态：只打一条告警，不连接 QQ、不注册工具。
-
-## 凭据来源：三选一，可逐字段混用
-
-优先级：**`cordis.patch.yml` 的 config > 进程环境变量 > 插件目录 `.env`**。
-
-**方式一：config（最直接）**
-
-```yaml
-- id: qq-bot
-  name: "@local/dsh-plugin-qq-bot"
-  config:
-    appId: '你的 AppID'
-    clientSecret: '你的 AppSecret'
-```
-
-**方式二：`.env`（推荐，不碰 profile）**
-
-按顺序查找，用第一个存在的：
-
-1. `QQBOT_DOTENV` 指定的路径
-2. `qq-bot/.env`（插件目录）
-3. `pm-robot/.env`（工作区根目录，即插件目录的上一级）
-
-```bash
-cp qq-bot/.env.example qq-bot/.env    # 或者在工作区根目录建 .env
-```
-
-两种位置都行，文件里只放这两个键即可：
-
-```
-QQBOT_APP_ID=你的AppID
-QQBOT_CLIENT_SECRET=你的AppSecret
-```
-
-工作区根的 `.env` 由根目录的 `.gitignore` 负责忽略；插件目录的由 `qq-bot/.gitignore` 忽略。改完 `.env` 需要重载插件（禁用再启用）——插件只在 `apply` 时读一次文件。
-
-**方式三：进程环境变量**
-
-| 环境变量 | 对应配置 |
-| --- | --- |
-| `QQBOT_APP_ID` | `appId` |
-| `QQBOT_CLIENT_SECRET` | `clientSecret` |
-
-服务器上用 systemd `Environment=` 最自然。桌面版要先 `setx`，然后**完全退出并重启 DSH**——改配置不会重读已有进程的环境变量。
-
-> 不要用 `!!js process.env.X` 写在 patch 里：取值不可靠，已实测不成立。
-
-三种方式都不需要时把 `appId`/`clientSecret` 留空，插件保持待配置状态：只打一条告警，不连 QQ、不注册工具。
-
-
-## 已验证 / 未验证
-
-已验证（本机）：
-
-- `node --check index.js` 语法通过
-- 离线测试 112/112（`pnpm test`）：smoke 45/45、settings-model 7/7、pipeline-model 44/44、pipeline-view 16/16（不联网；用临时目录/本地 git 仓库/假 sessionController 与假 fetch）
-- 安装后 `application: applied`，插件行已挂载
-- 用指向本地不可达端口的临时探针配置，确认 `qq_send` / `qq_bot_status` 真的出现在工具表——说明插件被加载且注册成功
-- 覆盖行 id `qq-bot` 生效
-- **真实凭据下网关连上了**：`qq_bot_status` 返回 `网关=ready（dsh-robot）`，说明取 token → 网关 → identify → READY 整条链路可用
-- 凭据来源链路：config → 进程环境变量 → `.env`，逐字段判定，含 `.env` 命中与缺失两种情况
-- **真实凭据从工作区根 `.env` 读取成功**：`qq_bot_status` 返回 `appId 来源=dotenv, secret 来源=dotenv`、`.env 已读取 D:\PycharmProjects\pm-robot\.env`，且 `网关=ready（dsh-robot）`
-- 模型路由：程序创建的 Agent 不继承默认模型，插件改为读取 `ctx.agentDefaultModel` 并显式传 `agentOptions`
-- 失败可诊断：`qq_bot_status` 会报告最近一次失败发生在哪个阶段（`session` / `run` / `reply`）、上一轮 `turn` 的结束原因与错误原文
-
-未验证：收到真实群消息后完成一次完整的 Agent 回复（模型路由已修复，等待实机验证），以及长文本分段与 5 次被动回复上限的实际表现。
-
-001 流水线（与 [docs/STATUS.md](docs/STATUS.md) 的「001 验证状态」一致）：
-
-- 已验证（仅离线、可重复）：结构化 spec/plan 校验与拒绝、受约束修复的 brief/fix_report/偏差/禁止文件/无改动、测试命令退出码/超时/注入 runner 的信号/输出截断、三类验证结论、人工检查项不能自动 pass、发布门与 confirm 路由、验证报告缺失/非法、工作区改动恢复与**快照失败 fail-closed**、超时/reject/sessionController 不可用、启动恢复、重新分析代次（含 `ls-remote` 远端同名分支检查）、并发 analyze/fix 与发布中 analyze 的互斥、PR 正文按字段 redactor 脱敏（含 `.env` token）、API 422 复用/幂等（假 fetch）；`pnpm typecheck` 与 `pnpm build` 通过（产物 592 KiB）。
-- 真实环境已验证（2026-12-24，T052/T053 主路径）：在 `agent-usage-statistics@v0.1.1`（基 `7a4e3be`）上用测试 issue #7 实际跑通分析 → 修复 → 独立验证 → `verified` → 自动发布；`autoFix.testCommand=node --test` 实际退出码 0（16/16），工作区复检未变化，验证会话独立且 `verify_report` 被接受（`exec.agent.id` 与记录的验证会话 id 一致），真实 GitHub API 创建 draft PR #3（https://github.com/liangyue2019/agent-usage-statistics/pull/3）。
-- 仍未验证：真实面板视觉/旧数据页面/按钮点击（T051）、`verify_partial` 人工确认与发布、testCommand 失败/超时/重试与 Windows 进程树、非验证会话写 `verify_report` 的直接拒绝、验证会话修改文件后的真实恢复、真实 GitHub API 422 复用、真实 QQ→LLM 全链路。T051–T053 仍保持任务未勾选；跟进方法见 `specs/001-pipeline-spec-verify/quickstart.md` §3。
-
-## 自动修复流水线（001：结构化规格 → 受约束修复 → 独立验证 → 发布门）
-
-- **结构化分析**：`qq_issue_pipeline action=report` 必须同时提交 `spec`（期望行为、至少一条带 `verifyBy=automated|manual` 的 AC、非目标、假设、待确认问题）与 `plan`（根因、代码依据、改动范围、逐条验证计划、风险）；缺字段/非法即拒绝且不改状态，会话空闲仍无有效报告 → `failed`（不再从最后一段文本兜底）。每次分析有 `analysisId`，重新分析会整条作废旧分析结果。
-- **受约束修复**：用户在面板点击「修复」（即接受已记录假设）后才启动；修复 brief 携带结构化的 AC、`changeScope` 与验证计划。修复会话结束时必须调用 `fix_report` 逐条写实现说明；插件用 git 计算真实 `fixFiles` 与计划范围外的 `deviations`，检查禁止文件（CI 配置/锁文件/密钥）。无改动、缺/非法报告、禁止文件、无新提交都 `fix_failed`，不进入验证。
-- **独立验证**：插件先在工作区实际执行 `autoFix.testCommand`（10 分钟超时、16 KiB 摘要、已知 secret 擦除），再新建**独立只读**验证会话（`verificationBrief` 带 spec/plan/fixReport/偏差/diff/testRun）。验证只能通过 `verify_report` 写逐条 `pass|fail|unverified` + evidence；**总体结论由插件 `computeVerdict` 计算**（人工检查项最高 partial；未配置测试命令最高 partial）。报告缺失/非法、会话失败/超时、验证会话改了工作区都 `verify_failed` 并恢复 worktree；插件重载遗留的 `verifying` 启动时转 `verify_failed`。
-- **发布门**：`verified` 自动按原有方式发布（compare 链接或 API draft PR）；`verify_partial` 必须面板显式确认（`/qq-bot/publish {id, confirm:true}`），批准绑定 `analysisId+fixCommit`；`verify_failed` / 无有效验证 / 旧 `fixed` 拒绝发布。`publishGate` 会用存储的 criteria+testRun 重算证据（不信任持久化 verdict），新发布要求 status 为 `verified`/`verify_partial`，配置了测试命令时 `testRun.commit===fixCommit`。发布成功后 issue→`review`；失败保留验证状态 + `error` 可重试。API 模式 PR 正文由 `buildPullRequestBody` 生成（含 AC 状态/证据、未验证项、测试命令摘要、实际改动/偏差文件），并通过 redactor 对 issue/spec/evidence/testRun/fixSummary 的已知 secret（含本次解析的 GitHub token、`clientSecret`、env/`.env` token）替换为 `***`。
-- **面板/兼容**：`IssuePanel.tsx` 展示规格、计划、待确认问题（warning）、修复实现说明/偏差、验证结果；按钮门禁在 `src/client/pipelineView.ts` 的 `panelActions`。旧记录缺新字段照常显示；旧 `analyzed`（无 spec/plan）只能重新分析，旧 `fixed` 不能直接发布；已修复/已生成 PR 的记录保持原链接。
-- **失败/并发语义**：验证收尾 snapshots 失败（无法证明工作区未变化）必须 `verify_failed` + `workspaceUnchanged=false`，绝不 verified/自动发布；同一问题的 analyze/fix 启动与 publish 用同步内存占位防重复，验证收尾到自动发布的窗口也持有发布锁。启动恢复只改状态，不清理遗留 worktree（见 [docs/STATUS.md](docs/STATUS.md) 已知限制）。
-- **已知 secret 范围**：测试命令执行时已知的 `clientSecret`、环境变量/`.env` token 会在测试输出摘要落库前擦除；**仅由 GCM 解析出的 GitHub token 不会从 pre-publish 的 `testRun.outputSummary` 等入库文本中擦除，但会在发布路径通过显式 token redactor 从 PR 正文/标题中擦除**。
-- **新增文件**：`pipelineModel.js`（零依赖纯逻辑）、`testCommand.js`（可注入 spawn 的测试命令执行器）、`src/client/pipelineView.ts`、`test/pipeline-model.mjs`、`test/pipeline-view.mjs`。规格/计划/数据模型/契约见 `specs/001-pipeline-spec-verify/`；运行数据仍为 `$DSH_HOME/pm-bot/`（`DATA_DIR_NAME='pm-bot'`），未新增 Config 字段或运行时依赖。
-
-## 客户端面板的构建
-
-面板用 TypeScript + TSX 写，esbuild 打包成 DSH 要求的 lazy-CJS 工厂格式：
-
-| 命令 | 作用 |
-| --- | --- |
-| `pnpm install` | 安装 antd / vite / typescript |
-| `pnpm build` | Vite 构建 → 包装 → `dist/client.js`（当前约 592 KiB） |
-| `pnpm typecheck` | `tsc --noEmit` |
-
-源码在 `src/client/`：`index.tsx`（插件入口、两个插槽注册）、`IssuePanel.tsx`（antd 面板，含规格/计划/修复/验证区块）、`ConfigPanel.tsx`（三 tab 设置表单）、`configModel.ts`（配置分组与纯逻辑）、`pipelineView.ts`（按钮门禁/状态标签纯逻辑）、`SettingsDrawer.tsx`（设置抽屉）、`types.ts`。
-
-设置表单分「机器人接入 / 问题记录 / 自动修复」三个 tab，但共用同一份草稿与保存入口；修改先留在草稿中（tab 上有未保存/校验提示点），点击底部保存后才提交。`pnpm test` 依次运行 Host 冒烟测试、设置模型测试、流水线模型测试与面板视图测试。
-
-### 打包器与体积
-
-当前用 **Vite 8（Rolldown + Oxc 压缩）** 构建。Vite 8 起内置 esbuild 被移除，`minify: 'esbuild'` 需单独安装 esbuild，因此改用 `minify: 'oxc'`。
-
-体积演进：
-
-| 阶段 | 原始 | gzip | brotli |
-| --- | --- | --- | --- |
-| 手写 JS（零依赖） | 12 KiB | — | — |
-| antd 全量（Card + Typography 等） | 494.7 KiB | 161.4 KiB | 134.0 KiB |
-| 去掉 Card / Typography，卡片手写 | 253.5 KiB | 83.0 KiB | 69.6 KiB |
-| 修正 `process.env` 替换后（dev 分支被摇掉） | **233.3 KiB** | **77.4 KiB** | **65.2 KiB** |
-
-> 当前产物（含三 tab 设置面板与 001 流水线面板）约 **592 KiB**，为 `pnpm build` 的输出；上表是更早阶段的体积记录，gzip/brotli 未重测。
-
-### 构建陷阱：Vite 库模式的 `process.env.NODE_ENV`
-
-Vite 的库模式**故意不替换** `process.env.NODE_ENV`（留给使用方决定）。antd 与 rc-* 里有 89 处 `process.env.NODE_ENV !== 'production'` 之类的判断，浏览器没有 `process`，模块加载时直接抛 `ReferenceError` —— 表现不是报错弹窗，而是**插件静默失效**：`apply` 从不执行，侧栏入口凭空消失。
-
-必须在 `vite.config.mjs` 显式声明：
-
-```js
-define: { 'process.env.NODE_ENV': '"production"' }
-```
-
-`build.mjs` 因此加了两道守卫，任何一条不满足就直接让构建失败：
-
-1. 产物里出现 `process.env` → 报错
-2. 产物 `require` 了未声明 external 的模块 → 报错
-
-另外：用 Node 模拟模块表测产物时，**要把 `process` 参数置为 undefined**，否则 Node 自带 `process`，测试会假通过。
-
-
-结论：**体积的决定因素是用了多少个 antd 组件，不是打包器**。证据：
-
-- 同一组件集下，esbuild 与 Vite 产物几乎一致（494.7 vs 506.3 KiB，brotli 134.0 vs 134.1）
-- 深路径导入 vs barrel 导入：480.6 KiB vs 480.6 KiB，一个字节都不差
-- 单组件地板价：无 antd 0.7 KiB、ConfigProvider 81.5、Button 130.8、Segmented 88.0、Image 153.9、Card 280.6、Typography 270.1
-- antd v5 是 CSS-in-JS，样式引擎和主题 token 是运行时，必须进 JS
-
-`Card` 和 `Typography` 各占 270–280 KiB，却只用来画"圆角边框"和"文字样式"，所以改成手写 div，直接用去一半体积。
-
-
-
-**关键约束**：`react` 与 `react-dom` 通过 `dsh.client.external` 向宿主模块表申请，**不打进产物**。打包第二份 React 会让 antd 的 hooks 落在另一个 React 实例上，直接崩。构建后检查过：产物里 `require("react")` 出现 269 次、`require("react-dom")` 7 次，没有任何内联的 React 源码。
-
-改动 `src/` 后必须 `pnpm build` 再刷新页面。`dist/client.js` 要提交进仓库——否则别人 clone 下来没有可加载的客户端产物（`dist/client.bundle.cjs` 是中间文件，已忽略）。
-
-组件库用 **Ant Design 5**：`ConfigProvider` 统一主题与中文 locale，`Segmented` 做状态过滤，`Image.PreviewGroup` 提供点击放大，`Tag` / `Card` / `Empty` / `Alert` / `Spin` 负责其余展示。
-
-
-
-群里的消息不再直接进聊天，而是先过一次**分类**：
-
-```
+```text
 群 @ 消息
-  → 分类器（独立 Agent 会话）判断是否是需要登记的问题
-      ├─ 是 → 写到问题库，回复「已登记问题 #N（缺陷/优化建议）：标题」
-      └─ 否 → 回复配置里的默认文本（defaultReply）
+  → 分类器（独立 LLM 调用，不创建可见会话）
+      ├─ 是 → 写入问题库，回复「已登记问题 #N（类型）：标题」
+      └─ 否 → 回复默认文案（defaultReply）
 ```
 
-- **分类器**：直接调用 `ctx.llm.stream()`，**不创建任何 Session**——分类不应该在侧栏留下可见对话。按 `issueKinds` 判定 `bug` / 优化建议，并给出优先级 `high` / `medium` / `low`（显示为高/中/低）；解析失败或没有 llm 服务时回退关键词规则（宁可漏记，不乱记）。
-- **图片与引用**：入站事件里的图片会带鉴权下载到 `$DSH_HOME/pm-bot/media/<问题编号>/`，通过 `/qq-bot/media/...` 只读路由在面板里预览。实测结构：图片在 `msg_elements[].attachments`（**不是**顶层 `attachments`），被引用消息在 `parallel_message.msg_nodes`，引用标记在 `message_scene.ext` 的 `ref_msg_idx=...`。**注意**：机器人协议拿不到 QQ 客户端界面，所以记录的是图片原图与引用文本，不是聊天窗口截图。
-- **优先级**：`bug` 由分类器给出高/中/低（高=阻塞主流程或数据错误或多人受影响；中=功能异常但可绕行；低=体验/文案/小建议），非 bug 固定为低。
-- **问题库**：`~/.dsh/pm-bot/issues.json`（`$DSH_HOME/pm-bot/` 下），可用 `issueStorePath` 改路径。
-- **面板**：左侧栏顶部菜单（插件 / 自动化任务 / 调用统计 那一排）新增「问题」入口，点击后主区域显示面板；展示编号、类型、状态、标题、摘要与提交者，每 15 秒刷新一次，右下角显示问题库路径。
-- **数据接口**：Host 注册只读路由 `GET /qq-bot/issues`（可用 `issueRoute` 改），返回 `{ nextId, issues, storePath }`。
-- **查询/改状态**：`qq_issues` 工具，`action: list` 查看，`action: update` 配合 `id` + `status`（open / doing / done）。
+- 问题分为缺陷（`bug`）与优化建议（`optimization`），缺陷带高/中/低优先级。
+- 入站图片与引用文本会作为问题证据保存；图片保存到 `$DSH_HOME/pm-bot/media/<问题编号>/`，可在面板中预览。
+- 分类解析失败或没有可用 LLM 时回退关键词规则。
+- 关闭「记录问题」（`issueMode=false`）后，群消息直接进入聊天模式，由 DSH Agent 回复。
 
-面板是客户端插件，沿用「调用统计」同样的扩展方式：`main`（keyed）注册面板正文，`sidebar.panellist` 用同一个 id 注册侧栏入口（侧栏负责按钮与标签，插件只画图标）。点「返回对话」调用 `ctx.layout.selectPanel(null)` 回到会话。
+### 问题面板
 
-| 配置 | 默认 | 说明 |
-| --- | --- | --- |
-| `issueMode` | `true` | 关闭后退回原来的聊天模式 |
-| `defaultReply` | 内置文案 | 判定为「不是问题」时的回复 |
-| `issueKinds` | `['bug','optimization']` | 允许登记的类型 |
-| `issueStorePath` | `$DSH_HOME/pm-bot/issues.json` | 问题库路径 |
-| `issueRoute` | `/qq-bot/issues` | 面板数据路由 |
+- 侧栏的「问题」入口打开面板，展示编号、类型、优先级、状态、标题、摘要、提交者、截图和流水线进度。
+- 按状态筛选（待处理 / 处理中 / 待审核 / 已完成），每 15 秒刷新一次。
+- 可直接在卡片上执行「分析」「修复」「提交 PR」或「确认并发布」等操作。
+- 面板右上角的设置图标打开设置抽屉；插件管理页也提供同一份配置表单。
+- 面板中的问题数据由 Host 的只读路由提供，保存于 `$DSH_HOME/pm-bot/issues.json`。
 
-## 排错
+### 自动修复流水线（可选）
 
-**QQ 里收到「（本轮没有生成可发送的文本回复；turn=error，…）」**
+开启后，一条问题可以这样处理：
 
-说明消息收到、会话建好、Agent 跑过一轮，但没有产出文本。括号里已经带上 `turn` 结束原因，常见几种：
+1. **分析（只读）**：读取目标仓库对应版本，产出结构化规格（期望行为、验收标准等）和实现计划（根因、代码依据、改动范围、验证计划、风险）。
+2. **修复**：在问题面板点击「修复」后，Agent 在目标仓库的独立 worktree 中按规格和计划修改代码与测试。
+3. **独立验证**：修复提交后，插件执行配置的测试命令，并由独立只读会话逐条核对验收标准，给出结论。
+4. **发布**：按验证结果处理：
+   - **已验证**：自动推送修复分支并创建 draft PR（`prMode=api`）或生成 compare 链接（`prMode=compare-link`）；
+   - **部分验证**：不自动发布，需要在面板点击「确认并发布」；
+   - **验证失败**：不发布，可重新修复。
 
-| turn 原因 | 含义 | 处理 |
-| --- | --- | --- |
-| `error` + `has no provider/model` | Agent 没有模型路由 | 已修：插件会读取默认模型；也可在配置里显式填 `provider`/`model` |
-| `error` + 其他 | 模型调用失败（鉴权、额度、网络） | 按错误原文处理；可先用 `qq_bot_status` 确认模型解析结果 |
-| `blocked` | 审批没有应答者 | QQ 会话没有 UI 应答审批，需要放宽权限或换只读 Agent |
-| `aborted` / `disposed` | 运行被取消 | 检查是否重载了插件或关闭了会话 |
+修复分支名为 `fix/issue-<编号>`。发布不会推送到 main、不会 force push，也不会自动合并；通过 `prMode=api` 创建的 PR 始终为 draft。
 
-**QQ 里收到「处理失败（run）：…」**
+### 配置界面
 
-抛出异常而不是空回复，`阶段` 会说明是建会话、执行还是回发 QQ 出错。
+设置表单分为三组：
 
-两种情况都可以用 `qq_bot_status` 复查：它输出 `收消息 N，完成 M`、`上轮 turn=…`、`最近错误（阶段 …）`。
+- **机器人接入**：AppID、AppSecret、群白名单、回复前缀。
+- **问题记录**：是否记录问题、分类模型、问题类型、默认回复、问题库路径、面板路由。
+- **自动修复**：是否启用、自动分析规则、并发上限、目标仓库、版本来源、测试命令、PR 方式等。
 
-## 已实现功能
+完整字段、默认值和凭据规则见 [配置参考](docs/CONFIGURATION.md)。
 
-**接入与连接**
+## 快速开始
 
-- QQ 官方机器人出站 WebSocket：取 token → 取网关 → HELLO → IDENTIFY → 心跳 → 事件分发
-- `access_token` 缓存，提前 60 秒刷新
-- 断线指数退避重连（1s 起，上限 60s）；处理 `RECONNECT` / `INVALID_SESSION`
-- 不需要公网 IP、不开放任何入站端口
+### 前置条件
 
-**消息收发**
+- 在 [QQ 开放平台](https://bot.q.qq.com/) 创建机器人，获取 AppID 与 AppSecret，并开通群聊能力。
+- 已安装并运行 DSH（桌面版或 Web 版）。
+- 如需自动修复：目标 GitHub 仓库，以及可访问该仓库的 git 凭据；`prMode=api` 还需要可用的 GitHub API 凭据。
 
-- 群 @ 消息（`GROUP_AT_MESSAGE_CREATE`）与单聊（`C2C_MESSAGE_CREATE`）
-- 被动回复：事件 ID 作 `msg_id`，序号按**单条消息**计（1..5），不是按会话累加
-- 长文本自动分段（默认 1500 字/段，最多 5 段）
-- @ 标记清洗、空消息忽略、可选的群白名单与回复前缀
+### 安装
 
-**会话与执行**
+把本目录作为 DSH 插件包（bundle `@local/dsh-plugin-qq-bot`）安装到 profile。安装成功后：
 
-- 一个 QQ 会话（群或单聊）对应一个 DSH Agent 会话
-- 同会话串行队列，两次运行不会互相打断
-- 空闲回收（默认 120 分钟）与数量上限（默认 20，LRU）
-- 显式模型路由：配置 `provider`/`model` 优先，否则读取 `ctx.agentDefaultModel`
-- 可选 `agentPreset` / `workspace`
-- 单次运行超时（默认 600 秒）
+- 插件管理页出现「QQ 机器人」；
+- 侧栏出现「问题」面板入口；
+- DSH Agent 可以使用本插件注册的工具。
 
-**工具**
+本地开发和 `link:` 安装方式见 [开发与维护](docs/DEVELOPMENT.md)。
 
-- `qq_send`：在长任务中主动回一句进展；能拿到最近入站消息 ID 时按被动回复发
-- `qq_bot_status`：网关状态、机器名、会话数、模型路由、凭据来源、收发计数、上轮 turn 结束原因、最近错误
+### 配置凭据
 
-**配置与可观测性**
+在 DSH 的 **插件 → QQ 机器人 → 配置** 中，或问题面板右上角的设置抽屉里填写 AppID / AppSecret。也可以使用环境变量 `QQBOT_APP_ID` / `QQBOT_CLIENT_SECRET`，或 `.env` 文件（插件目录 `qq-bot/.env` 或工作区根 `.env`）。
 
-- 凭据三种来源：config > 进程环境变量 > `.env`（插件目录或上一级），逐字段判定
-- `.env` 支持注释、`export` 前缀、单双引号
-- 十余项配置：白名单、超时、并发上限、分段长度、回复前缀等
-- 失败按阶段（`session` / `run` / `reply`）记录并在 QQ 里回报原因
+凭据优先级为：**配置 > 进程环境变量 > `.env`**，逐字段判定。未配置凭据时插件只记录告警，不连接 QQ、不注册工具。凭据的详细查找顺序和安全注意事项见 [配置参考](docs/CONFIGURATION.md)。
 
-**工程**
+### 首次验证
 
-- Host 为纯 ESM JavaScript；唯一 `@deepseek-ai/*` 运行时依赖是随 npm 发布的 `@deepseek-ai/schemastery`
-- 112 条离线测试（`pnpm test`：smoke 45 + settings-model 7 + pipeline-model 44 + pipeline-view 16）
-- 插件清单、原创图标、中英双语 locale、详情页
+1. 保存凭据并重载插件，确认日志出现「机器人已就绪」，或用 `qq_bot_status` 确认网关状态为 ready。
+2. 在群里 @ 机器人发一条消息，确认能收到回复；默认问题模式下，被判定为问题的消息会登记到面板。
+3. 打开侧栏「问题」面板，检查卡片、筛选、图片预览和设置入口。
+4. 需要自动修复时，在「自动修复」中填写仓库地址、测试命令和版本来源等配置，保存并重载插件。
 
-## 尚未实现
+更详细的环境检查见 [排错与首次联调](docs/TROUBLESHOOTING.md)。
 
-- 断线续传（`RESUME`）：断线重连期间的 QQ 消息会丢
-- 会话映射持久化：插件重载后 QQ 会话与 Agent 会话的对应关系重建
-- 凭据迁移到 `ctx.credentials`
-- 图片 / 语音 / 表情 / 引用消息（目前只处理纯文本）
-- 主动消息（不带 `msg_id`）的配额控制
-- 审批转发：Agent 需要人工确认时把问题发到群里
-- 按群配置不同的 Agent 预设 / 模型
-- 管理界面（目前只能通过 `qq_bot_status` 和日志观察）
+## 使用流程
 
-## 实现要点
+### 记录和处理问题
 
-- **少依赖**：不 import DSH 内部实现包，避免本地 bundle 的模块解析问题；唯一的 `@deepseek-ai/*` 运行时依赖是公开的 `@deepseek-ai/schemastery`（供 `Config` schema）。工具定义直接写原始 JSON Schema（与 `defineTool` 编译产物同形），参数校验在插件内完成。
-- **出站 WebSocket**：取 `access_token` → 取网关地址 → `HELLO` → `IDENTIFY` → 心跳 → 分发事件；断线指数退避重连。
-- **一个 QQ 会话一个 Agent 会话**：`group:<openid>` / `c2c:<openid>` 映射到 DSH Session，串行执行，空闲回收。
-- **被动回复**：用事件 ID 作为 `msg_id`，分段发送，最多 5 段。
+1. 群成员 @ 机器人描述问题或建议。
+2. 分类器判断是否为需要登记的问题，并给出类型和优先级。
+3. 问题出现在「问题」面板，状态从 `open` 开始；可以筛选并查看截图、摘要和流水线详情。
+4. 可手动把状态改为 `doing` / `review` / `done`（也可通过 `qq_issues` 工具操作）。
+5. 自动修复完成发布后，问题状态会自动进入 `review`；PR 合并/批准后按现有同步逻辑更新状态。
 
-## 首次联调顺序
+### 自动修复一条问题
 
-1. 只填 `appId` / `clientSecret`，确认日志出现「机器人已就绪」。
-2. 私聊机器人发一句话，确认能收到被动回复。
-3. 建一个测试群 @ 机器人，确认群消息也能路由。
-4. 最后再配 `agentPreset` / `workspace`，把执行交给指定的 Agent 预设。
+1. 在「自动修复」设置中配置目标仓库、基线分支、版本来源（tag / 最新提交 / tag 正则）、测试命令和 PR 方式。
+2. 新问题会按 `autoAnalyze` 规则自动开始只读分析，也可以点击卡片上的「分析」。
+3. 审阅面板中显示的规格、验收标准、待确认问题和实现计划。
+4. 点击「修复」，插件创建独立 worktree 并启动修复会话；完成后自动进入独立验证。
+5. 查看验证结果：已验证会自动发布；部分验证需要点击「确认并发布」；验证失败可再次修复。
+6. 在 GitHub 上查看 draft PR 或 compare 链接。
 
-## 下一步（骨架未包含）
+完整流程、状态含义、发布规则和安全边界见 [自动修复流水线](docs/AUTO-FIX.md)。
 
-- secret 迁移到 `ctx.credentials`
-- 网关断线续传（`RESUME`）
-- 会话映射持久化到 `ctx.storage` 或 storage domain
-- 图片 / 引用消息
-- 主动消息与配额控制
-- `approval` 转发：Agent 需要人工确认时把问题发到群里
+### 聊天模式
+
+把「记录问题」关闭（`issueMode=false`）后，机器人不再登记问题，而是把 QQ 消息直接交给 DSH Agent 处理：
+
+- 聊天使用 Agent preset、工作目录和模型路由配置；
+- 群会话同一时间串行执行，空闲或超出上限后回收；
+- 开启工具后，Agent 可在长任务中通过 `qq_send` 发送进展；
+- 单聊（C2C）默认关闭，需要在 profile 配置中显式开启。
+
+## Agent 工具
+
+| 工具 | 用途 |
+| --- | --- |
+| `qq_send` | 在当前 QQ 会话中主动发送一条消息；有最近入站消息 ID 时按被动回复发送 |
+| `qq_issues` | 查看问题列表，或把问题状态改为 open / doing / review / done |
+| `qq_issue_pipeline` | 流水线阶段回写：分析提交 spec/plan、失败原因、修复说明、验收结论 |
+| `qq_autofix` | 触发/重试一条问题的分析、修复或发布（不能代替用户确认部分验证） |
+| `qq_bot_status` | 查看网关状态、会话数、模型路由、凭据来源、收发计数和最近错误 |
+| `qq_debug_event` | 查看最近一条 QQ 入站事件的原始字段（用于确认图片、引用等结构） |
+
+工具仅在凭据配置完整且启用工具时注册。
+
+## 数据与安全
+
+- 运行数据默认保存在 `$DSH_HOME/pm-bot/`：`issues.json`（问题与流水线）、`media/`（图片证据）、`autofix/`（目标仓库缓存和 worktree）。
+- 凭据不会写入日志、issue、PR 正文或提示词；`.env` 必须保持被忽略。填写在 profile 配置中的 AppSecret 会以明文保存，推荐使用 `.env` 或环境变量。
+- 自动修复的目标仓库测试命令由管理员配置，只在对应的 worktree 中执行。
+- 来自 QQ 的消息、引用、图片和仓库内容都应视为不可信输入；助手/Agent 的具体行为受 DSH 权限与审批设置约束。
+
+## 已知限制
+
+- 断线期间的消息不保证补回（未实现 `RESUME` 断线续传）。
+- QQ 会话与 DSH Agent 会话的映射只在内存中，插件重载或进程重启后重建。
+- 凭据尚未迁移到 `ctx.credentials`；部分高级配置只能在 profile 的 `cordis.patch.yml` 中修改。
+- 单聊（C2C）默认关闭且设置页不显示；语音、表情等非文本入站类型未处理；主动消息没有配额控制。
+- 自动修复的验证只读约束基于提示词和事后工作区检查，不是 OS 级沙箱；`testCommand` 视为管理员可信命令。
+- `autoFix.prMode: gh` 当前未实现（行为等同 `compare-link`）；`mirrorDir` / `worktreeRoot` 为保留配置项，当前未生效。
+- 自动修复的完整已验证/未验证范围见 [项目状态](docs/STATUS.md)。
+
+## 文档
+
+- [配置参考](docs/CONFIGURATION.md)：完整配置字段、凭据来源与运行数据路径
+- [自动修复流水线](docs/AUTO-FIX.md)：分析、修复、验证、发布规则与限制
+- [排错与首次联调](docs/TROUBLESHOOTING.md)：常见问题、QQ 回复异常、自动修复排错
+- [开发与维护](docs/DEVELOPMENT.md)：仓库结构、构建、测试、实现细节
+- [项目状态与验证](docs/STATUS.md)：当前进度、已验证/未验证项、已知限制与下一步
+- [SDD 研发流程](docs/SDD-WORKFLOW.md)：本仓库的规格驱动开发流程
+- [插件详情](docs/DETAIL.md)：插件管理页中的简介
+- [自动修复设计记录](docs/AUTO-FIX-DESIGN.md)：早期可行性与设计背景

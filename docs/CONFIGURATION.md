@@ -1,0 +1,106 @@
+# 配置参考
+
+QQ 机器人插件通过 DSH 设置页提供常用配置，也可以在 profile 的 `cordis.patch.yml` 中覆盖字段。完整配置文件是 profile 下的 `cordis.patch.yml`；插件行 id 为 `qq-bot`。
+
+## 在哪里配置
+
+- **推荐：设置页 / 面板设置抽屉**。DSH 设置 → 插件 → QQ 机器人 → 配置，或问题面板右上角的设置图标。界面分三组：**机器人接入 / 问题记录 / 自动修复**。设置修改先保存在草稿中，点击保存后提交。
+- **Profile 覆盖**：在 `$DSH_HOME/profiles/<profile>/cordis.patch.yml` 中配置 `id: qq-bot` 的 `config`。该行的 `config` 是整体替换，写入时需要保留所有需要的字段。
+- 保存后，部分字段即时生效；标注需要重载的字段、以及未在设置页显示的字段，需要重载插件（禁用再启用，或重启 DSH）。修改 `.env` 和进程环境变量后也需要重载插件。
+
+## 凭据
+
+`appId` / `clientSecret` 按以下优先级**逐字段**取值：
+
+1. `cordis.patch.yml` 中的 `config`
+2. 进程环境变量 `QQBOT_APP_ID` / `QQBOT_CLIENT_SECRET`
+3. `.env` 文件
+
+`.env` 文件按顺序查找，使用第一个存在的：
+
+1. `QQBOT_DOTENV` 环境变量指定的路径
+2. `qq-bot/.env`（插件目录）
+3. `pm-robot/.env`（插件目录的上一级，即 workspace 根目录）
+
+`.env` 支持注释、`export` 前缀、单引号和双引号：
+
+```
+QQBOT_APP_ID=你的AppID
+QQBOT_CLIENT_SECRET=你的AppSecret
+```
+
+`.env` 必须保持在 `.gitignore` 中。不要把 `!!js process.env.X` 写进 patch，取值不可靠；不要在文档、日志或 issue 中记录凭据。桌面版修改进程环境变量后需要完全退出并重启 DSH。
+
+未配置凭据时，插件只记录一条告警：不连接 QQ、不注册工具。设置页里填写 `clientSecret` 会以明文写入 profile 的 `cordis.patch.yml`，因此更推荐用 `.env` 或环境变量；长期方案是迁移到 `ctx.credentials`。
+
+## 机器人接入
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `appId` | `''` | QQ 机器人 AppID；留空回退环境变量和 `.env` |
+| `clientSecret` | `''` | QQ 机器人 AppSecret；留空回退环境变量和 `.env` |
+| `allowedGroups` | `[]` | 群 openid 白名单；留空表示不限制 |
+| `replyPrefix` | `''` | 每条回复的前缀文案 |
+| `respondToC2C` | `false` | 是否响应单聊（C2C）；当前默认关闭，且设置页不显示，需要在 YAML 中开启并重载 |
+| `agentPreset` | `''` | 聊天模式下新会话使用的 Agent preset；留空使用默认 preset，改动需重载 |
+| `workspace` | `''` | 聊天模式下 Agent 会话的工作目录；留空使用 DSH 默认目录 |
+| `provider` / `model` | `''` | 分类/聊天使用的模型路由；成对填写才生效，留空使用 DSH 当前默认模型，即时生效 |
+| `maxReplyChars` | `1500` | 单条回复最大字符数 |
+| `runTimeoutSeconds` | `600` | 聊天模式下等待一轮 Agent 的超时秒数 |
+| `sessionIdleMinutes` | `120` | 聊天模式会话空闲回收时间；`0` 表示不主动回收 |
+| `maxSessions` | `20` | 聊天模式同时保留的 Agent 会话上限 |
+| `enableTools` | `true` | 聊天模式群会话是否允许工具调用；关闭后为纯聊天 |
+| `apiBase` | `https://api.bot.qq.com` | QQ 开放平台 API 基址，通常不用改 |
+| `tokenUrl` | `https://bots.qq.com/app/getAppAccessToken` | access token 接口，通常不用改 |
+| `intents` | `33554432` | 网关事件订阅位图，默认只订阅群/单聊 @ 消息 |
+
+其中 `respondToC2C`、`agentPreset`、`workspace`、`maxReplyChars`、`runTimeoutSeconds`、`sessionIdleMinutes`、`maxSessions`、`enableTools`、`apiBase`、`tokenUrl`、`intents` 不在设置表单中，需要通过 profile 的 `cordis.patch.yml` 修改并重载插件。
+
+## 问题记录
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `issueMode` | `true` | 是否把群消息分类并登记为问题；关闭后进入聊天模式 |
+| `issueKinds` | `['bug','optimization']` | 允许登记的问题类型 |
+| `defaultReply` | 内置文案 | 判定为“不是问题”时的回复 |
+| `issueStorePath` | `''` | 问题库路径；留空使用 `$DSH_HOME/pm-bot/issues.json` |
+| `issueRoute` | `/qq-bot/issues` | 问题面板只读 HTTP 路由；改动需重载 |
+
+### 问题模式的行为
+
+- 入站群消息先经过分类器（直接调用 LLM，不创建可见的 DSH 会话）；解析失败或没有 LLM 服务时回退关键词规则。
+- 分类器判定为问题时，消息写入问题库并回复登记结果；否则回复 `defaultReply`。
+- 问题类型和优先级沿用分类结果；`bug` 可有高/中/低优先级，非 bug 默认低优先级。
+- 优先级含义：高=阻塞主流程、数据错误或多人受影响；中=功能异常但可绕行；低=体验、文案或小建议。
+- 入站图片（`msg_elements[].attachments`）与引用文本会被记录；图片保存到 `$DSH_HOME/pm-bot/media/<问题编号>/` 并在面板中预览。
+- 面板展示编号、类型、状态、标题、摘要、提交者、图片；每 15 秒刷新一次。
+- 不在 `allowedGroups` 中的群消息、以及未开启单聊时的 C2C 消息会被忽略。
+
+## 自动修复
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `autoFix.enabled` | `false` | 是否启用问题流水线；启用时 `repoUrl` 必填 |
+| `autoFix.autoAnalyze` | `all` | 新问题自动分析规则：`all` / `high-bug` / `off` |
+| `autoFix.maxConcurrent` | `1` | 自动分析的并发上限；手动分析与修复不计入 |
+| `autoFix.repoUrl` | `''` | 目标仓库地址（SSH 或 HTTPS） |
+| `autoFix.baseBranch` | `''` | 基线分支；留空读取 `origin/HEAD`，通常为 `main` |
+| `autoFix.deployRef` | `latest-tag` | 代码来源版本：`latest-tag` / `latest-commit` / `tag-pattern` |
+| `autoFix.tagPattern` | `''` | `tag-pattern` 模式使用的正则；该模式下必填 |
+| `autoFix.prMode` | `compare-link` | `api`=GitHub REST API 创建 draft PR；`compare-link`=推送分支并生成比对链接。`gh` 选项目前在代码中未实现，行为等同 `compare-link` |
+| `autoFix.testCommand` | `''` | 验证阶段由插件在 worktree 中实际执行的命令，例如 `node --test`、`pnpm test`；留空最高只能得到部分验证 |
+| `autoFix.mirrorDir` | `''` | 预留字段，当前未使用 |
+| `autoFix.worktreeRoot` | `''` | 预留字段，当前未使用 |
+
+自动修复的完整流程和发布规则见 [AUTO-FIX.md](AUTO-FIX.md)。GitHub API 发布需要 `GITHUB_TOKEN` / `GH_TOKEN`（环境变量或 `.env`）或 Git Credential Manager 中已有的 github.com 凭据；SSH 仓库需要可用的 SSH 密钥。
+
+## 运行数据
+
+默认根目录为 `$DSH_HOME/pm-bot/`（未设置 `DSH_HOME` 时为 `~/.dsh/pm-bot/`）：
+
+- `issues.json`：问题库与每条的流水线状态
+- `media/<问题编号>/`：从 QQ 入站事件保存的图片附件
+- `autofix/repos/`：目标仓库缓存
+- `autofix/worktrees/`：每个问题独立的 git worktree
+
+运行数据不写入插件仓库。问题库路径可通过 `issueStorePath` 覆盖；`mirrorDir` / `worktreeRoot` 是保留字段，当前不会改变上述目录。
