@@ -111,7 +111,8 @@ QQBOT_CLIENT_SECRET=你的AppSecret
 001 流水线（与 [docs/STATUS.md](docs/STATUS.md) 的「001 验证状态」一致）：
 
 - 已验证（仅离线、可重复）：结构化 spec/plan 校验与拒绝、受约束修复的 brief/fix_report/偏差/禁止文件/无改动、测试命令退出码/超时/注入 runner 的信号/输出截断、三类验证结论、人工检查项不能自动 pass、发布门与 confirm 路由、验证报告缺失/非法、工作区改动恢复与**快照失败 fail-closed**、超时/reject/sessionController 不可用、启动恢复、重新分析代次（含 `ls-remote` 远端同名分支检查）、并发 analyze/fix 与发布中 analyze 的互斥、PR 正文按字段 redactor 脱敏（含 `.env` token）、API 422 复用/幂等（假 fetch）；`pnpm typecheck` 与 `pnpm build` 通过（产物 592 KiB）。
-- 未验证（真实环境，T051–T053 未执行）：真实 DSH 分析/修复/验证会话及 `exec.agent.id` 是否等于 `resolveAgent().agent.id`、面板视觉/旧数据页面/按钮真实交互、构建产物在 DSH profile 中的加载、真实 Windows `testCommand` 的 shell/子进程树/超时 `kill`（离线只验证本地 `node -e` 的真实退出码/超时，真实信号在 Windows 上未验证）、真实 GitHub API（422 复用仅有假 fetch 离线验证）与真实 QQ→LLM 链路。跟进方法见 `specs/001-pipeline-spec-verify/quickstart.md` §3。
+- 真实环境已验证（2026-12-24，T052/T053 主路径）：在 `agent-usage-statistics@v0.1.1`（基 `7a4e3be`）上用测试 issue #7 实际跑通分析 → 修复 → 独立验证 → `verified` → 自动发布；`autoFix.testCommand=node --test` 实际退出码 0（16/16），工作区复检未变化，验证会话独立且 `verify_report` 被接受（`exec.agent.id` 与记录的验证会话 id 一致），真实 GitHub API 创建 draft PR #3（https://github.com/liangyue2019/agent-usage-statistics/pull/3）。
+- 仍未验证：真实面板视觉/旧数据页面/按钮点击（T051）、`verify_partial` 人工确认与发布、testCommand 失败/超时/重试与 Windows 进程树、非验证会话写 `verify_report` 的直接拒绝、验证会话修改文件后的真实恢复、真实 GitHub API 422 复用、真实 QQ→LLM 全链路。T051–T053 仍保持任务未勾选；跟进方法见 `specs/001-pipeline-spec-verify/quickstart.md` §3。
 
 ## 自动修复流水线（001：结构化规格 → 受约束修复 → 独立验证 → 发布门）
 

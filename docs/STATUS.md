@@ -62,7 +62,9 @@ qq-bot/
 
 历史已验证：网关连接（ready）、图片下载、引用提取、分类与 BUG 纠正规则、面板插槽注册、构建守卫。
 
-未验证（本轮未做真实环境实测，不要当成已验证）：真实 DSH 分析/修复/验证会话与 `exec.agent.id` 形状、真实 `sessionController.create/resolveAgent/whenIdle` 生命周期、面板视觉与真实点击交互、`pnpm build` 产物在本机 DSH profile 的加载、真实 Windows 上 `testCommand` 的 shell/子进程树/超时 kill、真实 QQ 消息到问题登记与 LLM 分类全链路。跟进方法见 `specs/001-pipeline-spec-verify/quickstart.md` §3 与本文「001 验证状态」。
+真实环境已验证（2026-12-24，T052/T053 主路径）：在目标仓库 `agent-usage-statistics@v0.1.1`（基 `7a4e3be`）上用测试 issue #7 跑通分析 → 修复 → 独立验证 → `verified` → 自动发布；真实 DSH 分析/修复/验证会话可用，`exec.agent.id` 与记录的阶段 agent id 一致（`verify_report` 被接受），真实 `testCommand=node --test` 退出码 0（16/16），真实 GitHub API 创建 draft PR #3。
+
+仍未验证 / 未覆盖：面板视觉与真实点击交互（T051）、`verify_partial` 人工确认与发布、真实 Windows 上 `testCommand` 的 shell/子进程树/超时 kill、非验证会话写 `verify_report` 的直接拒绝、验证会话修改文件后的真实恢复、真实 GitHub API 422 复用、真实 QQ 消息到问题登记与 LLM 分类全链路。T051–T053 保持任务未勾选；详见下方「001 验证状态」与 `specs/001-pipeline-spec-verify/quickstart.md` §3。
 
 ## 排障入口
 
@@ -240,7 +242,7 @@ export function volatileForm(schema) {
 - 新增调试/编排工具 `qq_autofix`（action: analyze/fix/publish, id），便于 agent 侧触发同一套流程。
 
 
-## 001-pipeline-spec-verify：结构化规格 → 受约束修复 → 独立验证 → 发布门（离线已验证）
+## 001-pipeline-spec-verify：结构化规格 → 受约束修复 → 独立验证 → 发布门（离线已验证；真实主路径见验证状态）
 
 实现内容（2026-12-24）：
 
@@ -263,15 +265,21 @@ export function volatileForm(schema) {
 - `pnpm build`：通过构建守卫，输出 `dist/client.js`（592 KiB）。
 - 用**临时本地 git 仓库 + 假 sessionController/whenIdle + 假 fetch** 覆盖集成流程：分析→结构化 report→修复→fix_report→独立验证→verified 自动发布 / partial 等确认 / testCommand 失败、真实超时、注入 runner 的信号 / 报告缺失或非法 / 工作区改动 / 验证收尾快照失败（损坏 git index）/ 超时 / reject / sessionController 缺失 / 启动恢复 / 重分析（未推送本地分支在 baseSha 可重分析、远端已有分支拒绝）/ 无改动、缺或非法 fix_report、禁止文件 / 并发重复 analyze / 发布中 analyze 被拒 / 先 analyze 后并发手动 publish 被拒（verified 自动发布失败后保持未发布一致状态）/ 重复验证进行中 / API 422 复用与幂等 / PR 正文按字段 redactor 脱敏（含 `.env` GitHub token）。
 
-**未验证（未实际执行真实环境；不得写成已验证）**：
+**真实环境已验证（2026-12-24，T052/T053 主路径）**：
 
-- 真实 DSH 分析/修复/验证会话与 `exec.agent.id` 是否等于 `resolveAgent().agent.id`（T053）。隔离测试只验证了插件按该形状严格匹配的代码路径；若真实形状不符，应按真实形状取值但**不得放宽** verifyAgentId 严格门。
-- 真实面板视觉、旧数据页面渲染、新状态标签与待确认 Alert 的实际显示（T051）；只验证了纯函数与类型。
-- `pnpm build` 后的 `dist/client.js` 在本机 DSH profile 中加载、刷新页面后点击按钮的完整 UI 流程。
-- 真实 Windows 上 `autoFix.testCommand` 的 shell/子进程树/超时 `kill()` 是否清理孙进程；离线验证了真实本地 `node -e` 命令的退出码/超时，以及注入 `spawnImpl`/runner 的信号、截断、error 路径；Windows 上真实信号（SIGTERM/SIGKILL）没有可用的集成验证（系统报告为 exitCode 1 而非 signal）。
+- 目标仓库 `agent-usage-statistics@v0.1.1`（基 `7a4e3be`，测试提交 `7a4e3be` 已推送到 main，tag `v0.1.1` 已推送到远端）；profile `desktop`，`autoFix.testCommand=node --test`，`prMode=api`。
+- 新增测试 issue #7（`INVALID_ARGUMENT` 错误码应归类为参数校验失败）；真实 DSH 分析会话产出 `spec`（4 条自动检查 AC）与 `plan`，`analysisAgentId` 与记录一致；修复会话产出 `fixReport`、2 个改动文件、无偏差；独立验证会话 `verifyAgentId` 与 `verify_report` 写入被接受；插件执行 `node --test` 退出码 0（16/16）、无超时、工作区复检未变化；总体结论 `verified`；随后自动发布成功，创建 **draft PR #3**：https://github.com/liangyue2019/agent-usage-statistics/pull/3 ，问题状态 `review`。
+- 这同时证明真实 DSH 会话中 `exec.agent.id` 与 `resolveAgent().agent.id` 在该版本/profile 下一致（分析、修复、验证三个阶段均成功绑定），并验证真实 GitHub API 创建 draft PR 的成功路径。
+
+**仍未验证 / 未覆盖（不得写成已验证）**：
+
+- 真实面板视觉、旧数据页面渲染、新状态标签、待确认 Alert 与实际点击交互（T051）；只验证了纯函数、类型与运行中工具 schema。
+- `verify_partial` 人工确认路径、人工检查项在真实流水线中的 partial 展示、验证失败/超时/重试路径。
+- 真实 Windows 上 `testCommand` 失败、超时与 `kill()` 子进程树/孙进程清理；离线只验证了退出码、注入 runner 的信号/截断/error 路径与一次成功命令。
+- 非验证会话直接调用 `verify_report` 被拒绝（本次在状态已为 `pr_ready` 后尝试，被状态门拒绝；未在 `verifying` 状态中直接验证权限门）、验证会话修改文件后的真实恢复、工作区快照失败的真实会话场景（离线已测）。
+- 真实 GitHub API 的 422 复用路径（成功创建 draft PR 已实测，422 复用仍只有假 fetch 离线验证）。
 - 真实 QQ 消息到问题登记、LLM 分类与问题面板显示的全链路（与本次改动无关，沿用原「未验证」）。
-- 真实 GitHub API 创建 draft PR 与 422 复用（API 流程只在离线用假 fetch 验证了请求体、`draft:true`、422 复用、幂等、token 不进正文/标题；真实 API 行为未实测）。
-- 人工验证场景 T051–T053 未执行；`tasks.md` 中保持未勾选。
+- T051–T053 未执行全部场景；`tasks.md` 中保持未勾选，未把部分覆盖写成全部通过。
 
 ### 已知限制（001）
 
@@ -281,7 +289,7 @@ export function volatileForm(schema) {
 - 已知 secret 擦除范围：`clientSecret`、环境变量与 `.env` 的 `GITHUB_TOKEN`/`GH_TOKEN` 会在测试输出摘要落库前擦除。**仅由 Git Credential Manager (GCM) 解析出的 GitHub token 在测试命令执行时还未知，因此不会从 pre-publish 的 `testRun.outputSummary`（及其他入库文本）中擦除；该 token 会在发布路径通过显式 token redactor 从 PR 正文/标题中擦除。** 原始 issue/spec/evidence 文本不会整体重写。
 - 验证会话 `whenIdle` 超时后底层会话可能仍在运行，迟到的 `verify_report` 会被状态/代际拒绝；不依赖取消成功。
 - compare-link 模式没有插件生成的 PR 正文（验证信息在问题记录/面板）；只有 `prMode='api'` 才生成 draft PR 正文。
-- 阶段工具写入按 agent id 严格绑定，但 `exec.agent.id` 的真实形状仍需 T053 实测确认。
+- 阶段工具写入按 agent id 严格绑定；2026-12-24 的一次真实流水线（desktop profile、v0.1.1 目标仓库）中 `verify_report` 被接受，证明该环境 `exec.agent.id` 与 `resolveAgent().agent.id` 一致；其他 DSH 版本或会话形状仍需回归确认。
 - 旧记录不迁移；旧 `fixed` 即使手工带 verification 也按评审决议拒绝直接发布。
 - 旧的自动分析兜底（最后助手文本 → analyzed）已移除：升级前未完成的 `analyzing` 会话在空闲后会被标 `failed`，需要重新分析。
 - 启动恢复只改状态，不清理遗留的专用 worktree：若崩溃时验证会话或测试命令留下未提交改动/未跟踪文件，之后 `startFix`/`startAnalysis` 会以「工作区不干净」拒绝；需人工检查该问题 worktree 并清理（`reset --hard <fixCommit>` + 只删验证新增的未跟踪文件）后继续。插件不在启动恢复中自动清理，以免误删用户文件。
