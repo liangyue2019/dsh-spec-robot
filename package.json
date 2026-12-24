@@ -12,6 +12,8 @@
   },
   "files": [
     "index.js",
+    "pipelineModel.js",
+    "testCommand.js",
     "dist/client.js",
     "cordis.patch.yml",
     "locale/*.json",
@@ -21,7 +23,7 @@
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node test/smoke.mjs && node test/settings-model.mjs"
+    "test": "node test/smoke.mjs && node test/settings-model.mjs && node test/pipeline-model.mjs && node test/pipeline-view.mjs"
   },
   "dsh": {
     "bundle": {

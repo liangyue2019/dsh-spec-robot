@@ -96,7 +96,7 @@ QQBOT_CLIENT_SECRET=你的AppSecret
 已验证（本机）：
 
 - `node --check index.js` 语法通过
-- 离线冒烟测试 16/16（`node test/smoke.mjs`），设置模型测试 7/7（`node test/settings-model.mjs`）
+- 离线测试 112/112（`pnpm test`）：smoke 45/45、settings-model 7/7、pipeline-model 44/44、pipeline-view 16/16（不联网；用临时目录/本地 git 仓库/假 sessionController 与假 fetch）
 - 安装后 `application: applied`，插件行已挂载
 - 用指向本地不可达端口的临时探针配置，确认 `qq_send` / `qq_bot_status` 真的出现在工具表——说明插件被加载且注册成功
 - 覆盖行 id `qq-bot` 生效
@@ -108,6 +108,22 @@ QQBOT_CLIENT_SECRET=你的AppSecret
 
 未验证：收到真实群消息后完成一次完整的 Agent 回复（模型路由已修复，等待实机验证），以及长文本分段与 5 次被动回复上限的实际表现。
 
+001 流水线（与 [docs/STATUS.md](docs/STATUS.md) 的「001 验证状态」一致）：
+
+- 已验证（仅离线、可重复）：结构化 spec/plan 校验与拒绝、受约束修复的 brief/fix_report/偏差/禁止文件/无改动、测试命令退出码/超时/注入 runner 的信号/输出截断、三类验证结论、人工检查项不能自动 pass、发布门与 confirm 路由、验证报告缺失/非法、工作区改动恢复与**快照失败 fail-closed**、超时/reject/sessionController 不可用、启动恢复、重新分析代次（含 `ls-remote` 远端同名分支检查）、并发 analyze/fix 与发布中 analyze 的互斥、PR 正文按字段 redactor 脱敏（含 `.env` token）、API 422 复用/幂等（假 fetch）；`pnpm typecheck` 与 `pnpm build` 通过（产物 592 KiB）。
+- 未验证（真实环境，T051–T053 未执行）：真实 DSH 分析/修复/验证会话及 `exec.agent.id` 是否等于 `resolveAgent().agent.id`、面板视觉/旧数据页面/按钮真实交互、构建产物在 DSH profile 中的加载、真实 Windows `testCommand` 的 shell/子进程树/超时 `kill`（离线只验证本地 `node -e` 的真实退出码/超时，真实信号在 Windows 上未验证）、真实 GitHub API（422 复用仅有假 fetch 离线验证）与真实 QQ→LLM 链路。跟进方法见 `specs/001-pipeline-spec-verify/quickstart.md` §3。
+
+## 自动修复流水线（001：结构化规格 → 受约束修复 → 独立验证 → 发布门）
+
+- **结构化分析**：`qq_issue_pipeline action=report` 必须同时提交 `spec`（期望行为、至少一条带 `verifyBy=automated|manual` 的 AC、非目标、假设、待确认问题）与 `plan`（根因、代码依据、改动范围、逐条验证计划、风险）；缺字段/非法即拒绝且不改状态，会话空闲仍无有效报告 → `failed`（不再从最后一段文本兜底）。每次分析有 `analysisId`，重新分析会整条作废旧分析结果。
+- **受约束修复**：用户在面板点击「修复」（即接受已记录假设）后才启动；修复 brief 携带结构化的 AC、`changeScope` 与验证计划。修复会话结束时必须调用 `fix_report` 逐条写实现说明；插件用 git 计算真实 `fixFiles` 与计划范围外的 `deviations`，检查禁止文件（CI 配置/锁文件/密钥）。无改动、缺/非法报告、禁止文件、无新提交都 `fix_failed`，不进入验证。
+- **独立验证**：插件先在工作区实际执行 `autoFix.testCommand`（10 分钟超时、16 KiB 摘要、已知 secret 擦除），再新建**独立只读**验证会话（`verificationBrief` 带 spec/plan/fixReport/偏差/diff/testRun）。验证只能通过 `verify_report` 写逐条 `pass|fail|unverified` + evidence；**总体结论由插件 `computeVerdict` 计算**（人工检查项最高 partial；未配置测试命令最高 partial）。报告缺失/非法、会话失败/超时、验证会话改了工作区都 `verify_failed` 并恢复 worktree；插件重载遗留的 `verifying` 启动时转 `verify_failed`。
+- **发布门**：`verified` 自动按原有方式发布（compare 链接或 API draft PR）；`verify_partial` 必须面板显式确认（`/qq-bot/publish {id, confirm:true}`），批准绑定 `analysisId+fixCommit`；`verify_failed` / 无有效验证 / 旧 `fixed` 拒绝发布。`publishGate` 会用存储的 criteria+testRun 重算证据（不信任持久化 verdict），新发布要求 status 为 `verified`/`verify_partial`，配置了测试命令时 `testRun.commit===fixCommit`。发布成功后 issue→`review`；失败保留验证状态 + `error` 可重试。API 模式 PR 正文由 `buildPullRequestBody` 生成（含 AC 状态/证据、未验证项、测试命令摘要、实际改动/偏差文件），并通过 redactor 对 issue/spec/evidence/testRun/fixSummary 的已知 secret（含本次解析的 GitHub token、`clientSecret`、env/`.env` token）替换为 `***`。
+- **面板/兼容**：`IssuePanel.tsx` 展示规格、计划、待确认问题（warning）、修复实现说明/偏差、验证结果；按钮门禁在 `src/client/pipelineView.ts` 的 `panelActions`。旧记录缺新字段照常显示；旧 `analyzed`（无 spec/plan）只能重新分析，旧 `fixed` 不能直接发布；已修复/已生成 PR 的记录保持原链接。
+- **失败/并发语义**：验证收尾 snapshots 失败（无法证明工作区未变化）必须 `verify_failed` + `workspaceUnchanged=false`，绝不 verified/自动发布；同一问题的 analyze/fix 启动与 publish 用同步内存占位防重复，验证收尾到自动发布的窗口也持有发布锁。启动恢复只改状态，不清理遗留 worktree（见 [docs/STATUS.md](docs/STATUS.md) 已知限制）。
+- **已知 secret 范围**：测试命令执行时已知的 `clientSecret`、环境变量/`.env` token 会在测试输出摘要落库前擦除；**仅由 GCM 解析出的 GitHub token 不会从 pre-publish 的 `testRun.outputSummary` 等入库文本中擦除，但会在发布路径通过显式 token redactor 从 PR 正文/标题中擦除**。
+- **新增文件**：`pipelineModel.js`（零依赖纯逻辑）、`testCommand.js`（可注入 spawn 的测试命令执行器）、`src/client/pipelineView.ts`、`test/pipeline-model.mjs`、`test/pipeline-view.mjs`。规格/计划/数据模型/契约见 `specs/001-pipeline-spec-verify/`；运行数据仍为 `$DSH_HOME/pm-bot/`（`DATA_DIR_NAME='pm-bot'`），未新增 Config 字段或运行时依赖。
+
 ## 客户端面板的构建
 
 面板用 TypeScript + TSX 写，esbuild 打包成 DSH 要求的 lazy-CJS 工厂格式：
@@ -115,12 +131,12 @@ QQBOT_CLIENT_SECRET=你的AppSecret
 | 命令 | 作用 |
 | --- | --- |
 | `pnpm install` | 安装 antd / vite / typescript |
-| `pnpm build` | Vite 构建 → 包装 → `dist/client.js`（当前约 582 KiB） |
+| `pnpm build` | Vite 构建 → 包装 → `dist/client.js`（当前约 592 KiB） |
 | `pnpm typecheck` | `tsc --noEmit` |
 
-源码在 `src/client/`：`index.tsx`（插件入口、两个插槽注册）、`IssuePanel.tsx`（antd 面板）、`ConfigPanel.tsx`（三 tab 设置表单）、`configModel.ts`（配置分组与纯逻辑）、`SettingsDrawer.tsx`（设置抽屉）、`types.ts`。
+源码在 `src/client/`：`index.tsx`（插件入口、两个插槽注册）、`IssuePanel.tsx`（antd 面板，含规格/计划/修复/验证区块）、`ConfigPanel.tsx`（三 tab 设置表单）、`configModel.ts`（配置分组与纯逻辑）、`pipelineView.ts`（按钮门禁/状态标签纯逻辑）、`SettingsDrawer.tsx`（设置抽屉）、`types.ts`。
 
-设置表单分「机器人接入 / 问题记录 / 自动修复」三个 tab，但共用同一份草稿与保存入口；修改先留在草稿中（tab 上有未保存/校验提示点），点击底部保存后才提交。`pnpm test` 同时运行 Host 冒烟测试和设置模型测试。
+设置表单分「机器人接入 / 问题记录 / 自动修复」三个 tab，但共用同一份草稿与保存入口；修改先留在草稿中（tab 上有未保存/校验提示点），点击底部保存后才提交。`pnpm test` 依次运行 Host 冒烟测试、设置模型测试、流水线模型测试与面板视图测试。
 
 ### 打包器与体积
 
@@ -135,7 +151,7 @@ QQBOT_CLIENT_SECRET=你的AppSecret
 | 去掉 Card / Typography，卡片手写 | 253.5 KiB | 83.0 KiB | 69.6 KiB |
 | 修正 `process.env` 替换后（dev 分支被摇掉） | **233.3 KiB** | **77.4 KiB** | **65.2 KiB** |
 
-> 当前产物（含三 tab 设置面板）约 **582 KiB**，为 `pnpm build` 的输出；上表是更早阶段的体积记录，gzip/brotli 未重测。
+> 当前产物（含三 tab 设置面板与 001 流水线面板）约 **592 KiB**，为 `pnpm build` 的输出；上表是更早阶段的体积记录，gzip/brotli 未重测。
 
 ### 构建陷阱：Vite 库模式的 `process.env.NODE_ENV`
 
@@ -260,7 +276,7 @@ define: { 'process.env.NODE_ENV': '"production"' }
 **工程**
 
 - Host 为纯 ESM JavaScript；唯一 `@deepseek-ai/*` 运行时依赖是随 npm 发布的 `@deepseek-ai/schemastery`
-- 16 条离线冒烟测试（`node test/smoke.mjs`）+ 7 条设置模型测试（`node test/settings-model.mjs`）
+- 112 条离线测试（`pnpm test`：smoke 45 + settings-model 7 + pipeline-model 44 + pipeline-view 16）
 - 插件清单、原创图标、中英双语 locale、详情页
 
 ## 尚未实现

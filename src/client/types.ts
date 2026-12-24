@@ -106,6 +106,140 @@ export type PipelineStatus =
   | 'preparing' | 'analyzing' | 'analyzed'
   | 'fixing' | 'fixed' | 'pr_ready' | 'fix_failed'
   | 'failed'
+  | 'verifying' | 'verified' | 'verify_partial' | 'verify_failed'
+
+/** 验收标准的验证方式：自动测试 / 人工检查。 */
+export type AcceptanceCriterionVerifyBy = 'automated' | 'manual'
+
+/** 一条可逐条核对的验收标准。 */
+export interface AcceptanceCriterion {
+  /** 稳定标识，格式 AC-<正整数>，如 AC-1；一次分析内唯一。 */
+  id: string
+  text: string
+  verifyBy: AcceptanceCriterionVerifyBy
+}
+
+/** 一次分析产出的小型规格。 */
+export interface AnalysisSpec {
+  schemaVersion: 1
+  analysisId: string
+  repo: string
+  baseRef: string
+  baseSha: string
+  createdAt: number
+  desiredBehavior: string
+  acceptanceCriteria: AcceptanceCriterion[]
+  nonGoals: string[]
+  assumptions: string[]
+  openQuestions: string[]
+}
+
+/** 代码依据：文件，可带行号与说明。 */
+export interface CodeEvidence {
+  file: string
+  line?: number
+  note?: string
+}
+
+/** 逐条验收项的验证计划。 */
+export interface VerificationPlanItem {
+  acId: string
+  how: string
+}
+
+/** 一次分析产出的评估/计划。 */
+export interface AnalysisPlan {
+  schemaVersion: 1
+  analysisId: string
+  createdAt: number
+  rootCause: string
+  codeEvidence: CodeEvidence[]
+  changeScope: string[]
+  verificationPlan: VerificationPlanItem[]
+  risks: string[]
+}
+
+/** 修复会话的逐条实现说明（不是验证结论）。 */
+export interface FixImplementation {
+  acId: string
+  implementation: string
+  evidence?: string
+}
+
+/** 修复结束时由插件记录的完整实现说明 + 真实改动。 */
+export interface FixReport {
+  schemaVersion: 1
+  analysisId: string
+  fixCommit: string
+  recordedAt: number
+  implementations: FixImplementation[]
+  files: string[]
+  deviations: string[]
+}
+
+/** 修复会话经工具写入的草稿（收尾前）。 */
+export interface FixReportDraft {
+  implementations: FixImplementation[]
+  recordedAt: number
+}
+
+/** 插件实际执行测试命令的记录。 */
+export interface TestRun {
+  configured: boolean
+  ran: boolean
+  command: string
+  status: 'passed' | 'failed' | 'timed_out' | 'error' | 'not_configured' | 'not_run'
+  exitCode: number | null
+  signal: string | null
+  timedOut: boolean
+  durationMs: number
+  outputSummary: string
+  outputTruncated: boolean
+  commit: string
+  note?: string
+}
+
+export type VerificationVerdict = 'verified' | 'partial' | 'failed'
+export type CriterionStatus = 'pass' | 'fail' | 'unverified'
+
+/** 逐条验收标准的验证结果。 */
+export interface VerificationCriterion {
+  id: string
+  status: CriterionStatus
+  evidence: string
+}
+
+/** 插件最终写出的验证结果（verdict 只由插件 computeVerdict 计算）。 */
+export interface VerificationResult {
+  schemaVersion: 1
+  analysisId: string
+  fixCommit: string
+  sessionId: string | null
+  verdict: VerificationVerdict
+  criteria: VerificationCriterion[]
+  testRun: TestRun
+  reason?: string
+  startedAt: number
+  finishedAt: number
+  timedOut?: boolean
+  workspaceUnchanged?: boolean
+  workspaceViolations?: string[]
+  notes?: string
+}
+
+/** 验证会话经工具写入的草稿（没有 verdict）。 */
+export interface VerificationDraft {
+  criteria: VerificationCriterion[]
+  notes?: string
+  recordedAt: number
+}
+
+/** 部分验证的人工确认凭据（绑定 analysisId + fixCommit）。 */
+export interface PublishApproval {
+  analysisId: string
+  fixCommit: string
+  confirmedAt: number
+}
 
 /** 一条问题的流水线状态。 */
 export interface IssuePipeline {
@@ -148,6 +282,31 @@ export interface IssuePipeline {
   prState?: string
   prApprovedAt?: number
   publishedAt?: number
+
+  // ── 结构化规格与独立验证（新字段全部可选，旧记录没有它们） ──
+  /** 当前分析代次。 */
+  analysisId?: string
+  /** 一次分析产出的小型规格。 */
+  spec?: AnalysisSpec
+  /** 一次分析产出的评估/计划。 */
+  plan?: AnalysisPlan
+  /** 修复完成后的逐条实现说明 + 真实改动/偏差。 */
+  fixReport?: FixReport
+  /** 修复会话经工具写入的草稿（不展示、不参与门禁）。 */
+  fixReportDraft?: FixReportDraft
+  /** 插件最终裁决的验证结果。 */
+  verification?: VerificationResult
+  /** 验证会话经工具写入的草稿（不展示、不参与门禁）。 */
+  verificationDraft?: VerificationDraft
+  /** 部分验证的人工确认凭据。 */
+  publishApproval?: PublishApproval
+  /** 各阶段会话绑定的 agent id。 */
+  analysisAgentId?: string
+  fixAgentId?: string
+  verifyAgentId?: string
+  /** 验证会话开始时间与会话 id。 */
+  verifyStartedAt?: number
+  verifySessionId?: string
 }
 
 export interface Board {

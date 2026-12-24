@@ -2,7 +2,20 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { Alert, Button, Card, Empty, Image, Segmented, Space, Spin, Tag } from 'antd'
 import { SettingOutlined } from '@ant-design/icons'
 import SettingsDrawer from './SettingsDrawer'
-import type { Board, ClientContext, Issue, IssueKind, IssuePipeline, IssueSeverity, IssueStatus } from './types'
+import { panelActions, pipelineStatusLabel, verificationVerdictLabel } from './pipelineView'
+import type {
+  AnalysisPlan,
+  AnalysisSpec,
+  Board,
+  ClientContext,
+  FixReport,
+  Issue,
+  IssueKind,
+  IssuePipeline,
+  IssueSeverity,
+  IssueStatus,
+  VerificationResult,
+} from './types'
 
 const ISSUE_ROUTE = '/qq-bot/issues'
 const REFRESH_MS = 15_000
@@ -46,6 +59,17 @@ const PIPELINE_META: Record<string, { label: string; color: string }> = {
   fixing: { label: '修复中', color: 'processing' },
   fixed: { label: '已修复（待推送）', color: 'gold' },
   fix_failed: { label: '修复失败', color: 'red' },
+  verifying: { label: '验证中', color: 'processing' },
+  verified: { label: '已验证', color: 'green' },
+  verify_partial: { label: '部分验证', color: 'gold' },
+  verify_failed: { label: '验证失败', color: 'red' },
+  pr_ready: { label: '已生成 PR 链接', color: 'green' },
+}
+
+const CRITERION_STATUS_META: Record<string, { label: string; color: string }> = {
+  pass: { label: '通过', color: 'green' },
+  fail: { label: '失败', color: 'red' },
+  unverified: { label: '未验证', color: 'gold' },
 }
 
 /** 次要文字。 */
@@ -53,10 +77,181 @@ function Muted({ children, size = 12 }: { children: React.ReactNode; size?: numb
   return <span style={{ color: INK_SECONDARY, fontSize: size }}>{children}</span>
 }
 
+/** 规格区块：期望行为、可逐条核对的 AC、非目标、假设、待确认问题。 */
+function SpecBlock({ spec }: { spec: AnalysisSpec }) {
+  const acceptance = Array.isArray(spec.acceptanceCriteria) ? spec.acceptanceCriteria : []
+  const nonGoals = Array.isArray(spec.nonGoals) ? spec.nonGoals : []
+  const assumptions = Array.isArray(spec.assumptions) ? spec.assumptions : []
+  const openQuestions = Array.isArray(spec.openQuestions) ? spec.openQuestions : []
+  return (
+    <div style={{ marginTop: 8, borderTop: `1px dashed ${BORDER}`, paddingTop: 6 }}>
+      <div style={{ fontSize: 12, fontWeight: 600, color: INK }}>规格</div>
+      <div style={{ fontSize: 12, lineHeight: 1.6, color: INK, marginTop: 2 }}>
+        <b>期望行为：</b>{String(spec.desiredBehavior ?? '')}
+      </div>
+      <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 4 }}><b>验收标准：</b></div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+        {acceptance.map((ac) => (
+          <div key={ac.id} style={{ fontSize: 12, lineHeight: 1.55, color: INK }}>
+            <Tag color="blue" style={{ marginInlineEnd: 4 }}>{ac.id}</Tag>
+            {ac.text}
+            <Tag color={ac.verifyBy === 'manual' ? 'gold' : 'default'} style={{ marginInlineStart: 4 }}>
+              {ac.verifyBy === 'manual' ? '人工检查' : '自动测试'}
+            </Tag>
+          </div>
+        ))}
+      </div>
+      {nonGoals.length > 0 ? (
+        <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 4 }}><b>非目标：</b>{nonGoals.join('；')}</div>
+      ) : null}
+      {assumptions.length > 0 ? (
+        <div style={{ fontSize: 12, lineHeight: 1.6 }}><b>假设：</b>{assumptions.join('；')}</div>
+      ) : null}
+      {openQuestions.length > 0 ? (
+        <Alert
+          style={{ marginTop: 6 }}
+          type="warning"
+          showIcon
+          message="待确认问题（点击修复即按已记录假设继续）"
+          description={(
+            <ul style={{ margin: 0, paddingLeft: 18 }}>
+              {openQuestions.map((question, index) => <li key={index}>{question}</li>)}
+            </ul>
+          )}
+        />
+      ) : null}
+    </div>
+  )
+}
+
+/** 计划区块：根因、代码依据、改动范围、逐条验证计划与风险。 */
+function PlanBlock({ plan }: { plan: AnalysisPlan }) {
+  const evidence = Array.isArray(plan.codeEvidence) ? plan.codeEvidence : []
+  const scope = Array.isArray(plan.changeScope) ? plan.changeScope : []
+  const verificationPlan = Array.isArray(plan.verificationPlan) ? plan.verificationPlan : []
+  const risks = Array.isArray(plan.risks) ? plan.risks : []
+  return (
+    <div style={{ marginTop: 8, borderTop: `1px dashed ${BORDER}`, paddingTop: 6 }}>
+      <div style={{ fontSize: 12, fontWeight: 600, color: INK }}>计划</div>
+      <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 2 }}><b>根因：</b>{String(plan.rootCause ?? '')}</div>
+      <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 2 }}><b>代码依据：</b></div>
+      {evidence.map((item, index) => (
+        <div key={index} style={{ fontSize: 11, color: INK_SECONDARY, lineHeight: 1.5 }}>
+          {item.file}{item.line ? `:${item.line}` : ''}{item.note ? ` — ${item.note}` : ''}
+        </div>
+      ))}
+      <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 2 }}>
+        <b>计划改动范围：</b>{scope.length > 0 ? scope.join('、') : '（未填写）'}
+      </div>
+      <div style={{ fontSize: 12, lineHeight: 1.6 }}><b>逐条验证计划：</b></div>
+      {verificationPlan.map((item, index) => (
+        <div key={`${item.acId}-${index}`} style={{ fontSize: 11, color: INK_SECONDARY, lineHeight: 1.5 }}>
+          {item.acId}：{item.how}
+        </div>
+      ))}
+      {risks.length > 0 ? (
+        <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 2 }}><b>风险：</b>{risks.join('；')}</div>
+      ) : null}
+    </div>
+  )
+}
+
+/** 修复实现说明：逐条 AC 做法、真实改动文件与偏差。 */
+function FixReportBlock({ report }: { report: FixReport }) {
+  const implementations = Array.isArray(report.implementations) ? report.implementations : []
+  const files = Array.isArray(report.files) ? report.files : []
+  const deviations = Array.isArray(report.deviations) ? report.deviations : []
+  return (
+    <div style={{ marginTop: 8, borderTop: `1px dashed ${BORDER}`, paddingTop: 6 }}>
+      <div style={{ fontSize: 12, fontWeight: 600, color: INK }}>修复实现说明</div>
+      {implementations.map((item) => (
+        <div key={item.acId} style={{ fontSize: 12, lineHeight: 1.55 }}>
+          <Tag color="blue" style={{ marginInlineEnd: 4 }}>{item.acId}</Tag>
+          {item.implementation}
+          {item.evidence ? <Muted> · 证据：{item.evidence}</Muted> : null}
+        </div>
+      ))}
+      <div style={{ fontSize: 11, color: INK_SECONDARY, marginTop: 4, wordBreak: 'break-all' }}>
+        实际改动文件：{files.length > 0 ? files.join('、') : '（无）'}
+      </div>
+      {deviations.length > 0 ? (
+        <Alert
+          style={{ marginTop: 4 }}
+          type="warning"
+          showIcon
+          message="偏差文件（超出计划范围）"
+          description={<span style={{ color: '#c53030', wordBreak: 'break-all' }}>{deviations.join('、')}</span>}
+        />
+      ) : (
+        <div style={{ fontSize: 11, color: INK_TERTIARY }}>偏差文件：无</div>
+      )}
+    </div>
+  )
+}
+
+/** 验证结果：总体结论、逐条状态/证据、测试命令与工作区违规。 */
+function VerificationBlock({ verification }: { verification: VerificationResult }) {
+  const criteria = Array.isArray(verification.criteria) ? verification.criteria : []
+  const testRun = verification.testRun
+  const violations = Array.isArray(verification.workspaceViolations) ? verification.workspaceViolations : []
+  return (
+    <div style={{ marginTop: 8, borderTop: `1px dashed ${BORDER}`, paddingTop: 6 }}>
+      <div style={{ fontSize: 12, fontWeight: 600, color: INK }}>
+        验证结果
+        <Tag color={verification.verdict === 'verified' ? 'green' : verification.verdict === 'partial' ? 'gold' : 'red'} style={{ marginInlineStart: 6 }}>
+          {verificationVerdictLabel(verification.verdict)}
+        </Tag>
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginTop: 3 }}>
+        {criteria.map((item) => {
+          const meta = CRITERION_STATUS_META[item.status]
+          return (
+            <div key={item.id} style={{ fontSize: 12, lineHeight: 1.55, color: INK }}>
+              <Tag color="blue" style={{ marginInlineEnd: 4 }}>{item.id}</Tag>
+              <Tag color={meta?.color ?? 'default'} style={{ marginInlineEnd: 4 }}>{meta?.label ?? item.status}</Tag>
+              {item.evidence}
+            </div>
+          )
+        })}
+      </div>
+      {testRun && testRun.configured ? (
+        <div style={{ fontSize: 11, color: INK_SECONDARY, marginTop: 5, lineHeight: 1.55 }}>
+          <div>测试命令：<code>{testRun.command}</code></div>
+          <div>
+            结果：{testRun.status}
+            {testRun.exitCode !== null && testRun.exitCode !== undefined ? `，退出码 ${testRun.exitCode}` : ''}
+            {testRun.signal ? `，信号 ${testRun.signal}` : ''}
+            {testRun.timedOut ? '，超时' : ''}
+            {`，耗时 ${testRun.durationMs ?? 0}ms`}
+            {testRun.outputTruncated ? '（输出已截断）' : ''}
+          </div>
+          <pre style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all', maxHeight: 160, overflow: 'auto', margin: '4px 0 0', fontSize: 11 }}>
+            {testRun.outputSummary || '（无输出）'}
+          </pre>
+        </div>
+      ) : (
+        <div style={{ fontSize: 11, color: INK_SECONDARY, marginTop: 5 }}>未配置测试命令（未运行测试命令）</div>
+      )}
+      {verification.reason ? (
+        <div style={{ fontSize: 12, lineHeight: 1.5, marginTop: 5, color: '#c53030' }}>原因：{verification.reason}</div>
+      ) : null}
+      {violations.length > 0 ? (
+        <Alert
+          style={{ marginTop: 5 }}
+          type="warning"
+          showIcon
+          message="验证会话修改了工作区（未提交、已恢复）"
+          description={<div style={{ wordBreak: 'break-all' }}>{violations.join('；')}</div>}
+        />
+      ) : null}
+    </div>
+  )
+}
+
 /** 流水线结论：默认折叠成一段摘要，可展开看全文、相关文件与步骤。 */
 function PipelineBlock({ pipeline }: { pipeline: IssuePipeline }) {
   const [open, setOpen] = useState(false)
-  const meta = PIPELINE_META[pipeline.status]
+  const meta = PIPELINE_META[pipeline.status] ?? { label: pipelineStatusLabel(pipeline.status), color: 'default' }
   const analysisText = (pipeline.summary ?? '').trim()
   const fixText = (pipeline.fixSummary ?? '').trim()
   const text = [analysisText, fixText].filter(Boolean).join('\n\n') || (pipeline.error ?? '').trim()
@@ -113,37 +308,42 @@ function PipelineBlock({ pipeline }: { pipeline: IssuePipeline }) {
           步骤：{pipeline.steps.join('；')}
         </div>
       ) : null}
+      {pipeline.status === 'verifying' && !pipeline.verification ? (
+        <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 6, color: '#1677ff' }}>
+          验证中：独立验证会话正在核对规格、计划与测试结果，修复和发布入口暂不可用。
+        </div>
+      ) : null}
+      {pipeline.spec ? <SpecBlock spec={pipeline.spec} /> : null}
+      {pipeline.plan ? <PlanBlock plan={pipeline.plan} /> : null}
+      {pipeline.fixReport ? <FixReportBlock report={pipeline.fixReport} /> : null}
+      {pipeline.verification ? <VerificationBlock verification={pipeline.verification} /> : null}
     </div>
   )
 }
 
 /** 一条问题：antd Card。 */
-function IssueCard({ issue, autofixReady, busyKind, onAnalyze, onFix, onPublish }: {
+function IssueCard({ issue, autofixReady, busyKind, onAnalyze, onFix, onPublish, onPublishConfirm }: {
   issue: Issue
   autofixReady: boolean
-  busyKind: 'analyze' | 'fix' | 'publish' | null
+  busyKind: 'analyze' | 'fix' | 'publish' | 'publish-confirm' | null
   onAnalyze: (id: number) => void
   onFix: (id: number) => void
   onPublish: (id: number) => void
+  onPublishConfirm: (id: number) => void
 }) {
   const kind = KIND_META[issue.kind] ?? KIND_META.other
   const status = STATUS_META[issue.status] ?? STATUS_META.open
   const severity = issue.severity ? SEVERITY_META[issue.severity] : undefined
   const pipeline = issue.pipeline
   const media = Array.isArray(issue.media) ? issue.media : []
-  const pipelineStatus = pipeline?.status
-  const canAnalyze = autofixReady
-    && !pipeline?.fixBranch
-    && pipelineStatus !== 'analyzing'
-    && pipelineStatus !== 'preparing'
-    && pipelineStatus !== 'fixing'
-  const canFix = autofixReady
-    && Boolean(pipeline?.worktree)
-    && (pipelineStatus === 'analyzed' || pipelineStatus === 'fix_failed')
-  const canPublish = autofixReady
-    && pipelineStatus === 'fixed'
-    && Boolean(pipeline?.fixBranch)
+  // 按钮显隐严格按 pipelineView.panelActions（Host 端仍会再次守门）。
+  const actions = panelActions(pipeline, autofixReady)
+  const canAnalyze = actions.analyze
+  const canFix = actions.fix
+  const canPublish = actions.publish && !actions.confirmPartial
+  const canConfirmPartial = actions.confirmPartial
   const busy = busyKind !== null
+  const analyzeLabel = pipeline && pipeline.status !== 'failed' ? '重新分析' : '分析'
 
   return (
     <Card
@@ -161,17 +361,28 @@ function IssueCard({ issue, autofixReady, busyKind, onAnalyze, onFix, onPublish 
           <Muted size={11}>{new Date(issue.createdAt).toLocaleString()}</Muted>
         </div>
       )}
-      extra={canAnalyze || canFix || canPublish
+      extra={canAnalyze || canFix || canPublish || canConfirmPartial
         ? (
           <Space size={6}>
             {canAnalyze ? (
-              <Button size="small" loading={busyKind === 'analyze'} disabled={busy} onClick={() => onAnalyze(issue.id)}>分析</Button>
+              <Button size="small" loading={busyKind === 'analyze'} disabled={busy} onClick={() => onAnalyze(issue.id)}>{analyzeLabel}</Button>
             ) : null}
             {canFix ? (
               <Button size="small" type="primary" loading={busyKind === 'fix'} disabled={busy} onClick={() => onFix(issue.id)}>修复</Button>
             ) : null}
             {canPublish ? (
               <Button size="small" type="primary" loading={busyKind === 'publish'} disabled={busy} onClick={() => onPublish(issue.id)}>提交 PR</Button>
+            ) : null}
+            {canConfirmPartial ? (
+              <Button
+                size="small"
+                type="primary"
+                loading={busyKind === 'publish-confirm'}
+                disabled={busy}
+                onClick={() => onPublishConfirm(issue.id)}
+              >
+                确认并发布（部分验证）
+              </Button>
             ) : null}
           </Space>
         )
@@ -227,15 +438,15 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
   const [loading, setLoading] = useState(false)
   const [filter, setFilter] = useState<Filter>('all')
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [busy, setBusy] = useState<{ id: number; kind: 'analyze' | 'fix' | 'publish' } | null>(null)
+  const [busy, setBusy] = useState<{ id: number; kind: 'analyze' | 'fix' | 'publish' | 'publish-confirm' } | null>(null)
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (keepError = false) => {
     setLoading(true)
     try {
       const response = await fetch(ISSUE_ROUTE, { cache: 'no-store' })
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       setBoard((await response.json()) as Board)
-      setError('')
+      if (!keepError) setError('')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
@@ -272,23 +483,30 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
   }))
 
   /** POST 一个流水线动作，结束后立即刷新面板。 */
-  const runAction = useCallback(async (kind: 'analyze' | 'fix' | 'publish', id: number) => {
+  const runAction = useCallback(async (kind: 'analyze' | 'fix' | 'publish' | 'publish-confirm', id: number) => {
     setBusy({ id, kind })
+    let actionError = ''
     try {
       const route = kind === 'analyze' ? '/qq-bot/analyze' : kind === 'fix' ? '/qq-bot/fix' : '/qq-bot/publish'
       const response = await fetch(route, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id }),
+        // 只有「确认并发布（部分验证）」才发送 confirm:true；verified 的重试发布只发 {id}。
+        body: JSON.stringify(kind === 'publish-confirm' ? { id, confirm: true } : { id }),
       })
-      const result = await response.json() as { ok?: boolean; message?: string }
-      if (result.ok !== true) setError(result.message ?? `操作失败（HTTP ${response.status}）`)
-      else setError('')
+      const result = await response.json() as { ok?: boolean; message?: string; needsConfirm?: boolean }
+      if (result.ok !== true) {
+        actionError = result.message ?? (result.needsConfirm
+          ? '部分验证结果需要显式确认后才能发布'
+          : `操作失败（HTTP ${response.status}）`)
+      }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      actionError = cause instanceof Error ? cause.message : String(cause)
     } finally {
+      // 动作错误必须在随后的面板刷新成功后仍然可见（load 成功默认会清空 error）。
+      setError(actionError)
       setBusy(null)
-      void load()
+      void load(actionError.length > 0)
     }
   }, [load])
 
@@ -348,6 +566,7 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
                 onAnalyze={(id) => { void runAction('analyze', id) }}
                 onFix={(id) => { void runAction('fix', id) }}
                 onPublish={(id) => { void runAction('publish', id) }}
+                onPublishConfirm={(id) => { void runAction('publish-confirm', id) }}
               />
             ))}
           </div>

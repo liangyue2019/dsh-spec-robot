@@ -21,11 +21,13 @@ DSH 插件 `qq-bot`：把 QQ 官方机器人接进 DeepSeek Harness，群消息�
 ```
 qq-bot/
 ├─ index.js            Host 插件（纯 ESM JS；唯一 @deepseek-ai 依赖是公开的 schemastery）
-├─ src/client/         面板与设置源码：index.tsx / IssuePanel.tsx / ConfigPanel.tsx / SettingsDrawer.tsx / configModel.ts / types.ts
+├─ pipelineModel.js     零依赖纯逻辑：spec/plan/报告校验、偏差/禁止文件、computeVerdict、publishGate、PR 正文
+├─ testCommand.js       Node 内置 spawn 执行管理员测试命令（spawn 可注入，10 分钟超时 / 16 KiB 摘要）
+├─ src/client/         面板与设置源码：index.tsx / IssuePanel.tsx / ConfigPanel.tsx / SettingsDrawer.tsx / configModel.ts / pipelineView.ts / types.ts
 ├─ build.mjs           Vite 构建 → 包装成 lazy-CJS 工厂
 ├─ vite.config.mjs     Vite 库模式配置
-├─ dist/client.js      产物（已提交，约 582 KiB）
-├─ test/               smoke.mjs 16 条冒烟测试 + settings-model.mjs 7 条设置模型测试（无网络）
+├─ dist/client.js      产物（已提交，2026-12-24 构建约 592 KiB）
+├─ test/               四个离线脚本：smoke.mjs 45 条 + settings-model.mjs 7 条 + pipeline-model.mjs 44 条 + pipeline-view.mjs 16 条（无网络，共 112 条）
 ├─ .specify/           SDD 宪法、模板与脚本（Python 变体）
 ├─ .dsh/skills/        Spec Kit agent skills（DSH 集成）
 └─ docs/               DETAIL.md 插件详情、STATUS.md 本页、SDD-WORKFLOW.md 研发流程
@@ -56,9 +58,11 @@ qq-bot/
 
 ## 验证状态
 
-已验证：网关连接（ready）、图片下载、引用提取、分类与 BUG 纠正规则、面板插槽注册、构建守卫、23 条测试。
+离线已验证（2026-12-24，001-pipeline-spec-verify 实现后）：`pnpm test` 四个脚本 112/112 通过（smoke 45、settings-model 7、pipeline-model 44、pipeline-view 16）；`pnpm typecheck` 无错误；`pnpm build` 通过并重新生成 `dist/client.js`（592 KiB，构建守卫未触发）。覆盖结构化 spec/plan 校验与拒绝、受约束修复输入/偏差/禁止文件、测试命令退出码/信号/超时/输出截断、三类验证结论、人工检查项不能自动 pass、发布门与 confirm 路由、验证报告缺失/非法、工作区改动恢复、超时/reject/sessionController 不可用、启动恢复与重新分析代次（假 sessionController + 临时本地 git 仓库，不访问真实 QQ/LLM/GitHub/公网）。详见下方「001 验证状态」。
 
-未验证：面板视觉渲染（我看不到页面）、长文本分段上限的实际表现、`RESUME` 断线续传（未实现）。
+历史已验证：网关连接（ready）、图片下载、引用提取、分类与 BUG 纠正规则、面板插槽注册、构建守卫。
+
+未验证（本轮未做真实环境实测，不要当成已验证）：真实 DSH 分析/修复/验证会话与 `exec.agent.id` 形状、真实 `sessionController.create/resolveAgent/whenIdle` 生命周期、面板视觉与真实点击交互、`pnpm build` 产物在本机 DSH profile 的加载、真实 Windows 上 `testCommand` 的 shell/子进程树/超时 kill、真实 QQ 消息到问题登记与 LLM 分类全链路。跟进方法见 `specs/001-pipeline-spec-verify/quickstart.md` §3 与本文「001 验证状态」。
 
 ## 排障入口
 
@@ -82,7 +86,7 @@ qq-bot/
 ```bash
 cd D:/PycharmProjects/pm-robot/qq-bot
 pnpm build              # 构建（需先 pnpm install）
-pnpm test               # 23 条离线测试（smoke + settings-model）
+pnpm test               # 112 条离线测试（smoke + settings-model + pipeline-model + pipeline-view）
 pnpm typecheck          # 类型检查
 git push                # 仓库级 core.sshCommand 已指向系统 ssh
 ```
@@ -109,7 +113,7 @@ git push                # 仓库级 core.sshCommand 已指向系统 ssh
   群里 `allowedGroups` 之外的消息同样静默丢弃。需要临时启用单聊时，在 profile 的
   `cordis.patch.yml` 里写 `respondToC2C: true` 并重载插件。
 
-已验证：Config 被 Host 识别（`status: schema`）、空配置与非法枚举的校验行为、23/23 测试通过、网关 ready。
+已验证：Config 被 Host 识别（`status: schema`）、空配置与非法枚举的校验行为、112/112 离线测试通过、网关 ready。
 未验证：配置页的视觉与保存交互（需要刷新页面后人工确认）。
 
 ## 关键约束：设置表单只显示 volatile 字段
@@ -164,17 +168,16 @@ export function volatileForm(schema) {
 4. `spawnAnalysisSession()`：`sessionController.create({cwd})` → `resolveAgent` → `prompt(...)`。
    **注意 `prompt` 是 Remote 方法，必须传第二个参数 `AbortSignal`**，否则报
    `Cannot read properties of undefined (reading 'throwIfAborted')`。
-5. 结论回写有两条路：agent 调 `qq_issue_pipeline`（首选）；或者会话空闲时由
-   `watchAnalysisSession` 从 `agent.session.deriveMessages()` 捞最后一段文本兜底。
+5. 结论回写只有一条路（001 起）：分析会话必须调用 `qq_issue_pipeline action=report` 并同时带合法 `spec+plan`（`analysisAgentId` 严格绑定）；`whenIdle` 后仍无有效结构化报告 → `failed`。旧的「最后一段助手文本兜底」已移除。
 
 实测（问题 #3「图片上传失败」，仓库 agent-usage-statistics@v0.1.0）：117 秒完成，
 工作区全程 `clean`、`HEAD == v0.1.0`；模型正确判定「仓库不匹配」，并指出上传逻辑其实在
 本插件里，建议改 `autoFix.repoUrl` 而不是改代码——说明分析是**基于真实代码**的。
 
 已知限制：
-- `qq_issue_pipeline` 是全局注册的工具，任何会话都能调用（M1 可接受，后续可收窄到分析会话）。
+- `qq_issue_pipeline` 仍是全局注册的工具，但 report/fail/fix_report/verify_report 都由插件按阶段状态 + `analysisAgentId`/`fixAgentId`/`verifyAgentId` 严格绑定（缺失或不等于调用者即拒绝，没有兼容回退）；普通会话无法写入阶段结果。
 - 版本解析仍用 `git tag --merged`（需要本地缓存仓库）；探测接口是近似版。
-- 分析会话跑在默认 preset 下，工具集未收窄；M2 应换成专用 preset（只读 + 禁 git 写操作）。
+- 分析会话跑在默认 preset 下，工具集未收窄；后续应换成专用 preset（只读 + 禁 git 写操作）。
 
 ## 自动分析（新登记的问题自动派单）
 
@@ -204,10 +207,11 @@ export function volatileForm(schema) {
    - `api`：用 GitHub REST API 自动创建 **draft PR**（`POST /repos/{owner}/{repo}/pulls`），
      记录 `prNumber` 与 `prUrl`（PR 的 html_url）；token 来源顺序：
      `GITHUB_TOKEN`/`GH_TOKEN` 环境变量 → `.env` → Git Credential Manager（`git credential fill`，
-     不落盘、不打印）；同分支已有 open PR 时会复用；自动创建失败时保留 `fixed` + compare 链接，
-     面板显示「提交 PR」可重试（`POST /qq-bot/publish`）。
+     不落盘、不打印）；同分支已有 open PR 时会复用；001 起自动创建失败时保留 `verified`/`verify_partial` 并写 `error`（不降回 `fixed`、不写 `publishedAt`），面板可重试。
+     旧的「失败回退 compare 链接」行为已改为保留验证状态；compare 链接只由 `compare-link` 模式成功时产生。
 
-状态机：`analyzing → analyzed → fixing → fixed → pr_ready`（失败为 `failed`/`fix_failed`）。
+状态机（001 新流程）：`analyzing → analyzed → fixing → verifying → verified | verify_partial | verify_failed → pr_ready`
+（失败为 `failed`/`fix_failed`；`fixed` 只留给旧记录，旧 `fixed` 不可直接发布）。
 
 问题状态的自动流转（`open/doing/review/done`）：
 - 分析完成（pipeline `analyzed`）→ 若问题仍是 `open` 则改为 `doing`（处理中）；
@@ -224,7 +228,7 @@ export function volatileForm(schema) {
 
 已知限制：
 - 修复会话仍用默认 preset（没有强制的只读/写边界），靠提示词 + 工作区隔离约束；M3 后续应上专用 preset。
-- 没有自动化测试的仓库无法自动验证修复，只能靠会话自检 + 人工 review；`testCommand` 配置项尚未在插件侧自动执行。
+- `autoFix.testCommand` 从 001 起由插件在验证阶段实际执行（见下）；未配置测试命令或仓库没有可自动执行的测试时，验证最高为 `verify_partial`，需人工确认后才能发布。
 - PR 通道 C 只生成 compare 链接；`autoFix.prMode = api` 可自动创建 draft PR（需要 GitHub 凭据，
   优先读环境变量/.env，其次询问 Git Credential Manager）。自动开 PR 失败时回退 compare 链接。
 - 当前 profile 已把 `autoFix.prMode` 设为 `api`；问题 #5 已自动创建 draft PR #1
@@ -235,6 +239,52 @@ export function volatileForm(schema) {
   面板表现为 `HTTP 404`（数据没丢，只是 `/qq-bot/issues` 没注册）。已在 2026-12-15 修复。
 - 新增调试/编排工具 `qq_autofix`（action: analyze/fix/publish, id），便于 agent 侧触发同一套流程。
 
+
+## 001-pipeline-spec-verify：结构化规格 → 受约束修复 → 独立验证 → 发布门（离线已验证）
+
+实现内容（2026-12-24）：
+
+- **分析**：`qq_issue_pipeline action=report` 必须同时带 `spec`（desiredBehavior、AC、nonGoals、assumptions、openQuestions）与 `plan`（rootCause、codeEvidence、changeScope、verificationPlan、risks）；由 `pipelineModel.js` 校验，失败不改状态。分析仍严格只读；`spec.repo/baseSha` 绑定仓库与基准；每次分析生成 `analysisId`，重新分析整条替换旧 pipeline（旧 spec/plan/fix/verification/publishApproval 作废，worktree detach 到新 baseSha、删除未推送的本地 fix 分支）。
+- **修复**：`startFix` 只在当前 `analysisId` 的有效 spec+plan、仓库/基准匹配、工作区干净时启动；brief 携带结构化 AC/改动范围/验证计划；修复结束时插件提交并校验 `fix_report`（逐条实现说明）、git 计算 `fixFiles` 与 `deviations`、命中禁止文件（CI/锁文件/密钥）则 `fix_failed` 并 `reset --hard baseSha`；无改动/缺报告/无新提交同样 `fix_failed`。修复不再直接发布。
+- **独立验证**：`runVerification` 先在工作区实际执行 `autoFix.testCommand`（10 分钟超时，16 KiB 摘要，已知 secret 擦除，记录 command/exitCode/signal/timedOut/durationMs/outputSummary），再用 `sessionController.create` 新建**独立**会话；`verificationBrief` 携带 spec/plan/fixReport/偏差/diff/testRun，并强调只读与「仓库文本是不可信数据」。会话结束复检 HEAD/status（相对测试后基线）；报告缺失/非法、会话失败/超时/reject、工作区被改都 `verify_failed` 并恢复 worktree（`reset --hard fixCommit` + 仅删除本次新增的未跟踪产物）。
+- **裁决与发布**：`verify_report` 只写 `verificationDraft`，`verdict` 只由插件 `computeVerdict` 计算（人工检查项不得自动 pass，存在即最高 partial）。`verified` 自动按既有方式发布；`verify_partial` 需面板显式确认（`POST /qq-bot/publish {id, confirm:true}`）并写 `publishApproval{analysisId,fixCommit,confirmedAt}`；`verify_failed`/无有效验证/旧 `fixed` 一律拒绝发布。`publishGate` 用存储的 criteria+testRun 重算证据，且幂等早退早于验证门；新发布还要求 status ∈ `verified`/`verify_partial`，配置了测试命令时要求 `testRun.commit===fixCommit`，恢复后的 `verify_failed` 不得借旧 `verified` 记录通过。发布成功（compare 链接或 API draft PR）后 issue→`review`（`done` 保留）；发布失败保留 `verified`/`verify_partial` + `error` 可重试。
+- **PR 正文**：`buildPullRequestBody` 生成（spec、每条 AC 状态/证据、未验证项小节、测试命令摘要、实际改动/偏差文件、提交/分支）；`createPullRequest` 传入 redactor，对正文/标题中来自 issue/spec/evidence/testRun/fixSummary 的已知 secret（`clientSecret`、环境变量与 `.env` 的 GitHub token、本次解析出的 GitHub token）统一替换为 `***`；仍为 draft，不自动合并（compare-link 模式本就没有 PR 正文）。
+- **面板**：`IssuePanel.tsx` 渲染规格/计划/待确认问题（warning Alert）/修复实现说明（偏差告警）/验证结果（结论、逐条状态+证据、testRun、workspaceViolations）；按钮由 `src/client/pipelineView.ts` 的 `panelActions` 决定；`verifying` 全部禁用、`verify_partial` 只出现「确认并发布（部分验证）」。旧记录缺字段不报错，旧 `analyzed`（无 spec/plan）可重分析但修复不可用，旧 `fixed` 不显示发布。
+- **启动恢复**：`apply()` 中 `recoverInterruptedVerifications()` 在 `backfillIssueStatuses()` 之前把遗留 `verifying` 标 `verify_failed`（`verification.verdict='failed'`、criteria 全 unverified、testRun `not_run`、reason 含「中断」）；不恢复会话、不自动重试、不覆盖已有终态 verification。恢复不改 worktree（见已知限制）。
+- **并发与 fail-closed**：每个问题有同步的内存操作占位（analyze/fix 启动、publishing 锁覆盖验证收尾→自动发布窗口），重复并发 analyze/fix、发布中的 analyze、进行中的重复验证都被拒绝；`snapshotWorkspace` 失败不再被吞掉，而是 `verify_failed` + `workspaceUnchanged=false`（绝不 verified/自动发布）。重新分析用 `git ls-remote --heads <repoUrl> refs/heads/fix/issue-<id>` 检查远端同名分支，不再用 `git branch -r --contains`（避免本地分支在基准提交时被 origin/main 误判为已推送）。
+- **配置**：未新增 Config 字段/运行时依赖；复用 `autoFix.testCommand`。超时/输出上限为常量（测试可通过 `__setPipelineTestTimeoutsForTests` 注入短超时）；`settings-model.mjs` 的 4/7/11 字段计数断言仍通过。
+
+### 001 验证状态（与 README 同步）
+
+**离线已验证（可重复）**：
+
+- `pnpm test` → smoke 45/45、settings-model 7/7、pipeline-model 44/44、pipeline-view 16/16（112/112；覆盖 SC-001..SC-006 与 quickstart A1–A23 的离线可测部分、发布门/confirm/PR 正文/超时/恢复/重新分析代次等）。
+- `pnpm typecheck`：无错误。
+- `pnpm build`：通过构建守卫，输出 `dist/client.js`（592 KiB）。
+- 用**临时本地 git 仓库 + 假 sessionController/whenIdle + 假 fetch** 覆盖集成流程：分析→结构化 report→修复→fix_report→独立验证→verified 自动发布 / partial 等确认 / testCommand 失败、真实超时、注入 runner 的信号 / 报告缺失或非法 / 工作区改动 / 验证收尾快照失败（损坏 git index）/ 超时 / reject / sessionController 缺失 / 启动恢复 / 重分析（未推送本地分支在 baseSha 可重分析、远端已有分支拒绝）/ 无改动、缺或非法 fix_report、禁止文件 / 并发重复 analyze / 发布中 analyze 被拒 / 先 analyze 后并发手动 publish 被拒（verified 自动发布失败后保持未发布一致状态）/ 重复验证进行中 / API 422 复用与幂等 / PR 正文按字段 redactor 脱敏（含 `.env` GitHub token）。
+
+**未验证（未实际执行真实环境；不得写成已验证）**：
+
+- 真实 DSH 分析/修复/验证会话与 `exec.agent.id` 是否等于 `resolveAgent().agent.id`（T053）。隔离测试只验证了插件按该形状严格匹配的代码路径；若真实形状不符，应按真实形状取值但**不得放宽** verifyAgentId 严格门。
+- 真实面板视觉、旧数据页面渲染、新状态标签与待确认 Alert 的实际显示（T051）；只验证了纯函数与类型。
+- `pnpm build` 后的 `dist/client.js` 在本机 DSH profile 中加载、刷新页面后点击按钮的完整 UI 流程。
+- 真实 Windows 上 `autoFix.testCommand` 的 shell/子进程树/超时 `kill()` 是否清理孙进程；离线验证了真实本地 `node -e` 命令的退出码/超时，以及注入 `spawnImpl`/runner 的信号、截断、error 路径；Windows 上真实信号（SIGTERM/SIGKILL）没有可用的集成验证（系统报告为 exitCode 1 而非 signal）。
+- 真实 QQ 消息到问题登记、LLM 分类与问题面板显示的全链路（与本次改动无关，沿用原「未验证」）。
+- 真实 GitHub API 创建 draft PR 与 422 复用（API 流程只在离线用假 fetch 验证了请求体、`draft:true`、422 复用、幂等、token 不进正文/标题；真实 API 行为未实测）。
+- 人工验证场景 T051–T053 未执行；`tasks.md` 中保持未勾选。
+
+### 已知限制（001）
+
+- 验证「只读」是提示词 + 事后快照，不是 OS 级只读；验证会话默认 preset 工具集未收窄，恶意会话「改了又还原」无法检测。
+- `testCommand` 是管理员提供的 shell 字符串，视为可信；只来自 config，不拼接 issue/仓库/模型文本；只在专用 worktree 执行。超时后 `kill()` 在 Windows 上可能残留孙进程。
+- `testRun.outputSummary` 会写入问题库/PR 摘要，只擦除已知 secret（`clientSecret`、`GITHUB_TOKEN`/`GH_TOKEN`）并截断 16 KiB；未知敏感内容仍可能被测到并记录。
+- 已知 secret 擦除范围：`clientSecret`、环境变量与 `.env` 的 `GITHUB_TOKEN`/`GH_TOKEN` 会在测试输出摘要落库前擦除。**仅由 Git Credential Manager (GCM) 解析出的 GitHub token 在测试命令执行时还未知，因此不会从 pre-publish 的 `testRun.outputSummary`（及其他入库文本）中擦除；该 token 会在发布路径通过显式 token redactor 从 PR 正文/标题中擦除。** 原始 issue/spec/evidence 文本不会整体重写。
+- 验证会话 `whenIdle` 超时后底层会话可能仍在运行，迟到的 `verify_report` 会被状态/代际拒绝；不依赖取消成功。
+- compare-link 模式没有插件生成的 PR 正文（验证信息在问题记录/面板）；只有 `prMode='api'` 才生成 draft PR 正文。
+- 阶段工具写入按 agent id 严格绑定，但 `exec.agent.id` 的真实形状仍需 T053 实测确认。
+- 旧记录不迁移；旧 `fixed` 即使手工带 verification 也按评审决议拒绝直接发布。
+- 旧的自动分析兜底（最后助手文本 → analyzed）已移除：升级前未完成的 `analyzing` 会话在空闲后会被标 `failed`，需要重新分析。
+- 启动恢复只改状态，不清理遗留的专用 worktree：若崩溃时验证会话或测试命令留下未提交改动/未跟踪文件，之后 `startFix`/`startAnalysis` 会以「工作区不干净」拒绝；需人工检查该问题 worktree 并清理（`reset --hard <fixCommit>` + 只删验证新增的未跟踪文件）后继续。插件不在启动恢复中自动清理，以免误删用户文件。
 
 ## 入口
 

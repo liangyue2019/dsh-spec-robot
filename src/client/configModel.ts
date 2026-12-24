@@ -52,7 +52,7 @@ export const SETTINGS_TABS: SettingsTabSpec[] = [
   {
     key: 'autofix',
     label: '自动修复',
-    description: '配置自动分析与修复流水线。自动分析是只读的；修复仍需在问题卡片上手动触发。',
+    description: '配置自动分析与修复流水线。自动分析是只读的；修复仍需在问题卡片上手动触发，修复提交后由独立只读验证会话核对，测试命令由插件实际执行。',
   },
 ]
 
@@ -176,7 +176,7 @@ export const CONFIG_GROUPS: GroupSpec[] = [
           { value: 'compare-link', label: '只推送 + 比对链接' },
         ],
       },
-      { path: 'autoFix.testCommand', label: '测试命令', type: 'text', placeholder: 'pnpm test', hint: '留空表示没有可跑的测试，复现只能人工。' },
+      { path: 'autoFix.testCommand', label: '测试命令', type: 'text', placeholder: 'pnpm test', hint: '验证时由插件在工作区实际执行；留空表示未配置，总体最高为部分验证（需人工确认后才能发布）。' },
       { path: 'autoFix.mirrorDir', label: '镜像目录', type: 'text' },
       { path: 'autoFix.worktreeRoot', label: '工作区根目录', type: 'text' },
     ],
