@@ -53,9 +53,9 @@
 ## 卡牌分析区与 `brief.summary`（003）
 
 - **单一简述**：003 起新分析报告只接受 `brief.summary`（trim 后 1–300 个 Unicode code point，emoji 按 1 字计）；空/仅空白、旧形状-only、超过 300 都会在 `validateBrief` 阶段按可读原因拒绝，且不写入任何 `brief`/`spec`/`plan` 半成品。`report` 落库 `brief` 为 `{ schemaVersion: 2, analysisId, summary, featurePaths, candidates, recordedAt }`，不再写旧的 `analysis`/`direction`；顶层 `pipeline.summary` 仍是较长的分析摘要，二者不可混写。
-- **三块布局**：有 `brief` 的卡片默认只显示「简述」与操作按钮；完整分析摘要、相关文件、步骤、规格、计划以及末尾的「Spec 文档改动」放在默认折叠的「展开分析详情 / 收起分析详情」区域（按钮暴露 `aria-expanded`/`aria-controls`）。`fixSummary`、修复实现说明、验证结果、`sddViolations` 红色告警仍在折叠区域之外，始终可见。没有 `brief` 的旧 001 记录保持旧摘要/规格/计划布局，不显示「简述」「展开分析详情」「Spec 改动」。
+- **折叠布局**：所有卡片（含无 `brief` 的旧 001 记录）使用同一紧凑布局：默认只显示「简述」与操作按钮（无可用简述时不伪造）；完整分析摘要、相关文件、步骤、规格、计划以及末尾的「Spec 文档改动」放在默认折叠的「展开分析详情 / 收起分析详情」区域（按钮暴露 `aria-expanded`/`aria-controls`，折叠时 `aria-controls` 指向的容器仍存在并用 `hidden` 隐藏）；`fixSummary`、修复实现说明、验证结果放在独立且默认折叠的「展开修复与验证详情 / 收起修复与验证详情」区域，只有对应内容存在时才显示入口。`sddViolations` 红色告警与 `pipeline.error` 始终在折叠区外可见，分支/提交/PR 摘要等短元数据保持默认可见。
 - **Spec 改动只读视图**：仅当 SDD 启用时，由当前 `brief.featurePaths` 派生「计划改动」、由当前 `sddChanges`（`analysisId` + `fixCommit` 匹配）派生「实际改动」；计划节固定提示「计划改动，点击修复后才会写入」，实际节列出 feature 动作、路径与文档文件。计划与实际分节对照、不合并；同 path 在数量中只计一次。`candidates` 只在视图中标为「候选（未确定，非授权目标）」，不计数量、不触发入口、永远不是写入目标或授权来源；只有候选时没有「Spec 改动」入口。详情末尾区块与卡片「Spec 改动（N）」按钮打开的 antd 右侧只读 `Drawer` 使用同一份派生数据；Drawer 无保存/提交/修复按钮，关闭（自绘关闭按钮、Esc 或遮罩）不发送请求、不改变流水线状态，详情展开状态也不受影响。没有 planned/actual、SDD 关闭时按钮和区块都不显示。
-- **旧 002 兼容**：已存 v1 `brief`（`schemaVersion: 1` + `analysis` + `direction`）不迁移、不改写；`validateStoredBrief` 与 `startFix` 仍接受它，旧记录仍可修复。展示层把 `analysis`/`direction` trim 后用「；」拼接为兼容简述，超过 300 code point 时显示前 299 + `…`（`legacy: true`，不改存储）。旧 001 无 `brief` 记录仍不能修复，需重新分析。新 `report` 重新使用 `brief.summary` 后自动进入新布局。
+- **旧 002 / 旧 001 兼容**：已存 v1 `brief`（`schemaVersion: 1` + `analysis` + `direction`）不迁移、不改写；`validateStoredBrief` 与 `startFix` 仍接受它，旧记录仍可修复。展示层把 `analysis`/`direction` trim 后用「；」拼接为兼容简述，超过 300 code point 时显示前 299 + `…`（`legacy: true`，不改存储）。旧 001 无 `brief` 记录仍不能修复，需重新分析；其展示也不迁移、不改写：`briefSummary` 回退到旧 `pipeline.summary`，trim 后按 code point 截到 ≤300（超长取前 299 + `…`），`legacy: true`；无旧 summary 时不显示简述行，但旧 `summary`/`spec`/`plan`/`files`/`steps` 仍进入默认折叠的分析详情。新 `report` 重新使用 `brief.summary` 后自动进入新布局。
 - **不变边界**：不改变流水线状态机、分析/修复/验证/发布路由与门禁、SDD `featurePaths` 授权与文件保护、发布门和 PR 正文（PR 正文不新增简述小节）；不新增配置字段、依赖或 HTTP 路由。
 
 ## 发布后的内容

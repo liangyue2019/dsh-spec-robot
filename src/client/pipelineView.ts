@@ -92,33 +92,43 @@ export interface BriefSummaryDisplay {
   summary: string
   /** 源文本超过 300 code point，已被显示层裁剪。 */
   truncated: boolean
-  /** true = 由旧 002 的 analysis + direction 派生。 */
+  /** true = 由旧 002 的 analysis + direction 或旧 001 的 pipeline.summary 派生。 */
   legacy: boolean
 }
 
 /**
- * 卡牌简述的纯展示派生：新 summary 优先，否则把旧 analysis/direction 用「；」拼接；
- * 按 Unicode code point 裁到总计不超过 300（超长取前 299 + '…'）。不修改入参、不写存储。
+ * 卡牌简述的纯展示派生：新 summary 优先，否则把旧 002 analysis/direction 用「；」拼接；
+ * 没有结构化 brief 的旧 001 记录则回退到旧 pipeline.summary。按 Unicode code point
+ * 裁到总计不超过 300（超长取前 299 + '…'）。不修改入参、不写存储。
  */
 export function briefSummary(pipeline: IssuePipeline | undefined | null): BriefSummaryDisplay {
   const empty: BriefSummaryDisplay = { summary: '', truncated: false, legacy: false }
-  const brief = pipeline?.brief
-  if (!pipeline || !brief || typeof brief !== 'object') return empty
-  if (pipeline.analysisId && brief.analysisId && pipeline.analysisId !== brief.analysisId) return empty
-  const modern = typeof brief.summary === 'string' ? brief.summary.trim() : ''
+  if (!pipeline) return empty
+  const brief = pipeline.brief
   let text = ''
   let legacy = false
-  if (modern.length > 0) {
-    text = modern
+  if (brief && typeof brief === 'object') {
+    // 有结构化 brief 时按既有优先级派生；stale brief 直接置空，不回退旧 summary。
+    if (pipeline.analysisId && brief.analysisId && pipeline.analysisId !== brief.analysisId) return empty
+    const modern = typeof brief.summary === 'string' ? brief.summary.trim() : ''
+    if (modern.length > 0) {
+      text = modern
+    } else {
+      const parts = [brief.analysis, brief.direction]
+        .filter((value): value is string => typeof value === 'string')
+        .map((value) => value.trim())
+        .filter((value) => value.length > 0)
+      text = parts.join('；')
+      legacy = text.length > 0
+    }
+    if (text.length === 0) return empty
   } else {
-    const parts = [brief.analysis, brief.direction]
-      .filter((value): value is string => typeof value === 'string')
-      .map((value) => value.trim())
-      .filter((value) => value.length > 0)
-    text = parts.join('；')
-    legacy = text.length > 0
+    // 旧 001 兼容：没有 brief 对象时，用旧 pipeline.summary 显示层派生（不改存储）。
+    const legacySummary = typeof pipeline.summary === 'string' ? pipeline.summary.trim() : ''
+    if (legacySummary.length === 0) return empty
+    text = legacySummary
+    legacy = true
   }
-  if (text.length === 0) return empty
   const points = Array.from(text)
   if (points.length <= BRIEF_SUMMARY_MAX_CODE_POINTS) {
     return { summary: text, truncated: false, legacy }

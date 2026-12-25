@@ -26,8 +26,8 @@ qq-bot/
 ├─ src/client/         面板与设置源码：index.tsx / IssuePanel.tsx / SpecChanges.tsx / ConfigPanel.tsx / SettingsDrawer.tsx / configModel.ts / pipelineView.ts / types.ts
 ├─ build.mjs           Vite 构建 → 包装成 lazy-CJS 工厂
 ├─ vite.config.mjs     Vite 库模式配置
-├─ dist/client.js      产物（已提交，2026-12-25 003 构建约 601 KiB / 614,914 字节）
-├─ test/               四个离线脚本：smoke.mjs 71 条 + settings-model.mjs 8 条 + pipeline-model.mjs 60 条 + pipeline-view.mjs 25 条（无网络，共 164 条）
+├─ dist/client.js      产物（已提交，2026-12-25 003 构建约 600 KiB / 614,756 字节）
+├─ test/               四个离线脚本：smoke.mjs 71 条 + settings-model.mjs 8 条 + pipeline-model.mjs 60 条 + pipeline-view.mjs 26 条（无网络，共 165 条）
 ├─ .specify/           SDD 宪法、模板与脚本（Python 变体）
 ├─ .dsh/skills/        Spec Kit agent skills（DSH 集成）
 └─ docs/               DETAIL.md 插件详情、STATUS.md 本页、SDD-WORKFLOW.md 研发流程
@@ -58,7 +58,7 @@ qq-bot/
 
 ## 验证状态
 
-离线已验证（2026-12-25，003-card-analysis-layout 实现后）：`pnpm test` 四个脚本 164/164 通过（smoke 71、settings-model 8、pipeline-model 60、pipeline-view 25）；`pnpm typecheck` 无错误；`pnpm build` 通过并重新生成 `dist/client.js`（601 KiB / 614,914 字节，构建守卫未触发）。001 与 002 的离线测试全部保留并通过，另新增 002 的 SDD 检测/快照、`brief` 与路径校验、分析只读证明（report 时与 idle 复检）、报告后写入的失效处理、修复文档更新/新建、全局 checklist 与受保护路径/历史拦截、重试授权、验证/发布门与 PR 正文、面板纯逻辑，以及 003 的 `brief.summary` 300/301/emoji 边界、旧 002 brief 修复兼容、`briefSummary`/`specChangesForDisplay` 纯派生与 UI 源码契约等覆盖（假 sessionController + 临时本地 git 仓库，不访问真实 QQ/LLM/GitHub/公网）。详见下方「001 验证状态」「002 验证状态」与「003-card-analysis-layout」。
+离线已验证（2026-12-25，003-card-analysis-layout 实现及 #7 旧 001 紧凑布局跟进后）：`pnpm test` 四个脚本 165/165 通过（smoke 71、settings-model 8、pipeline-model 60、pipeline-view 26）；`pnpm typecheck` 无错误；`pnpm build` 通过并重新生成 `dist/client.js`（600 KiB / 614,756 字节，构建守卫未触发）。001 与 002 的离线测试全部保留并通过，另新增 002 的 SDD 检测/快照、`brief` 与路径校验、分析只读证明（report 时与 idle 复检）、报告后写入的失效处理、修复文档更新/新建、全局 checklist 与受保护路径/历史拦截、重试授权、验证/发布门与 PR 正文、面板纯逻辑，以及 003 的 `brief.summary` 300/301/emoji 边界、旧 002 brief 修复兼容、`briefSummary`/`specChangesForDisplay` 纯派生（含旧 001 无 brief 回退旧 `summary`）、统一紧凑折叠布局与 UI 源码契约等覆盖（假 sessionController + 临时本地 git 仓库，不访问真实 QQ/LLM/GitHub/公网）。详见下方「001 验证状态」「002 验证状态」与「003-card-analysis-layout」。
 
 历史已验证：网关连接（ready）、图片下载、引用提取、分类与 BUG 纠正规则、面板插槽注册、构建守卫。
 
@@ -90,7 +90,7 @@ qq-bot/
 ```bash
 cd D:/PycharmProjects/pm-robot/qq-bot
 pnpm build              # 构建（需先 pnpm install）
-pnpm test               # 164 条离线测试（smoke + settings-model + pipeline-model + pipeline-view）
+pnpm test               # 165 条离线测试（smoke + settings-model + pipeline-model + pipeline-view）
 pnpm typecheck          # 类型检查
 git push                # 仓库级 core.sshCommand 已指向系统 ssh
 ```
@@ -117,7 +117,7 @@ git push                # 仓库级 core.sshCommand 已指向系统 ssh
   群里 `allowedGroups` 之外的消息同样静默丢弃。需要临时启用单聊时，在 profile 的
   `cordis.patch.yml` 里写 `respondToC2C: true` 并重载插件。
 
-已验证：Config 被 Host 识别（`status: schema`）、空配置与非法枚举的校验行为、164/164 离线测试通过（003 之后）、网关 ready。
+已验证：Config 被 Host 识别（`status: schema`）、空配置与非法枚举的校验行为、165/165 离线测试通过（003 之后）、网关 ready。
 未验证：配置页的视觉与保存交互（需要刷新页面后人工确认）。
 
 ## 关键约束：设置表单只显示 volatile 字段
@@ -262,7 +262,7 @@ export function volatileForm(schema) {
 
 **离线已验证（可重复）**：
 
-- 001 实现时点：smoke 45/45、settings-model 7/7、pipeline-model 44/44、pipeline-view 16/16（112/112）。002 之后为 154/154（smoke 69、settings-model 8、pipeline-model 57、pipeline-view 20）；003 之后当前为 164/164（smoke 71、settings-model 8、pipeline-model 60、pipeline-view 25），见下方「002 验证状态」与「003 验证状态」。
+- 001 实现时点：smoke 45/45、settings-model 7/7、pipeline-model 44/44、pipeline-view 16/16（112/112）。002 之后为 154/154（smoke 69、settings-model 8、pipeline-model 57、pipeline-view 20）；003 之后当前为 165/165（smoke 71、settings-model 8、pipeline-model 60、pipeline-view 26），见下方「002 验证状态」与「003 验证状态」。
 - `pnpm typecheck`：无错误。
 - `pnpm build`：通过构建守卫，输出 `dist/client.js`（592 KiB）。
 - 用**临时本地 git 仓库 + 假 sessionController/whenIdle + 假 fetch** 覆盖集成流程：分析→结构化 report→修复→fix_report→独立验证→verified 自动发布 / partial 等确认 / testCommand 失败、真实超时、注入 runner 的信号 / 报告缺失或非法 / 工作区改动 / 验证收尾快照失败（损坏 git index）/ 超时 / reject / sessionController 缺失 / 启动恢复 / 重分析（未推送本地分支在 baseSha 可重分析、远端已有分支拒绝）/ 无改动、缺或非法 fix_report、禁止文件 / 并发重复 analyze / 发布中 analyze 被拒 / 先 analyze 后并发手动 publish 被拒（verified 自动发布失败后保持未发布一致状态）/ 重复验证进行中 / API 422 复用与幂等 / PR 正文按字段 redactor 脱敏（含 `.env` GitHub token）。
@@ -300,7 +300,7 @@ export function volatileForm(schema) {
 
 实现内容（2026-12-24）：
 
-> 003 起新报告改用 `brief.summary`（≤300 Unicode code point）；本节中的 `analysis`/`direction` 仅保留为旧 v1 记录读取兼容，详见下方「003-card-analysis-layout」。
+> 003 起新报告改用 `brief.summary`（≤300 Unicode code point）；本节中的 `analysis`/`direction` 仅保留为旧 v1 记录读取兼容。旧 001 记录也使用 003 的统一紧凑折叠布局（简述由旧 `pipeline.summary` 显示层派生、不改存储），详见下方「003-card-analysis-layout」。
 
 - **配置与快照**：新增 `autoFix.sddMode`（`auto` / `off` / `on`，默认 `auto`），设置表单归在「自动修复」tab，字段计数 `4 / 7 / 12`；每次分析开始时按 `autoFix.sddMode` 对 worktree 的 SDD 情况做快照写入 `pipeline.sdd`（`off` 不探测；`auto` 仅 `.specify/` 为目录时启用；`on` 强制启用但不创建 `.specify/`）。修复只使用分析快照，中途改设置不影响已有分析。
 - **分析简述（brief）**：所有新 `report`（含 SDD 关闭）都必须带结构化 `brief`：`analysis`、`direction`、`featurePaths[{path, action: modify|create}]`、可选 `candidates`。`pipelineModel.validateBrief` 校验形态/长度/去重/候选；SDD 启用时非空且按基准树校验 `modify` 需已有 `spec.md`、`create` 不得已存在；关闭时 `featurePaths`/`candidates` 必须为空。旧字段 `summary/files/steps/spec/plan` 保留。
@@ -339,21 +339,21 @@ export function volatileForm(schema) {
 
 - **新报告简述 `brief.summary`**：`qq_issue_pipeline action=report` 的 `brief` 改为 `{ summary, featurePaths, candidates? }`，`required: ['summary','featurePaths']`。`validateBrief` 只接受新形状：`summary` 必须是非空字符串，trim 后 1–300 个 Unicode code point（`Array.from` 计数，emoji 算 1），空/仅空白/旧形状-only/>300 均拒绝并返回可读错误（超长含「简述最多 300 字」与当前字数），不静默截断、不写 `brief`/`spec`/`plan` 半成品。`brief` 落库为 `{ schemaVersion: 2, analysisId, summary, featurePaths, candidates, recordedAt }`，不写 `analysis`/`direction`；顶层 `pipeline.summary` 仍是较长分析摘要（进入分析详情），与 `brief.summary` 互不混用。分析 prompt 与工具/字段描述同步（bug 写根因/疑似根因或影响，优化写方向/目标，不复述验收标准/完整文件清单/长实现步骤；明确区分两个 summary；不写 JSON Schema `maxLength`，按 code point 在代码校验）。
 - **校验分层与旧 002 兼容**：新增 `validateStoredBrief`，接受新 v2 summary 或旧 002 v1 `analysis`+`direction`（各 trim 非空、≤1000 UTF-16 码元，不依赖 `schemaVersion`/`analysisId`/`recordedAt`，不修改/不迁移/不写回）；`startFix` 仅把 `validateBrief` 换成 `validateStoredBrief`，其后代次、基准树路径复核、`sddFix` 授权/重试、清空旧结果、状态转移与会话创建不变。新 report 仍走严格 `validateBrief`，旧形状-only 被拒；旧 001 无 `brief` 仍不可修复。
-- **客户端纯展示（无 React/IO）**：`briefSummary` 先取非空 `brief.summary`（trim），否则把旧 `analysis`/`direction` trim 后用「；」拼接并 `legacy:true`；按 code point 裁到含省略号总计 ≤300（前 299 + `…`），`truncated` 标记，不修改存储、不读 featurePaths/candidates，stale `analysisId` 返回空，旧 001 无 brief 返回空。`briefFeatures` 只返回 `{features, candidates}`。`briefIsCurrent` 接受合法 v2 summary（≤300 code point）或旧 v1 `analysis`+`direction` 都非空（不新增长度上限）。新增 `specChangesForDisplay`：stage `none`/`planned`/`actual`/`both`；planned 来自当前 `briefIsCurrent` 的 `brief.featurePaths`，actual 来自当前 `analysisId`+`fixCommit` 的 `sddChanges`，candidates 仅展示；`hasChanges` 只看 planned/actual；`changeCount` 为 planned+actual 不同 path 数、不含 candidates；SDD 关闭/旧 001/全部 stale 返回全空；planned 与 actual 不合并。
-- **卡片 UI**：有 `brief` 时只把「简述：」放在默认可见区（不出现 feature 路径/候选/长详情），详情按钮「展开分析详情 / 收起分析详情」为 `useState(false)` 默认折叠，带 `aria-expanded` 与 `useId` 生成的 `aria-controls`/区域 id（该区域容器在折叠时仍存在，用 `hidden` 隐藏，内容仍只在展开时渲染）；展开后依次显示长分析摘要、相关文件、步骤、规格、计划，末尾是 `SpecChangesBlock`（仅 `hasChanges`）。`fixSummary`、`error`、`sddViolations` 红色 Alert、修复 footer、`FixReportBlock`、`VerificationBlock` 仍在折叠区域之外。新增 `src/client/SpecChanges.tsx`：`SpecChangesBlock`（「Spec 文档改动」；计划节含动作 Tag+path 与「计划改动，点击修复后才会写入」；实际节含动作 Tag+path+文档文件，空则「（无文档文件）」；候选节「候选（未确定，非授权目标）」）与只读 `SpecChangesDrawer`（antd Drawer 右侧 460、`destroyOnHidden`、`closable={false}`、自绘 `aria-label="关闭"` 与底部「关闭」，Esc/遮罩沿用 Drawer 默认），与详情区共用同一份派生数据和同一 `SpecChangesBlock`。卡片按钮「Spec 改动（N）」与详情按钮同一行、仅 `hasChanges` 时显示，打开/关闭只改本地 `specOpen`（`hasChanges` 变为 false 时自动复位，避免数据恢复后未经点击自动弹出），不 fetch/POST、不改 pipeline 或详情状态。旧的外层「SDD 文档变更」块已移除；旧 001 无 brief 分支保持旧 140 字摘要/规格/计划展示，不出现「简述」「展开分析详情」「Spec 改动」。未新增依赖（Drawer 已在 `SettingsDrawer` 的 bundle 闭包内）、路由、配置字段、状态或门禁；PR 正文与发布门不变，React external 与构建守卫不变。
+- **客户端纯展示（无 React/IO）**：`briefSummary` 先取非空 `brief.summary`（trim），否则把旧 002 的 `analysis`/`direction` trim 后用「；」拼接并 `legacy:true`；没有结构化 `brief` 对象的旧 001 记录回退旧 `pipeline.summary`（trim 后按 code point 裁到含省略号总计 ≤300，超长取前 299 + `…`，`legacy:true`；无旧 summary 返回空、不伪造简述）。有 brief 对象但无可用文字或 stale `analysisId` 时返回空，不回退旧 summary。`briefFeatures` 只返回 `{features, candidates}`。`briefIsCurrent` 接受合法 v2 summary（≤300 code point）或旧 v1 `analysis`+`direction` 都非空（不新增长度上限）。新增 `specChangesForDisplay`：stage `none`/`planned`/`actual`/`both`；planned 来自当前 `briefIsCurrent` 的 `brief.featurePaths`，actual 来自当前 `analysisId`+`fixCommit` 的 `sddChanges`，candidates 仅展示；`hasChanges` 只看 planned/actual；`changeCount` 为 planned+actual 不同 path 数、不含 candidates；SDD 关闭/旧 001/全部 stale 返回全空；planned 与 actual 不合并。
+- **卡片 UI（统一紧凑布局）**：所有卡片（含无 `brief` 的旧 001 记录）都只把「简述：」放在默认可见区（`BriefBlock` 走 `briefSummary`，无可用简述不渲染；不出现 feature 路径/候选/长详情）；分析详情按钮「展开分析详情 / 收起分析详情」为 `useState(false)` 默认折叠，带 `aria-expanded` 与 `useId` 生成的 `aria-controls`/区域 id（`hasAnalysisDetails` 由 brief、旧 summary、files、steps、spec、plan 或 Spec 改动决定，旧 001 有这些字段时同样显示入口；区域容器在折叠时仍存在，用 `hidden` 隐藏，内容仍只在展开时渲染）；展开后依次显示长分析摘要、相关文件、步骤、规格、计划，末尾是 `SpecChangesBlock`（仅 `hasChanges`）。`fixSummary`、`FixReportBlock`、`VerificationBlock` 移入独立且默认折叠的「展开修复与验证详情 / 收起修复与验证详情」区域（`fixOpen` + `fixRegionId`，仅在 fixSummary/fixReport/verification 存在时显示入口，折叠时容器仍存在并用 `hidden` 隐藏）；`hasFixDetails` 变 false 时复位 `fixOpen`。`pipeline.error` 与 `sddViolations` 红色 Alert 始终在全部折叠区外可见，分支/提交/文件数/PR 链接等短元数据保持可见。新增 `src/client/SpecChanges.tsx`：`SpecChangesBlock`（「Spec 文档改动」；计划节含动作 Tag+path 与「计划改动，点击修复后才会写入」；实际节含动作 Tag+path+文档文件，空则「（无文档文件）」；候选节「候选（未确定，非授权目标）」）与只读 `SpecChangesDrawer`（antd Drawer 右侧 460、`destroyOnHidden`、`closable={false}`、自绘 `aria-label="关闭"` 与底部「关闭」，Esc/遮罩沿用 Drawer 默认），与详情区共用同一份派生数据和同一 `SpecChangesBlock`。卡片按钮「Spec 改动（N）」与详情按钮同一行、仅 `hasChanges` 时显示，打开/关闭只改本地 `specOpen`（`hasChanges` 变为 false 时自动复位，避免数据恢复后未经点击自动弹出），不 fetch/POST、不改 pipeline 或详情状态。旧的 `!hasBrief` 分支与 140 字 `open` 摘要折叠已移除；旧的外层「SDD 文档变更」块已移除。未新增依赖（Drawer 已在 `SettingsDrawer` 的 bundle 闭包内）、路由、配置字段、状态或门禁；PR 正文与发布门不变，React external 与构建守卫不变。
 
 ### 003 验证状态
 
 **离线已验证（2026-12-25，可重复）**：
 
-- `pnpm test` → smoke 71/71、settings-model 8/8、pipeline-model 60/60、pipeline-view 25/25（共 164/164；001/002 既有语义回归保留，settings-model 未改、字段计数仍 4/7/12）。
+- `pnpm test` → smoke 71/71、settings-model 8/8、pipeline-model 60/60、pipeline-view 26/26（共 165/165；001/002 既有语义回归保留，settings-model 未改、字段计数仍 4/7/12）。
 - `pnpm typecheck`：无错误。
-- `pnpm build`：通过构建守卫，重新生成 `dist/client.js`（601 KiB / 614,914 字节）；React 仍为 external，无新增依赖。
-- 覆盖：300/301 ASCII 与 300/301 emoji（按 code point）、trim/仅空白/内部换行保留、旧形状-only 被拒且无半成品、v2 写入且无 `analysis`/`direction`、顶层 `summary` 不混、prompt/schema 断言；`validateStoredBrief` 新 v2/旧 v1 双形状、旧字段边界、summary 优先、不改入参；`briefSummary` 300/301 截断、emoji、legacy 拼接/截断、stale、旧 001 空；`briefIsCurrent` 新旧形状与边界；`briefFeatures` 新形状；`specChangesForDisplay` 无数据/仅计划/仅实际/both/候选/仅候选/SDD 关闭/stale brief/stale sddChanges/旧 001 矩阵与 count 去重；旧 002 v1 brief 经 `startFix` 修复 → 验证 → 自动发布成功且 brief 逐字段不变；旧 001 无 brief 的 fix 仍被拒；UI 源码契约（BriefBlock 只显示简述、默认 `useState(false)`、`aria-expanded`/`aria-controls`、按钮文案、SpecChangesBlock 位置/顺序、折叠外区块、旧外层 SDD 块删除、按钮同行、Drawer 属性与自绘关闭、只读无 fetch/路由/状态写入、旧 001 分支保留、`package.json` 无 jsdom/testing-library/react-renderer 等新依赖）。
+- `pnpm build`：通过构建守卫，重新生成 `dist/client.js`（600 KiB / 614,756 字节）；React 仍为 external，无新增依赖。
+- 覆盖：300/301 ASCII 与 300/301 emoji（按 code point）、trim/仅空白/内部换行保留、旧形状-only 被拒且无半成品、v2 写入且无 `analysis`/`direction`、顶层 `summary` 不混、prompt/schema 断言；`validateStoredBrief` 新 v2/旧 v1 双形状、旧字段边界、summary 优先、不改入参；`briefSummary` 300/301 截断、emoji、旧 002 legacy 拼接/截断、旧 001 无 brief 回退旧 summary（trim/300/301/emoji、无 summary 不伪造、brief 存在不回退）、stale 空；`briefIsCurrent` 新旧形状与边界；`briefFeatures` 新形状；`specChangesForDisplay` 无数据/仅计划/仅实际/both/候选/仅候选/SDD 关闭/stale brief/stale sddChanges/旧 001 矩阵与 count 去重；旧 002 v1 brief 经 `startFix` 修复 → 验证 → 自动发布成功且 brief 逐字段不变；旧 001 无 brief 的 fix 仍被拒；UI 源码契约（旧 001 统一紧凑折叠、`!hasBrief`/140 字旧分支已移除、BriefBlock 只显示简述、`detailsOpen`/`specOpen`/`fixOpen` 默认 `useState(false)`、`aria-expanded`/`aria-controls`、折叠时持久 hidden 容器、状态复位、`fixSummary`/`fixReport`/`verification` 位于独立「修复与验证详情」折叠内、`sddViolations`/error 与短元数据在全部折叠外、SpecChangesBlock 位置/顺序、旧外层 SDD 块删除、按钮同行、Drawer 属性与自绘关闭、只读无 fetch/路由/状态写入、`package.json` 无 jsdom/testing-library/react-renderer 等新依赖）。
 
 **真实环境未验证（T032–T035 保持未勾选）**：
 
-- 真实 DSH 页面上的卡牌默认只显示简述、详情默认折叠、`aria-expanded` 可访问状态、展开/收起点击、无空标题、折叠外 `sddViolations` 仍可见；Drawer 从右侧打开、自绘关闭按钮/底部关闭、Esc 与遮罩关闭、无保存/修复按钮、打开/关闭不改变详情状态且无 POST；15 秒轮询后展开详情/Drawer 状态保持（筛选卸载后回默认）；旧 002 v1/旧 001 记录页面、真实 report 拒绝与 300 字 summary 重报、真实 PR 正文 —— 均**未人工验证**，按 [003 quickstart](../specs/003-card-analysis-layout/quickstart.md) §3 执行并把证据记录到本节后再更新。
+- 真实 DSH 页面上的卡牌默认只显示简述、详情默认折叠、`aria-expanded` 可访问状态、展开/收起点击、无空标题；修复与验证详情独立默认折叠、`pipeline.error`/`sddViolations` 与 PR 元数据在折叠外可见；Drawer 从右侧打开、自绘关闭按钮/底部关闭、Esc 与遮罩关闭、无保存/修复按钮、打开/关闭不改变详情状态且无 POST；15 秒轮询后展开详情/Drawer 状态保持（筛选卸载后回默认）；旧 002 v1/旧 001 记录页面（含 #7 旧 001 的简述回退与统一折叠布局）、真实 report 拒绝与 300 字 summary 重报、真实 PR 正文 —— 均**未人工验证**，按 [003 quickstart](../specs/003-card-analysis-layout/quickstart.md) §3 执行并把证据记录到本节后再更新。
 - 源码契约不等于真实 React 渲染；仓内不新增 React 渲染器/jsdom/testing-library。
 
 ## 入口

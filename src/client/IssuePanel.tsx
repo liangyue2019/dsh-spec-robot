@@ -266,27 +266,36 @@ function BriefBlock({ pipeline }: { pipeline: IssuePipeline }) {
   )
 }
 
-/** 流水线结论：分析简述默认可见，分析详情可展开；旧 001 记录保持旧摘要展示。 */
+/** 流水线结论：简述/分析详情/修复与验证详情三层；旧 001 记录也走同一紧凑布局。 */
 function PipelineBlock({ pipeline }: { pipeline: IssuePipeline }) {
-  const [open, setOpen] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [specOpen, setSpecOpen] = useState(false)
+  const [fixOpen, setFixOpen] = useState(false)
   const detailsRegionId = useId()
+  const fixRegionId = useId()
   const meta = PIPELINE_META[pipeline.status] ?? { label: pipelineStatusLabel(pipeline.status), color: 'default' }
   const hasBrief = Boolean(pipeline.brief)
   const analysisText = (pipeline.summary ?? '').trim()
   const fixText = (pipeline.fixSummary ?? '').trim()
-  const text = [analysisText, fixText].filter(Boolean).join('\n\n') || (pipeline.error ?? '').trim()
-  const limit = 140
-  const collapsible = text.length > limit
   const hasFix = Boolean(pipeline.fixBranch || pipeline.fixCommitShort || pipeline.prUrl)
   const specChanges = specChangesForDisplay(pipeline)
   const sddViolations = Array.isArray(pipeline.sddViolations) ? pipeline.sddViolations : []
+  const hasAnalysisDetails = hasBrief || analysisText.length > 0
+    || (Array.isArray(pipeline.files) && pipeline.files.length > 0)
+    || (Array.isArray(pipeline.steps) && pipeline.steps.length > 0)
+    || Boolean(pipeline.spec)
+    || Boolean(pipeline.plan)
+    || specChanges.hasChanges
+  const hasFixDetails = fixText.length > 0 || Boolean(pipeline.fixReport) || Boolean(pipeline.verification)
   // 刷新后若「Spec 改动」数据失效（如重新分析），必须复位抽屉开关：否则下次数据恢复时
-  // 会在没有点击的情况下自动弹出。只复位 specOpen，不动用户展开的分析详情。
+  // 会在没有点击的情况下自动弹出。只复位本地开关，不动用户展开的分析详情。
   useEffect(() => {
     if (!specChanges.hasChanges) setSpecOpen(false)
   }, [specChanges.hasChanges])
+  // 修复/验证内容消失时复位折叠开关，避免之后新数据出现时未经点击自动展开。
+  useEffect(() => {
+    if (!hasFixDetails) setFixOpen(false)
+  }, [hasFixDetails])
   return (
     <div style={{ border: `1px solid ${BORDER}`, borderRadius: 6, padding: '8px 10px', background: '#fafbfc' }}>
       <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
@@ -294,62 +303,10 @@ function PipelineBlock({ pipeline }: { pipeline: IssuePipeline }) {
         {pipeline.ref ? <Muted size={11}>版本 {pipeline.ref}</Muted> : null}
         {pipeline.sessionId ? <Muted size={11}>会话 {pipeline.sessionId.slice(0, 14)}…</Muted> : null}
         <span style={{ flex: 1 }} />
-        {!hasBrief && collapsible ? (
-          <Button
-            type="link"
-            size="small"
-            style={{ padding: 0, height: 'auto', fontSize: 11 }}
-            onClick={() => setOpen((value) => !value)}
-          >
-            {open ? '收起' : '展开分析'}
-          </Button>
-        ) : null}
       </div>
-      {!hasBrief && text.length > 0 ? (
-        <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 6, whiteSpace: 'pre-wrap', color: INK }}>
-          {open || !collapsible ? text : `${text.slice(0, limit)}…`}
-        </div>
-      ) : null}
-      {hasBrief && fixText.length > 0 ? (
-        <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 6, whiteSpace: 'pre-wrap', color: INK }}>
-          {fixText}
-        </div>
-      ) : null}
-      {pipeline.error && (hasBrief || text !== pipeline.error.trim()) ? (
-        <div style={{ fontSize: 12, lineHeight: 1.5, marginTop: 6, color: '#c53030' }}>{pipeline.error}</div>
-      ) : null}
-      {sddViolations.length > 0 ? (
-        <Alert
-          style={{ marginTop: 6 }}
-          type="error"
-          showIcon
-          message="SDD 文档校验未通过（未进入验证/发布）"
-          description={(
-            <div style={{ wordBreak: 'break-all' }}>
-              {sddViolations.map((violation, index) => (
-                <div key={index}>{violation.file ? `${violation.file}：` : ''}{violation.reason}</div>
-              ))}
-            </div>
-          )}
-        />
-      ) : null}
-      {hasFix ? (
-        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10, fontSize: 11, color: INK_TERTIARY, marginTop: 6 }}>
-          {pipeline.fixBranch ? <span>分支 {pipeline.fixBranch}</span> : null}
-          {pipeline.fixCommitShort ? <span>提交 {pipeline.fixCommitShort}</span> : null}
-          {Array.isArray(pipeline.fixFiles) && pipeline.fixFiles.length > 0 ? (
-            <span>改动 {pipeline.fixFiles.length} 个文件</span>
-          ) : null}
-          {pipeline.prUrl ? (
-            <a href={pipeline.prUrl} target="_blank" rel="noreferrer">
-              {pipeline.prNumber ? `打开 PR #${pipeline.prNumber}` : '打开 PR 创建页'}
-            </a>
-          ) : null}
-        </div>
-      ) : null}
-      {hasBrief ? (
+      <BriefBlock pipeline={pipeline} />
+      {hasAnalysisDetails ? (
         <>
-          <BriefBlock pipeline={pipeline} />
           <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginTop: 4 }}>
             <Button
               type="link"
@@ -398,29 +355,73 @@ function PipelineBlock({ pipeline }: { pipeline: IssuePipeline }) {
             ) : null}
           </div>
         </>
-      ) : (
-        <>
-          {open && Array.isArray(pipeline.files) && pipeline.files.length > 0 ? (
-            <div style={{ fontSize: 11, color: INK_TERTIARY, marginTop: 6 }}>
-              相关文件：{pipeline.files.join('、')}
+      ) : null}
+      {pipeline.error ? (
+        <div style={{ fontSize: 12, lineHeight: 1.5, marginTop: 6, color: '#c53030' }}>{pipeline.error}</div>
+      ) : null}
+      {sddViolations.length > 0 ? (
+        <Alert
+          style={{ marginTop: 6 }}
+          type="error"
+          showIcon
+          message="SDD 文档校验未通过（未进入验证/发布）"
+          description={(
+            <div style={{ wordBreak: 'break-all' }}>
+              {sddViolations.map((violation, index) => (
+                <div key={index}>{violation.file ? `${violation.file}：` : ''}{violation.reason}</div>
+              ))}
             </div>
+          )}
+        />
+      ) : null}
+      {hasFix ? (
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10, fontSize: 11, color: INK_TERTIARY, marginTop: 6 }}>
+          {pipeline.fixBranch ? <span>分支 {pipeline.fixBranch}</span> : null}
+          {pipeline.fixCommitShort ? <span>提交 {pipeline.fixCommitShort}</span> : null}
+          {Array.isArray(pipeline.fixFiles) && pipeline.fixFiles.length > 0 ? (
+            <span>改动 {pipeline.fixFiles.length} 个文件</span>
           ) : null}
-          {open && Array.isArray(pipeline.steps) && pipeline.steps.length > 0 ? (
-            <div style={{ fontSize: 11, color: INK_TERTIARY, marginTop: 6 }}>
-              步骤：{pipeline.steps.join('；')}
-            </div>
+          {pipeline.prUrl ? (
+            <a href={pipeline.prUrl} target="_blank" rel="noreferrer">
+              {pipeline.prNumber ? `打开 PR #${pipeline.prNumber}` : '打开 PR 创建页'}
+            </a>
           ) : null}
-          {pipeline.spec ? <SpecBlock spec={pipeline.spec} /> : null}
-          {pipeline.plan ? <PlanBlock plan={pipeline.plan} /> : null}
-        </>
-      )}
+        </div>
+      ) : null}
       {pipeline.status === 'verifying' && !pipeline.verification ? (
         <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 6, color: '#1677ff' }}>
           验证中：独立验证会话正在核对规格、计划与测试结果，修复和发布入口暂不可用。
         </div>
       ) : null}
-      {pipeline.fixReport ? <FixReportBlock report={pipeline.fixReport} /> : null}
-      {pipeline.verification ? <VerificationBlock verification={pipeline.verification} /> : null}
+      {hasFixDetails ? (
+        <div style={{ marginTop: 4 }}>
+          <Button
+            type="link"
+            size="small"
+            style={{ padding: 0, height: 'auto', fontSize: 11 }}
+            aria-expanded={fixOpen}
+            aria-controls={fixRegionId}
+            onClick={() => setFixOpen((value) => !value)}
+          >
+            {fixOpen ? '收起修复与验证详情' : '展开修复与验证详情'}
+          </Button>
+        </div>
+      ) : null}
+      {hasFixDetails ? (
+        <div id={fixRegionId} hidden={!fixOpen}>
+          {fixOpen ? (
+            <>
+              {fixText.length > 0 ? (
+                <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 6, whiteSpace: 'pre-wrap', color: INK }}>
+                  {fixText}
+                </div>
+              ) : null}
+              {pipeline.fixReport ? <FixReportBlock report={pipeline.fixReport} /> : null}
+              {pipeline.verification ? <VerificationBlock verification={pipeline.verification} /> : null}
+            </>
+          ) : null}
+        </div>
+      ) : null}
       <SpecChangesDrawer
         open={specOpen && specChanges.hasChanges}
         onClose={() => setSpecOpen(false)}

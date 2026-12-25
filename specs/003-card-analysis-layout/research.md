@@ -266,3 +266,7 @@
 ## 未决问题 / 用户澄清
 
 无。spec 的 Assumptions 已覆盖：feature 选择 UI 不做、Drawer/Modal 由实现决定、旧 001 不迁移、真实视觉人工验证。本设计没有需要产品决策的新歧义；候选不触发入口、计数口径、省略号计入 300 均为本文明确的可测实现决策。
+
+## 后续修订（2026-12-25，用户反馈 #7）
+
+用户重载后反馈旧 001 记录 #7 仍然很长。原因是它没有 `brief`，前文设计让它绕过统一折叠布局，且 spec/plan 与 fix/verification 区块常显。修订为：旧 001 也使用紧凑布局，简述由旧 `pipeline.summary` 显示层截取（≤300 code point，不重写存储）；旧分析内容进入默认折叠的分析详情；`fixSummary` / `fixReport` / `verification` 移入独立、默认折叠的「修复与验证详情」区；`sddViolations`、`pipeline.error` 和短元数据仍可见。前文「旧 001 无 brief → 空简述」「旧 001 保持旧布局」「fix/verification 始终折叠外」的描述被本次修订取代；语义以 `spec.md` 与 `plan.md` 末尾修订为准。

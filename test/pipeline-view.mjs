@@ -416,14 +416,14 @@ check('sddChangesForDisplay：仅当前 analysisId+fixCommit 的 features 展示
   assert.doesNotThrow(() => sddChangesForDisplay({ status: 'verified', analysisId: 'analysis-1', fixCommit: 'commit-1' }))
 })
 
-check('briefSummary：新 summary trim/300/301/emoji/优先级、旧 002 拼接与截断、旧 001 空、stale 空；不改入参', () => {
+check('briefSummary：新 summary trim/300/301/emoji/优先级、旧 002 拼接与截断、无简述空、stale 空；不改入参', () => {
   const base = { status: 'analyzed', analysisId: 'analysis-1' }
   assert.deepEqual(briefSummary(undefined), { summary: '', truncated: false, legacy: false })
   assert.deepEqual(briefSummary(null), { summary: '', truncated: false, legacy: false })
   assert.deepEqual(briefSummary({ status: 'analyzed' }), { summary: '', truncated: false, legacy: false })
-  // 旧 001：无 brief，不伪造简述。
+  // 旧 001：无 brief 时用旧 pipeline.summary 兼容派生（legacy 简述）。
   assert.deepEqual(briefSummary({ status: 'analyzed', summary: '旧摘要', files: ['a'], steps: ['b'], spec: SPEC, plan: PLAN }), {
-    summary: '', truncated: false, legacy: false,
+    summary: '旧摘要', truncated: false, legacy: true,
   })
   // 新 summary trim 后展示，不需要 SDD 上下文也能显示。
   const modern = briefSummary({ ...base, brief: { ...BRIEF, summary: '  新简述  ' } })
@@ -480,11 +480,78 @@ check('briefSummary：新 summary trim/300/301/emoji/优先级、旧 002 拼接�
   assert.deepEqual(briefSummary({ ...base, brief: { ...LEGACY_BRIEF, analysisId: 'old' } }), {
     summary: '', truncated: false, legacy: false,
   })
+  // stale brief 即使带旧的 pipeline.summary 也不回退，避免显示旧代次内容。
+  assert.deepEqual(briefSummary({ ...base, summary: '旧 pipeline 摘要', brief: { ...BRIEF, analysisId: 'old' } }), {
+    summary: '', truncated: false, legacy: false,
+  })
   // 不修改入参。
   const source = { ...base, brief: { ...LEGACY_BRIEF, analysis: ' 原因 ', direction: ' 方向 ' } }
   const before = JSON.stringify(source)
   briefSummary(source)
   assert.equal(JSON.stringify(source), before)
+})
+
+check('briefSummary：旧 001 无 brief 回退 pipeline.summary——trim/300/301/emoji、无 summary 不伪造、brief 存在时不回退', () => {
+  const oldPipeline = (summary) => ({
+    status: 'pr_ready',
+    summary,
+    files: ['src/app.ts:1'],
+    steps: ['node --test'],
+    spec: SPEC,
+    plan: PLAN,
+    fixSummary: '修'.repeat(808),
+    fixReport: { implementations: [] },
+    verification: VERIFIED,
+  })
+  // #7 形状：253 字旧 summary + 808 字 fixSummary + spec/plan/fixReport/verification，无 brief/sdd。
+  const summary253 = '根'.repeat(253)
+  assert.deepEqual(briefSummary(oldPipeline(summary253)), {
+    summary: summary253, truncated: false, legacy: true,
+  })
+  assert.equal(Array.from(briefSummary(oldPipeline(summary253)).summary).length, 253)
+  assert.equal('brief' in oldPipeline(summary253), false)
+  // trim
+  assert.deepEqual(briefSummary(oldPipeline('  旧结论  ')), { summary: '旧结论', truncated: false, legacy: true })
+  // 300 边界不截断；301 取前 299 + '…'。
+  const ascii300 = 'a'.repeat(300)
+  assert.deepEqual(briefSummary(oldPipeline(` ${ascii300} `)), { summary: ascii300, truncated: false, legacy: true })
+  const ascii301 = briefSummary(oldPipeline('a'.repeat(301)))
+  assert.equal(ascii301.summary, `${'a'.repeat(299)}…`)
+  assert.equal(Array.from(ascii301.summary).length, 300)
+  assert.equal(ascii301.truncated, true)
+  assert.equal(ascii301.legacy, true)
+  // emoji：300 不截断；301 按 code point 裁 299 + '…'（不是 UTF-16 长度）。
+  assert.deepEqual(briefSummary(oldPipeline('😀'.repeat(300))), {
+    summary: '😀'.repeat(300), truncated: false, legacy: true,
+  })
+  const emojiCut = briefSummary(oldPipeline('😀'.repeat(301)))
+  assert.equal(emojiCut.summary, `${'😀'.repeat(299)}…`)
+  assert.equal(Array.from(emojiCut.summary).length, 300)
+  assert.equal(emojiCut.truncated, true)
+  assert.equal(emojiCut.legacy, true)
+  // 只有空白/缺失 summary：不伪造简述，旧 spec/plan 仍原样留在入参中（不改写）。
+  assert.deepEqual(briefSummary(oldPipeline(undefined)), { summary: '', truncated: false, legacy: false })
+  assert.deepEqual(briefSummary(oldPipeline('   \n\t ')), { summary: '', truncated: false, legacy: false })
+  assert.deepEqual(briefSummary({ status: 'analyzed', spec: SPEC, plan: PLAN, files: ['a'], steps: ['b'] }), {
+    summary: '', truncated: false, legacy: false,
+  })
+  // 有 brief 对象时（即使无可用文字）不回退 pipeline.summary；stale 也不回退。
+  assert.deepEqual(briefSummary({
+    status: 'analyzed', summary: '旧 pipeline 摘要', brief: { ...BRIEF, summary: '   ', analysis: '', direction: '' },
+  }), { summary: '', truncated: false, legacy: false })
+  assert.deepEqual(briefSummary({
+    status: 'analyzed', analysisId: 'analysis-1', summary: '旧 pipeline 摘要', brief: { ...BRIEF, analysisId: 'old' },
+  }), { summary: '', truncated: false, legacy: false })
+  // brief 为 null 视为没有 brief 对象，回退旧 summary。
+  assert.deepEqual(briefSummary({ status: 'analyzed', summary: '旧结论', brief: null }), {
+    summary: '旧结论', truncated: false, legacy: true,
+  })
+  // 不修改旧 001 入参。
+  const source = oldPipeline('  旧 summary  ')
+  const before = JSON.stringify(source)
+  briefSummary(source)
+  assert.equal(JSON.stringify(source), before)
+  assert.equal(Object.hasOwn(source, 'brief'), false)
 })
 
 check('specChangesForDisplay：无数据/仅 planned/仅 actual/both/候选/SDD 关闭/stale/旧 001 矩阵与 count 去重', () => {
@@ -609,7 +676,7 @@ function sourceSlice(source, startMarker, endMarker) {
 const ISSUE_PANEL_SOURCE = readFileSync(new URL('../src/client/IssuePanel.tsx', import.meta.url), 'utf8')
 const SPEC_CHANGES_SOURCE = readFileSync(new URL('../src/client/SpecChanges.tsx', import.meta.url), 'utf8')
 
-check('UI 源码契约（IssuePanel）：BriefBlock 只显示简述；详情默认折叠、aria、区块顺序、折叠外保留与旧 001 分支', () => {
+check('UI 源码契约（IssuePanel）：旧 001 也统一紧凑折叠；详情/修复验证独立折叠与 aria；sddViolations/error 始终可见', () => {
   const panel = ISSUE_PANEL_SOURCE
   const briefBlock = sourceSlice(panel, 'function BriefBlock(', '/** 流水线结论')
   assert.ok(briefBlock.includes('briefSummary(pipeline)'), 'BriefBlock 必须使用 briefSummary')
@@ -626,19 +693,50 @@ check('UI 源码契约（IssuePanel）：BriefBlock 只显示简述；详情默�
 
   assert.ok(panel.includes('const [detailsOpen, setDetailsOpen] = useState(false)'), '详情默认收起')
   assert.ok(panel.includes('const [specOpen, setSpecOpen] = useState(false)'), '抽屉默认关闭')
+  assert.ok(panel.includes('const [fixOpen, setFixOpen] = useState(false)'), '修复与验证详情默认收起')
   assert.ok(panel.includes('const detailsRegionId = useId()'))
+  assert.ok(panel.includes('const fixRegionId = useId()'))
   assert.ok(panel.includes('aria-expanded={detailsOpen}'))
   assert.ok(panel.includes('aria-controls={detailsRegionId}'))
+  assert.ok(panel.includes('aria-expanded={fixOpen}'))
+  assert.ok(panel.includes('aria-controls={fixRegionId}'))
   assert.ok(panel.includes('id={detailsRegionId}'))
+  assert.ok(panel.includes('id={fixRegionId}'))
   const persistentRegion = panel.indexOf('<div id={detailsRegionId} hidden={!detailsOpen}>')
   assert.notEqual(persistentRegion, -1, '折叠时 aria-controls 引用的区域仍必须存在（hidden 隐藏）')
+  const persistentFixRegion = panel.indexOf('<div id={fixRegionId} hidden={!fixOpen}>')
+  assert.notEqual(persistentFixRegion, -1, '折叠时修复验证 aria-controls 引用的区域仍必须存在（hidden 隐藏）')
   assert.ok(panel.includes("'收起分析详情' : '展开分析详情'"))
+  assert.ok(panel.includes("'收起修复与验证详情' : '展开修复与验证详情'"))
   // 抽屉数据失效后必须复位本地开关，避免下次 hasChanges=true 时未经点击自动弹出；不重置详情展开状态。
   const pipelineBlock = sourceSlice(panel, 'function PipelineBlock(', '/** 一条问题')
   assert.ok(pipelineBlock.includes('useEffect(() => {'))
   assert.match(pipelineBlock, /if \(!specChanges\.hasChanges\) setSpecOpen\(false\)/)
   assert.match(pipelineBlock, /\[specChanges\.hasChanges\]/)
+  assert.match(pipelineBlock, /if \(!hasFixDetails\) setFixOpen\(false\)/)
+  assert.match(pipelineBlock, /\[hasFixDetails\]/)
   assert.equal(pipelineBlock.includes('setDetailsOpen(false)'), false, '刷新/失效不得重置分析详情的展开状态')
+
+  // 旧 001 不再有单独分支：无 brief 也走同一 BriefBlock + 分析详情入口。
+  assert.equal(panel.includes('!hasBrief'), false, '旧 001 的 !hasBrief 独立分支必须移除')
+  assert.equal(panel.includes('const limit = 140'), false, '旧的 140 字摘要折叠必须移除')
+  assert.equal(panel.includes('collapsible'), false)
+  assert.equal(panel.includes('setOpen('), false, '旧 open 状态必须移除')
+  assert.equal(panel.includes("'展开分析'"), false, '旧「展开分析」按钮必须移除')
+  assert.ok(panel.includes('<BriefBlock pipeline={pipeline} />'))
+  assert.ok(panel.indexOf('<BriefBlock pipeline={pipeline} />') < panel.indexOf('{hasAnalysisDetails ? ('))
+  const detailsGate = sourceSlice(panel, 'const hasAnalysisDetails =', 'const hasFixDetails =')
+  for (const token of ['hasBrief', 'analysisText.length > 0', 'pipeline.files', 'pipeline.steps', 'pipeline.spec', 'pipeline.plan']) {
+    assert.ok(detailsGate.includes(token), `hasAnalysisDetails 必须包含旧字段：${token}`)
+  }
+  assert.ok(panel.includes('{hasAnalysisDetails ? ('))
+  assert.ok(panel.indexOf('{hasAnalysisDetails ? (') < panel.indexOf('aria-expanded={detailsOpen}'))
+  // 修复/验证详情入口只在有 fixSummary/fixReport/verification 时显示。
+  const fixGate = sourceSlice(panel, 'const hasFixDetails =', '  // 刷新后')
+  for (const token of ['fixText.length > 0', 'pipeline.fixReport', 'pipeline.verification']) {
+    assert.ok(fixGate.includes(token), `hasFixDetails 必须包含：${token}`)
+  }
+  assert.ok(panel.includes('{hasFixDetails ? ('))
 
   const detailsStart = panel.indexOf('{detailsOpen ? (')
   assert.notEqual(detailsStart, -1)
@@ -660,28 +758,43 @@ check('UI 源码契约（IssuePanel）：BriefBlock 只显示简述；详情默�
   const specChangesIndex = details.indexOf('<SpecChangesBlock ')
   assert.ok(specBlockIndex >= 0 && planBlockIndex > specBlockIndex, '详情顺序：SpecBlock 在 PlanBlock 之前')
   assert.ok(specChangesIndex > planBlockIndex, 'SpecChangesBlock 必须在详情末尾（Spec/Plan 之后）')
+  // 修复与验证详情：独立的默认折叠区域，内含 fixSummary/fixReport/verification。
+  const fixStart = panel.indexOf('{fixOpen ? (')
+  assert.notEqual(fixStart, -1)
+  assert.ok(fixStart > detailsEnd, '修复与验证详情独立于分析详情区域')
+  assert.ok(fixStart > persistentFixRegion, '修复验证条件内容位于其持久 aria-controls 区域 wrapper 内')
+  const fixEnd = panel.indexOf('</>', fixStart)
+  assert.notEqual(fixEnd, -1)
+  const fixDetails = panel.slice(fixStart, fixEnd)
+  assert.ok(fixDetails.includes('{fixText}'))
+  assert.ok(fixDetails.includes('pipeline.fixReport ? <FixReportBlock report={pipeline.fixReport} /> : null'))
+  assert.ok(fixDetails.includes('pipeline.verification ? <VerificationBlock verification={pipeline.verification} /> : null'))
+
+  // 两个折叠区域之外始终可见：error、sddViolations、修复/提交/PR 摘要。
+  const alwaysVisible = panel.slice(0, detailsStart) + panel.slice(detailsEnd, fixStart) + panel.slice(fixEnd)
   for (const token of [
     'sddViolations.length > 0 ?',
-    'fixText.length > 0 ?',
-    'pipeline.error',
-    'hasFix ?',
-    'pipeline.fixReport ? <FixReportBlock report={pipeline.fixReport} /> : null',
-    'pipeline.verification ? <VerificationBlock verification={pipeline.verification} /> : null',
     'SDD 文档校验未通过',
+    'pipeline.error ? (',
+    'hasFix ? (',
+    '分支 {pipeline.fixBranch}',
+    '提交 {pipeline.fixCommitShort}',
+    '打开 PR',
   ]) {
-    assert.ok(outside.includes(token), `折叠外必须保留：${token}`)
+    assert.ok(alwaysVisible.includes(token), `折叠外必须保留：${token}`)
   }
-  // 旧的外层 SDD 文档变更块已移除。
+  // fixSummary/fixReport/verification 的主体不得出现在折叠区域之外。
+  assert.equal(alwaysVisible.includes('{fixText}'), false, 'fixSummary 必须在修复与验证详情折叠区内')
+  assert.equal(alwaysVisible.includes('pipeline.fixReport ? <FixReportBlock report={pipeline.fixReport} /> : null'), false)
+  assert.equal(alwaysVisible.includes('pipeline.verification ? <VerificationBlock verification={pipeline.verification} /> : null'), false)
+  // 旧的外层 SDD 文档变更块已移除；Spec 改动只在分析详情内。
   assert.equal(panel.includes('SDD 文档变更'), false)
   assert.equal(panel.includes('sddChangesForDisplay'), false)
-  // 旧 001 分支保留 140 字摘要/展开与 files/steps/spec/plan；不显示新“简述/展开分析详情”。
-  assert.ok(panel.includes('const limit = 140'))
-  assert.ok(panel.includes('{!hasBrief && collapsible ? ('))
-  assert.ok(panel.includes('{open && Array.isArray(pipeline.files)'))
-  assert.ok(panel.includes('{open && Array.isArray(pipeline.steps)'))
-  assert.equal((panel.match(/展开分析详情/g) ?? []).length, 1, '新详情按钮只在 hasBrief 分支出现')
-  assert.equal((panel.match(/pipeline\.spec \? <SpecBlock spec=\{pipeline\.spec\} \/> : null/g) ?? []).length, 2,
-    '旧 001 分支仍直接展示 SpecBlock')
+  assert.equal((panel.match(/展开分析详情/g) ?? []).length, 1, '分析详情按钮只有一处')
+  assert.equal((panel.match(/展开修复与验证详情/g) ?? []).length, 1, '修复与验证详情按钮只有一处')
+  assert.equal((panel.match(/pipeline\.spec \? <SpecBlock spec=\{pipeline\.spec\} \/> : null/g) ?? []).length, 1,
+    'SpecBlock 只在分析详情内渲染一次')
+  assert.equal((panel.match(/pipeline\.plan \? <PlanBlock plan=\{pipeline\.plan\} \/> : null/g) ?? []).length, 1)
   // 没有新增 fetch 调用点（现有仅面板加载与 runAction 两处）。
   assert.equal((panel.match(/fetch\(/g) ?? []).length, 2)
 })
@@ -735,8 +848,8 @@ check('UI 源码契约（SpecChanges + IssuePanel）：只读组件、Drawer 属
   assert.ok(panel.includes('const specChanges = specChangesForDisplay(pipeline)'))
   assert.ok(panel.includes('open={specOpen && specChanges.hasChanges}'))
   assert.ok(panel.includes('onClose={() => setSpecOpen(false)}'))
-  // 详情按钮与「Spec 改动（N）」同一行；后者受 hasChanges 保护。
-  const rowStart = panel.indexOf('{hasBrief ? (')
+  // 分析详情按钮与「Spec 改动（N）」同一行；后者受 hasChanges 保护。
+  const rowStart = panel.indexOf('{hasAnalysisDetails ? (')
   const rowEnd = panel.indexOf('{detailsOpen ? (', rowStart)
   assert.ok(rowStart >= 0 && rowEnd > rowStart)
   const buttonRow = panel.slice(rowStart, rowEnd)

@@ -97,7 +97,7 @@ QQBOT_CLIENT_SECRET=你的AppSecret
 
 ### 分析简述与卡牌展示（非配置）
 
-这不是配置项：新分析报告必须提交 `brief.summary`（trim 后 1–300 个 Unicode code point；bug 写根因/影响，优化写方向/目标），超长会被拒绝而不是截断。问题卡默认只显示「简述」，完整分析、文件、步骤、规格与计划收在默认折叠的「展开分析详情」中；涉及 Spec Kit 时，详情末尾与「Spec 改动」只读抽屉展示计划/实际的 feature 路径和文档文件，候选仅标注为未确定、不授权也不计入数量。旧 002 记录的 `analysis`/`direction` 仅做兼容读取（不改写、仍可修复）；旧 001 无 `brief` 记录保持原布局。本功能未新增任何配置字段，详见 [AUTO-FIX.md](AUTO-FIX.md)。
+这不是配置项：新分析报告必须提交 `brief.summary`（trim 后 1–300 个 Unicode code point；bug 写根因/影响，优化写方向/目标），超长会被拒绝而不是截断。问题卡默认只显示「简述」，完整分析、文件、步骤、规格与计划收在默认折叠的「展开分析详情」中；修复说明、修复实现说明与验证结果收在独立的默认折叠「修复与验证详情」中（`sddViolations` 与 `pipeline.error` 始终可见）；涉及 Spec Kit 时，详情末尾与「Spec 改动」只读抽屉展示计划/实际的 feature 路径和文档文件，候选仅标注为未确定、不授权也不计入数量。旧 002 记录的 `analysis`/`direction` 仅做兼容读取（不改写、仍可修复）；旧 001 无 `brief` 时也用旧 `pipeline.summary` 在显示层派生 ≤300 字简述（无 summary 不伪造简述），并进入同一折叠布局，不改写存储。本功能未新增任何配置字段，详见 [AUTO-FIX.md](AUTO-FIX.md)。
 
 ## 运行数据
 

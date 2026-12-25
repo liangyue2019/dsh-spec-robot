@@ -277,3 +277,12 @@ dist/client.js                 # 仅由 pnpm build 生成
 ## Complexity Tracking
 
 > 无违反宪法的复杂度。新增的只是同一模块内一个严格校验器 + 一个旧记录兼容校验器、`pipelineView.ts` 中两个纯派生函数，以及一个复用现有 antd Drawer 的展示组件；无新依赖、新服务、新存储、新路由。
+
+## 后续修订（2026-12-25，用户反馈 #7）
+
+用户重载后反馈旧 001 记录 #7 仍然很长：它没有 `brief`/`sdd`，只有旧 `summary`、`spec`、`plan`、`fixSummary`、`fixReport`、`verification`。据此对前文作以下覆盖性修订（详见 `spec.md` 的 FR-004/005/006/010、SC-002/004）：
+
+- 旧 001 无 `brief` 的卡牌也使用统一紧凑布局：简述由旧 `pipeline.summary` 在显示层截取 ≤300 code point；没有 summary 不伪造简述；旧 summary/files/steps/spec/plan 进入默认折叠的分析详情。
+- `fixSummary` / `fixReport` / `verification` 不再常显：放入独立于分析详情、默认折叠的「修复与验证详情」区（仍不属于分析详情）；`sddViolations`、`pipeline.error`、分支/提交/PR 短元数据保持可见。
+- 不改变存储、`briefIsCurrent`、旧 002 修复入口、API/路由、状态机、SDD 授权与发布门。
+- 本节覆盖前文「旧 001 保持旧布局」「fixSummary/fixReport/verification 始终在折叠外」的实现描述；后续任务见 `tasks.md` T036–T041。

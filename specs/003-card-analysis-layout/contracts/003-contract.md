@@ -190,3 +190,7 @@ export function specChangesForDisplay(pipeline: IssuePipeline | undefined | null
 | C4 | `test/pipeline-view.mjs`（briefSummary/briefFeatures/briefIsCurrent/specChanges 矩阵） |
 | C5 | `test/pipeline-view.mjs` 的源码契约断言（默认折叠/aria/标签/位置/无 fetch/旧分支/sddViolations 折叠外）+ quickstart §3 人工 |
 | C6 | 既有 smoke/pipeline-model/pipeline-view 断言尽量不改语义；`test/settings-model.mjs` 原样 4/7/12 |
+
+## 后续修订（2026-12-25，用户反馈 #7）
+
+旧 001 无 `brief` 的卡也走统一紧凑布局：`briefSummary` 从旧 `pipeline.summary` 显示层截取 ≤300 code point 作为简述（不写存储、不伪造新 brief）；旧 summary/spec/plan/files/steps 进入默认折叠的分析详情；`fixSummary`/`fixReport`/`verification` 放入独立、默认折叠的「修复与验证详情」区；`sddViolations`、`pipeline.error`、分支/提交/PR 短元数据保持可见。前文「旧 001 无 brief 分支保持旧布局」「fix/verification 在折叠条件之外」的描述由本修订覆盖。其他 API/路由/状态机/授权/发布门契约不变。

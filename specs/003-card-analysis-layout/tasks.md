@@ -1,4 +1,4 @@
-﻿# Tasks: 问题卡牌分析区优化（简述 / 分析详情 / Spec 改动）
+# Tasks: 问题卡牌分析区优化（简述 / 分析详情 / Spec 改动）
 
 **Feature**: `003-card-analysis-layout` | **Branch**: `003-card-analysis-layout` | **基线**: `a18d155`
 
@@ -138,10 +138,23 @@
 
 > 以下任务只能由真人在真实 DSH + 问题面板环境按 [quickstart.md](./quickstart.md) §2–§3 执行；执行前一律视为「未验证」。不得用离线假会话、源码契约或纯函数结果替代页面证据。把每条的实际结果/日期/环境/issue 记录到 `docs/STATUS.md`；未执行或无证据的项继续写「未验证」。
 
-- [ ] T032 真实页面验证 A（简述/详情/可访问状态，按 `specs/003-card-analysis-layout/quickstart.md` §3.A）：用隔离的问题库副本准备新 v2 卡，确认首次只显示「简述：…」（≤300 code point、内部换行 pre-wrap）与操作按钮，不显示 featurePaths/candidates/长摘要/spec/plan；分析详情默认不显示，按钮初始 `aria-expanded="false"`，点击后为 `true` 并变「收起分析详情」，依次显示长分析、相关文件、步骤、规格、计划，末尾在 US3 完成后显示「Spec 文档改动」且无空字段标题；再次点击收起为 `false`、内容消失；`fixSummary`/修复实现说明/验证结果在折叠外，`sddViolations` 红色告警在收起时仍可见；展开/收起不产生网络请求、不改变 `issues.json`/流水线状态；记录证据。
+- [ ] T032 真实页面验证 A（简述/详情/可访问状态，按 `specs/003-card-analysis-layout/quickstart.md` §3.A）：用隔离的问题库副本准备新 v2 卡，确认首次只显示「简述：…」（≤300 code point、内部换行 pre-wrap）与操作按钮，不显示 featurePaths/candidates/长摘要/spec/plan；分析详情默认不显示，按钮初始 `aria-expanded="false"`，点击后为 `true` 并变「收起分析详情」，依次显示长分析、相关文件、步骤、规格、计划，末尾在 US3 完成后显示「Spec 文档改动」且无空字段标题；再次点击收起为 `false`、内容消失；`fixSummary`/修复实现说明/验证结果位于独立且默认折叠的「修复与验证详情」区（`aria-expanded`/`aria-controls`），`sddViolations` 红色告警与 `pipeline.error` 在收起时仍可见，分支/提交/PR 元数据默认可见；同时验证无 `brief` 的旧 001 卡也显示兼容简述与分析详情折叠（无 summary 时不伪造简述），修复/验证内容也默认折叠；展开/收起不产生网络请求、不改变 `issues.json`/流水线状态；记录证据。
 - [ ] T033 真实页面验证 B（Spec 改动按钮/Drawer，按 `specs/003-card-analysis-layout/quickstart.md` §3.B）：逐一验证仅 planned、仅 actual、planned+actual（同 path 不合并、数量去重）、candidates 非空、只有 candidates、无数据、SDD 关闭等 fixture（用隔离问题库副本）；无相关数据/仅 candidates/SDD 关闭时无按钮且详情无空区块；仅 planned 显示路径/动作与「计划改动，点击修复后才会写入」；actual 显示 Tag + path + 文档文件（spec/plan/tasks 等）；candidates 显示「候选（未确定，非授权目标）」且不混入 planned/actual、不计 count；Drawer 从右侧打开、宽度同 SettingsDrawer 风格、有顶部自绘关闭与底部「关闭」、Esc/遮罩可关闭、无保存/提交/修复按钮、打开/关闭无 POST/无状态变化且不改变详情展开状态；详情末尾区块与 Drawer 内容同源一致；15 秒轮询后状态保持（筛选卸载后可回默认）；记录证据。
-- [ ] T034 真实页面验证 C（旧记录与报告契约，按 `specs/003-card-analysis-layout/quickstart.md` §3.C）：旧 002 v1 卡显示 `analysis`/`direction` 拼接的兼容简述（超过 300 code point 时显示 299+`…`，总长 ≤300、`legacy`），记录字段不被改写，修复按钮仍出现且点击能进入修复会话；旧 001 无 brief 卡保持旧摘要（>140 字可展开）/规格/计划，不出现「简述」「展开分析详情」「Spec 改动」，修复入口不可用；用旧 `{analysis,direction}` 形状调用新 report 得到可读拒绝（旧格式不再接受），问题仍 `analyzing` 无 brief 半成品，再用 300 字合法 summary 重报成功且落库 `schemaVersion:2`/`summary`、无旧字段、顶层 `summary` 仍为长分析；PR（api 模式）正文与发布门预期不变（无新增简述小节）；记录证据。
+- [ ] T034 真实页面验证 C（旧记录与报告契约，按 `specs/003-card-analysis-layout/quickstart.md` §3.C）：旧 002 v1 卡显示 `analysis`/`direction` 拼接的兼容简述（超过 300 code point 时显示 299+`…`，总长 ≤300、`legacy`），记录字段不被改写，修复按钮仍出现且点击能进入修复会话；旧 001 无 brief 卡统一使用紧凑布局：显示旧 `pipeline.summary` 派生的兼容简述（≤300，超长 299+`…`，`legacy`；无 summary 不显示简述），旧长摘要/规格/计划默认折叠在分析详情，`fixSummary`/`fixReport`/`verification` 在独立默认折叠的「修复与验证详情」，旧存储不改写、不伪造简述，修复入口不可用；用旧 `{analysis,direction}` 形状调用新 report 得到可读拒绝（旧格式不再接受），问题仍 `analyzing` 无 brief 半成品，再用 300 字合法 summary 重报成功且落库 `schemaVersion:2`/`summary`、无旧字段、顶层 `summary` 仍为长分析；PR（api 模式）正文与发布门预期不变（无新增简述小节）；记录证据。
 - [ ] T035 真实页面验证 D（构建/文档/收尾，按 `specs/003-card-analysis-layout/quickstart.md` §3.D–§4）：刷新 DSH 页面确认加载的是 `pnpm build` 重新生成的 `dist/client.js`，页面无控制台错误（Drawer/useId/aria 等）；核对 `README.md`/`docs/AUTO-FIX.md`/`docs/CONFIGURATION.md`/`docs/DEVELOPMENT.md`/`docs/STATUS.md` 与实际行为、T025 实测测试条数、T026 实测体积一致；只把真实执行且有证据的项目写入 `docs/STATUS.md`，未执行项保留「未验证」与原因；确认 `.env`/凭据/运行数据未进入仓库，手工验证只使用问题库副本并已恢复配置；把结果与证据汇总给 lead（不替未执行项打勾）。
+
+---
+
+## Follow-up: 旧 001 记录统一紧凑布局（2026-12-25 用户反馈 #7）
+
+> 用户刷新后反馈 issue #7（旧 001：无 `brief`/无 `sdd`，有 253 字旧 `summary`、808 字 `fixSummary`、spec/plan/fixReport/verification）卡片仍很长。`spec.md` 已修订 FR-004/005/006/010、SC-002/004 与假设；原「旧 001 保持旧布局」「修复/验证结果在折叠外」的已完成任务描述被本节取代。T032–T035 仍为人工任务，保持未勾选。
+
+- [x] T036 在 `src/client/pipelineView.ts` 的 `briefSummary` 中增加旧 001 回退：没有 `pipeline.brief` 对象时取旧 `pipeline.summary` trim，按 Unicode code point 截到 ≤300（超长 299 + `…`），`legacy:true`；无 summary 返回空、不伪造；有 `brief` 对象（含空文字或 stale `analysisId`）时保持既有行为且不回退旧 summary；不修改入参/存储，不读 featurePaths/candidates。
+- [x] T037 在 `src/client/IssuePanel.tsx` 中统一紧凑布局：移除旧 `!hasBrief` 分支、`open` 状态与 140 字「展开分析」摘要折叠；所有记录统一渲染 `BriefBlock`，用 `hasAnalysisDetails`（brief、旧 summary、files、steps、spec、plan 或 Spec 改动）门控默认折叠的分析详情入口（持久 hidden wrapper + `aria-expanded`/`aria-controls`）；旧 001 的 summary/spec/plan/files/steps 进入分析详情，无旧 summary 不显示简述；`sddViolations` 与 `pipeline.error` 始终可见，分支/提交/PR 短元数据保持可见。
+- [x] T038 在 `src/client/IssuePanel.tsx` 中把 `fixSummary`、`FixReportBlock`、`VerificationBlock` 移入独立且默认折叠的「修复与验证详情」区域：`fixOpen`、`useId` 生成的 `fixRegionId`、`aria-expanded`/`aria-controls`、持久 hidden wrapper；仅 `hasFixDetails`（fixSummary/fixReport/verification）时显示入口；`hasFixDetails` 变 false 时通过 effect 复位 `fixOpen`；不重置 `detailsOpen`，不改变任何动作。
+- [x] T039 更新 `test/pipeline-view.mjs`：新增旧 001 无 brief 回退旧 summary 的纯函数用例（含 253 字 #7 形状、trim、300/301、emoji、无 summary 不伪造、stale/brief 对象存在时不回退）与 UI 源码契约（旧 `!hasBrief`/140 字分支移除、统一折叠、`hasAnalysisDetails`/`hasFixDetails` 门控、修复/验证独立折叠与持久 aria 区域、`fixOpen` 复位、`sddViolations`/error 在全部折叠外、`package.json` 无新渲染器依赖）。
+- [x] T040 更新 `README.md`、`docs/AUTO-FIX.md`、`docs/CONFIGURATION.md`、`docs/DEVELOPMENT.md`、`docs/STATUS.md` 的旧 001 布局/修复验证折叠描述与实测数字；由 `pnpm build` 重建 `dist/client.js`，运行 `pnpm test`、`pnpm typecheck`、`pnpm build`、`git diff --check` 并记录真实结果/体积。
+- [ ] T041 真实页面验证 E（#7 旧 001 卡，配合 003 quickstart §3.A/C）：在真实 DSH 页面确认 #7 默认只显示状态/摘要元数据、253 字兼容简述、分析详情入口、PR 行、修复与验证详情入口；展开两个详情分别只显示对应内容；无 summary 的旧 001 不显示简述但可展开旧 spec/plan；无修复/验证内容时不显示该入口；刷新/15 秒轮询状态保持，折叠外 `sddViolations`/`pipeline.error` 仍可见；记录证据。未执行前保持未勾选。
 
 ---
 

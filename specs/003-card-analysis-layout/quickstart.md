@@ -106,3 +106,7 @@ git status --short
 
 - 把实际 `pnpm test` 各脚本数量、`pnpm typecheck` 结果、`pnpm build` 体积/守卫结果、手工验证清单结果写入 `docs/STATUS.md`；未验证项保留「未验证」与原因。
 - 确认 `git diff` 无 `.env`/凭据/运行数据；确认 002 的 spec/plan 与 003 的 spec/checklists 未被改写；提交时带上 `dist/client.js` 与规格产物（由 lead 决定提交/PR）。
+
+## 后续修订（2026-12-25，用户反馈 #7）
+
+旧 001 记录 #7 没有 `brief`，原先的 quickstart 期望其保持旧布局；请以修订后的 `spec.md`、`plan.md` 与 `tasks.md` T036–T041 为准：旧 001 也显示兼容简述与默认折叠的分析详情；`fixSummary`/`fixReport`/`verification` 在独立默认折叠的「修复与验证详情」区；验证 #7 时确认只显示短简述和两个折叠入口，展开后分别查看，refresh/15 秒轮询不改变状态。真实页面验证仍为人工未验证项。

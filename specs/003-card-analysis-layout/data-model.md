@@ -301,3 +301,7 @@ const brief = {
 - 新增字段只有：`pipeline.brief.schemaVersion` 的取值 2、`pipeline.brief.summary`；旧的 `analysis`/`direction` 不再由 003 写入（保留旧记录原值）。
 - 不新增 `pipeline` 顶层字段、状态、sdd 字段、配置、路由、依赖。`pipeline.summary`（长分析）与 `brief.summary`（简述）同名不同层，互不覆盖。
 - `pipeline.sdd`/`sddFix`/`sddChanges`/`sddViolations`/`analysisWorkspaceCheck` 形状与代次规则不变；`publishGate`/PR 正文读 `brief.featurePaths` 的方式不变（新旧形状都有且规则相同）。
+
+## 后续修订（2026-12-25，用户反馈 #7）
+
+为覆盖旧 001 无 `brief`、仅有旧 `summary`/`spec`/`plan` 的记录：`briefSummary` 的新展示模型在「没有 `brief` 对象且存在旧 `pipeline.summary`」时回退为兼容简述（trim 后按 code point 截到 ≤300，`legacy:true`；没有 summary 返回空；存在 `brief` 对象时不回退旧 summary）。旧 001 的 `summary`/`spec`/`plan`/`files`/`steps` 进入默认折叠的分析详情；`fixSummary`/`fixReport`/`verification` 移入独立的默认折叠「修复与验证详情」区。数据不迁移、不新增字段；前文「旧 001 无 brief → 空」「旧 001 沿用旧展示」的展示矩阵描述由本修订覆盖。
