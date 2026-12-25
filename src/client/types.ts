@@ -92,6 +92,7 @@ export interface Issue {
   status: IssueStatus
   title: string
   summary?: string
+  sourceText?: string
   conversation?: string
   reporter?: string
   createdAt: number
@@ -315,6 +316,7 @@ export interface PublishApproval {
 
 /** 一条问题的流水线状态。 */
 export interface IssuePipeline {
+  clarification?: string
   status: PipelineStatus
   /** 解析出的版本：tag 名或短提交。 */
   ref?: string

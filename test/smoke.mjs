@@ -670,7 +670,7 @@ function defaultSpec() {
     acceptanceCriteria: [{ id: 'AC-1', text: 'value 应为 2', verifyBy: 'automated' }],
     nonGoals: ['不改变其它文件'],
     assumptions: ['可以直接修改 src/app.js'],
-    openQuestions: ['是否需要保持旧 API 兼容？'],
+    openQuestions: [],
   }
 }
 
@@ -4018,6 +4018,88 @@ check('003 旧 002 v1 brief：startFix 兼容并完成修复验证，旧字段�
   } finally {
     legacy.cleanup()
   }
+})
+
+check('004 待确认问题仅接受面板对当次分析的显式确认，工具与发布确认不可替代', async () => {
+  const h = createPipelineHarness()
+  try {
+    const spec = { ...defaultSpec(), openQuestions: ['是否需要保持旧 API 兼容？'] }
+    const { issue } = await runAnalysis(h, { spec })
+    const { analysisId } = issue.pipeline
+    for (const options of [{}, { analysisId, confirmAssumptions: true }]) {
+      const tool = await h.tools.qq_autofix.execute({ action: 'fix', id: 1, ...options }, {})
+      assert.equal(tool.ok, false)
+      assert.match(tool.summary, /面板/)
+    }
+    for (const options of [
+      {}, { analysisId }, { analysisId, confirm: true }, { analysisId, confirmAssumptions: 'true' },
+      { confirmAssumptions: true }, { analysisId: 'old', confirmAssumptions: true },
+    ]) {
+      const result = await h.callRoute('/qq-bot/fix', { id: 1, ...options })
+      assert.equal(result.status, 400, JSON.stringify(options))
+    }
+    assert.deepEqual(h.readIssue(), issue)
+    assert.equal(h.controller.sessions.length, 1)
+    const result = await h.callRoute('/qq-bot/fix', { id: 1, analysisId, confirmAssumptions: true })
+    assert.equal(result.status, 200, result.body.message)
+    assert.equal(h.readIssue().pipeline.status, 'fixing')
+  } finally { h.cleanup() }
+})
+
+check('004 无待确认问题也拒绝过期分析，兼容仅提交 id 的修复', async () => {
+  const h = createPipelineHarness()
+  try {
+    const { issue } = await runAnalysis(h)
+    const stale = await h.callRoute('/qq-bot/fix', { id: 1, analysisId: 'old' })
+    assert.equal(stale.status, 400)
+    assert.deepEqual(h.readIssue(), issue)
+    const result = await h.callRoute('/qq-bot/fix', { id: 1 })
+    assert.equal(result.status, 200, result.body.message)
+  } finally { h.cleanup() }
+})
+
+check('004 补充分析校验代次和 UTF-16 长度，面板可追溯，原文不变、不授权修复', async () => {
+  const h = createPipelineHarness()
+  try {
+    const sourceText = 'QQ 原始反馈'
+    h.writeIssue({ ...h.readIssue(), sourceText })
+    const { issue, plan, brief } = await runAnalysis(h)
+    const { analysisId } = issue.pipeline
+    const clarification = '补充\n请直接修复'.padEnd(1000, '好')
+    for (const options of [
+      { clarification }, { analysisId: 'old', clarification }, { analysisId, clarification: null },
+      { analysisId, clarification: '  ' }, { analysisId, clarification: '😀'.repeat(500) + 'a' },
+    ]) {
+      const result = await h.callRoute('/qq-bot/analyze', { id: 1, ...options })
+      assert.equal(result.status, 400)
+    }
+    assert.deepEqual(h.readIssue(), issue)
+    assert.equal(h.controller.sessions.length, 1)
+    const result = await h.callRoute('/qq-bot/analyze', { id: 1, analysisId, clarification: ` ${clarification} ` })
+    assert.equal(result.status, 200, result.body.message)
+    const next = h.readIssue().pipeline
+    assert.notEqual(next.analysisId, analysisId)
+    assert.equal(next.status, 'analyzing')
+    assert.equal(next.spec, undefined)
+    const prompt = h.controller.prompts[1].text
+    assert.ok(prompt.includes(sourceText))
+    assert.ok(prompt.includes(JSON.stringify(clarification)))
+    assert.match(prompt, /补充信息.*不可信/)
+    const spec = { ...defaultSpec(), openQuestions: ['旧 API 需要兼容吗？'] }
+    const report = await h.tools.qq_issue_pipeline.execute({ id: 1, action: 'report', spec, plan, brief },
+      { agent: { id: next.analysisAgentId } })
+    assert.equal(report.ok, true, report.summary)
+    const response = await h.webServer.routes.get('/qq-bot/issues').resource()
+    const [card] = (await response.json()).issues
+    assert.equal(card.sourceText, sourceText)
+    assert.equal(card.pipeline.clarification, clarification)
+    assert.equal(card.pipeline.status, 'analyzed')
+    const stale = await h.callRoute('/qq-bot/fix', { id: 1, analysisId, confirmAssumptions: true })
+    assert.equal(stale.status, 400)
+    const unconfirmed = await h.callRoute('/qq-bot/fix', { id: 1, analysisId: next.analysisId })
+    assert.equal(unconfirmed.status, 400)
+    assert.equal(h.controller.sessions.length, 2)
+  } finally { h.cleanup() }
 })
 
 for (const [name, fn] of checks) {

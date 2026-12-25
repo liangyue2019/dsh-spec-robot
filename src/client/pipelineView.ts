@@ -4,7 +4,35 @@
  * `panelActions` 严格对应 `contracts/http-routes.md` §5 的按钮门禁表；
  * Host 端的 `startAnalysis/startFix/publishFix` 仍是最终守门。
  */
-import type { IssuePipeline } from './types'
+import type { Issue, IssuePipeline } from './types'
+
+export function reviewItems(items: unknown): string[] {
+  return Array.isArray(items) ? items.flatMap(item => typeof item === 'string' && item.trim() ? [item.trim()] : []) : []
+}
+
+export function feedbackForDisplay(issue: Pick<Issue, 'sourceText' | 'summary'>) {
+  const source = issue.sourceText?.trim()
+  const text = source || issue.summary?.trim() || ''
+  const points = Array.from(text)
+  return { label: source ? '用户反馈' : '问题摘要', text, preview: points.length > 140 ? points.slice(0, 139).join('') + '…' : text }
+}
+
+export type ReviewAction =
+  | { kind: 'fix'; analysisId: string; confirmAssumptions?: true }
+  | { kind: 'analyze'; analysisId: string; clarification: string }
+
+/** 明确区分普通修复、确认假设、补充分析，永不发送发布确认字段。 */
+export function reviewAction(pipeline: IssuePipeline, choice: 'fix' | 'confirm' | 'clarify', draft = ''): ReviewAction | null {
+  const { analysisId } = pipeline
+  if (!analysisId) return null
+  const pending = reviewItems(pipeline.spec?.openQuestions).length > 0
+  if (choice === 'clarify') {
+    const clarification = draft.trim()
+    return pending && clarification && clarification.length <= 1000 ? { kind: 'analyze', analysisId, clarification } : null
+  }
+  if (choice === 'confirm') return pending ? { kind: 'fix', analysisId, confirmAssumptions: true } : null
+  return pending ? null : { kind: 'fix', analysisId }
+}
 
 const PIPELINE_STATUS_LABELS: Record<string, string> = {
   preparing: '准备中',

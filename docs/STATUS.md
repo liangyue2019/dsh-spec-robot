@@ -1,7 +1,14 @@
 # 项目状态交接（STATUS）
 
 > 给未来的自己或新会话看：读完这一页就能接手，不必回溯长对话。
-> 最后更新：2026-12-25
+> 最后更新：2026-12-26
+
+## 004 问题审阅与修复决策（最新；以下历史记录按当时版本保留）
+
+- 真实基线：#8 经 QQ 登记，目标项目从 v0.1.1 切换到 v0.1.2（887be57）后，auto 由关闭变为启用，关联 001-usage-dashboard，分析工作区干净。用户的三张 003 截图确认新旧卡折叠、详情及计划抽屉显示；未对 #8 执行修复、验证或发布。
+- 004：待确认问题外显，面板显式确认绑定分析代次，工具不可代确认；补充信息单独重分析。原反馈和 SDD 状态前置，验收行分列，文件与步骤分层，抽屉左侧关闭、区分目标、依据及计划与实际。
+- 离线：173/173 通过，typecheck 和 build 通过，构建仍提示 antd 的模块级指令警告；未引入依赖。静态 UX 复核后调整了告警位置、失败反馈及窄屏验收行。
+- 未验证：004 未重载到真实 DSH；旧截图不能证明新界面。重载 Host 后刷新页面，用隔离库按 [T006](../specs/004-issue-review/tasks.md) 检查真实交互、暗色、轮询与误触。原 SDD 真实修复和发布仍待验收。
 
 ## 一句话
 
@@ -26,8 +33,8 @@ qq-bot/
 ├─ src/client/         面板与设置源码：index.tsx / IssuePanel.tsx / SpecChanges.tsx / ConfigPanel.tsx / SettingsDrawer.tsx / configModel.ts / pipelineView.ts / types.ts
 ├─ build.mjs           Vite 构建 → 包装成 lazy-CJS 工厂
 ├─ vite.config.mjs     Vite 库模式配置
-├─ dist/client.js      产物（已提交，2026-12-25 003 构建约 600 KiB / 614,756 字节）
-├─ test/               四个离线脚本：smoke.mjs 71 条 + settings-model.mjs 8 条 + pipeline-model.mjs 60 条 + pipeline-view.mjs 26 条（无网络，共 165 条）
+├─ dist/client.js      产物（004 构建 623 KiB / 638,317 字节）
+├─ test/               四个离线脚本：smoke.mjs 74 条 + settings-model.mjs 8 条 + pipeline-model.mjs 60 条 + pipeline-view.mjs 31 条（无网络，共 173 条）
 ├─ .specify/           SDD 宪法、模板与脚本（Python 变体）
 ├─ .dsh/skills/        Spec Kit agent skills（DSH 集成）
 └─ docs/               DETAIL.md 插件详情、STATUS.md 本页、SDD-WORKFLOW.md 研发流程
@@ -90,7 +97,7 @@ qq-bot/
 ```bash
 cd D:/PycharmProjects/pm-robot/qq-bot
 pnpm build              # 构建（需先 pnpm install）
-pnpm test               # 165 条离线测试（smoke + settings-model + pipeline-model + pipeline-view）
+pnpm test               # 173 条离线测试（smoke + settings-model + pipeline-model + pipeline-view）
 pnpm typecheck          # 类型检查
 git push                # 仓库级 core.sshCommand 已指向系统 ssh
 ```

@@ -11,6 +11,9 @@ import {
   briefIsCurrent,
   briefSummary,
   criterionStatusLabel,
+  feedbackForDisplay,
+  reviewAction,
+  reviewItems,
   panelActions,
   pipelineStatusLabel,
   sddChangesForDisplay,
@@ -750,9 +753,9 @@ check('UI 源码契约（IssuePanel）：旧 001 也统一紧凑折叠；详情/
   assert.ok(details.includes("whiteSpace: 'pre-wrap'"))
   assert.ok(details.includes('相关文件：'))
   assert.ok(details.includes('步骤：'))
-  assert.ok(details.includes('pipeline.spec ? <SpecBlock spec={pipeline.spec} /> : null'))
-  assert.ok(details.includes('pipeline.plan ? <PlanBlock plan={pipeline.plan} /> : null'))
-  assert.ok(details.includes('specChanges.hasChanges ? <SpecChangesBlock changes={specChanges} /> : null'))
+  assert.ok(details.includes('pipeline.spec ? <SpecBlock spec={pipeline.spec} verification={verificationIsCurrent(pipeline) ? pipeline.verification : undefined} /> : null'))
+  assert.match(details, /pipeline.plan \? <details>.*<PlanBlock plan=\{pipeline.plan\} \/><\/details> : null/)
+  assert.ok(details.includes('specChanges.hasChanges ? <SpecChangesBlock changes={specChanges} pipeline={pipeline} /> : null'))
   const specBlockIndex = details.indexOf('<SpecBlock ')
   const planBlockIndex = details.indexOf('<PlanBlock ')
   const specChangesIndex = details.indexOf('<SpecChangesBlock ')
@@ -792,20 +795,20 @@ check('UI 源码契约（IssuePanel）：旧 001 也统一紧凑折叠；详情/
   assert.equal(panel.includes('sddChangesForDisplay'), false)
   assert.equal((panel.match(/展开分析详情/g) ?? []).length, 1, '分析详情按钮只有一处')
   assert.equal((panel.match(/展开修复与验证详情/g) ?? []).length, 1, '修复与验证详情按钮只有一处')
-  assert.equal((panel.match(/pipeline\.spec \? <SpecBlock spec=\{pipeline\.spec\} \/> : null/g) ?? []).length, 1,
+  assert.equal((panel.match(/<SpecBlock spec=\{pipeline\.spec\}/g) ?? []).length, 1,
     'SpecBlock 只在分析详情内渲染一次')
-  assert.equal((panel.match(/pipeline\.plan \? <PlanBlock plan=\{pipeline\.plan\} \/> : null/g) ?? []).length, 1)
+  assert.equal((panel.match(/<PlanBlock plan=\{pipeline\.plan\} \/>/g) ?? []).length, 1)
   // 没有新增 fetch 调用点（现有仅面板加载与 runAction 两处）。
   assert.equal((panel.match(/fetch\(/g) ?? []).length, 2)
 })
 
 check('UI 源码契约（SpecChanges + IssuePanel）：只读组件、Drawer 属性/关闭方式、受 hasChanges 保护、按钮同行与接线', () => {
   const specSource = SPEC_CHANGES_SOURCE
-  assert.ok(specSource.includes('export function SpecChangesBlock({ changes }'))
+  assert.ok(specSource.includes('export function SpecChangesBlock({ changes, pipeline, inDrawer = false }'))
   assert.ok(specSource.includes('export function SpecChangesDrawer({'))
   const block = sourceSlice(specSource, 'export function SpecChangesBlock(', '/** 只读的「Spec 改动」右侧抽屉')
   assert.ok(block.includes('Spec 文档改动'))
-  assert.ok(block.includes('<PlannedChanges planned={planned} />'))
+  assert.ok(block.includes('<PlannedChanges planned={planned} pipeline={pipeline} hasActual={actual.length > 0} />'))
   assert.ok(block.includes('<ActualChanges actual={actual} />'))
   assert.ok(block.includes('<CandidateChanges candidates={candidates} />'))
   assert.ok(specSource.includes('计划改动'))
@@ -828,7 +831,7 @@ check('UI 源码契约（SpecChanges + IssuePanel）：只读组件、Drawer 属
   assert.ok(drawer.includes('onClose={onClose}'))
   assert.ok(drawer.includes('aria-label="关闭"'))
   assert.ok(drawer.includes('Spec 改动'))
-  assert.ok(drawer.includes('<SpecChangesBlock changes={changes} />'), '抽屉复用同一 SpecChangesBlock')
+  assert.ok(drawer.includes('<SpecChangesBlock changes={changes} pipeline={pipeline} inDrawer />'), '抽屉复用同一 SpecChangesBlock')
   assert.equal(/keyboard\s*=/.test(drawer), false, '不显式禁用 Esc 的 Drawer 默认 keyboard 行为')
   assert.equal(/maskClosable\s*=/.test(drawer), false)
   // 只有两个自绘关闭按钮的 onClick；没有保存/修复/提交/表单动作。
@@ -884,6 +887,48 @@ check('verificationIsCurrent：analysisId / fixCommit / verdict 全匹配才算�
   assert.equal(verificationIsCurrent(undefined), false)
   assert.equal(verificationIsCurrent(null), false)
   assert.equal(verificationIsCurrent({ status: 'verified' }), false)
+})
+
+check('004 有疑问时展示确认，不再直接发起修复；验收方式固定列', () => {
+  assert.doesNotMatch(ISSUE_PANEL_SOURCE, /onClick=\{\(\) => onFix\(issue.id\)\}/)
+  assert.match(ISSUE_PANEL_SOURCE, /gridTemplateColumns/)
+  assert.ok(ISSUE_PANEL_SOURCE.includes('<ReviewDialog'))
+  const dialog = readFileSync(new URL('../src/client/Review.tsx', import.meta.url), 'utf8')
+  assert.match(dialog, /按当前假设修复/)
+  assert.match(dialog, /补充并重新分析/)
+  assert.match(dialog, /onCancel=\{onCancel\}/)
+  assert.ok(!dialog.includes('fetch('))
+})
+
+check('004 抽屉顶部关闭操作在标题左侧，不与窗口按钮重叠', () => {
+  const title = sourceSlice(SPEC_CHANGES_SOURCE, 'title={(', 'footer={(')
+  assert.ok(title.indexOf('aria-label="关闭"') >= 0 && title.indexOf('aria-label="关闭"') < title.indexOf('Spec 改动'))
+})
+
+check('004 原文优先且兼容旧摘要，长文本按 Unicode 码点截断', () => {
+  const text = '😀'.repeat(141)
+  assert.deepEqual(feedbackForDisplay({sourceText: text, summary: '摘要'}), {label: '用户反馈', text, preview: '😀'.repeat(139) + '…'})
+  assert.deepEqual(feedbackForDisplay({sourceText: ' ', summary: '摘要'}), {label: '问题摘要', text: '摘要', preview: '摘要'})
+  assert.equal(feedbackForDisplay({}).text, '')
+})
+
+check('004 待确认不能直接修复，确认绑定分析代次且与发布凭据隔离', () => {
+  const normal = pipeline({status: 'analyzed'})
+  const pending = pipeline({status: 'analyzed', spec: {...SPEC, openQuestions: [' ', '确认？', null]}})
+  assert.deepEqual(reviewItems(pending.spec.openQuestions), ['确认？'])
+  assert.deepEqual(reviewAction(normal, 'fix'), {kind: 'fix', analysisId: 'analysis-1'})
+  assert.equal(reviewAction(normal, 'confirm'), null)
+  assert.equal(reviewAction(pending, 'fix'), null)
+  assert.deepEqual(reviewAction(pending, 'confirm'), {kind: 'fix', analysisId: 'analysis-1', confirmAssumptions: true})
+  assert.equal(reviewAction({...pending, analysisId: undefined}, 'confirm'), null)
+})
+
+check('004 补充信息仅启动分析，空白及超长不发请求', () => {
+  const pending = pipeline({status: 'analyzed', spec: {...SPEC, openQuestions: ['哪个页面？']}})
+  assert.deepEqual(reviewAction(pending, 'clarify', ' 统计页 '), {kind: 'analyze', analysisId: 'analysis-1', clarification: '统计页'})
+  assert.equal(reviewAction(pending, 'clarify', '  '), null)
+  assert.equal(reviewAction(pending, 'clarify', 'a'.repeat(1001)), null)
+  assert.equal(reviewAction(pending, 'clarify', 'a'.repeat(1000)).kind, 'analyze')
 })
 
 let failed = 0

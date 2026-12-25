@@ -1,11 +1,16 @@
 import React, { useCallback, useEffect, useId, useMemo, useState } from 'react'
-import { Alert, Button, Card, Empty, Image, Segmented, Space, Spin, Tag } from 'antd'
+import { Alert, Button, Card, Empty, Image, Segmented, Space, Spin, Tag, theme } from 'antd'
+import { Feedback, ReviewDialog, SourceInfo } from './Review'
+import type { ReviewAction } from './pipelineView'
 import { SettingOutlined } from '@ant-design/icons'
 import SettingsDrawer from './SettingsDrawer'
 import { SpecChangesBlock, SpecChangesDrawer } from './SpecChanges'
 import {
   briefSummary,
   panelActions,
+  reviewAction,
+  reviewItems,
+  verificationIsCurrent,
   pipelineStatusLabel,
   specChangesForDisplay,
   verificationVerdictLabel,
@@ -27,12 +32,10 @@ import type {
 const ISSUE_ROUTE = '/qq-bot/issues'
 const REFRESH_MS = 15_000
 
-/** 手写样式用的基础色（不引入 antd 的 Typography / Card）。 */
-const INK = '#1f2329'
-const INK_SECONDARY = '#8c8c8c'
-const INK_TERTIARY = '#a6a6a6'
-const BORDER = '#f0f0f0'
-const CARD_BG = '#ffffff'
+const INK = 'var(--qq-text)'
+const INK_SECONDARY = 'var(--qq-secondary)'
+const INK_TERTIARY = INK_SECONDARY
+const BORDER = 'var(--qq-border)'
 
 const KIND_META: Record<IssueKind, { label: string; color: string }> = {
   bug: { label: 'BUG', color: 'red' },
@@ -85,11 +88,11 @@ function Muted({ children, size = 12 }: { children: React.ReactNode; size?: numb
 }
 
 /** 规格区块：期望行为、可逐条核对的 AC、非目标、假设、待确认问题。 */
-function SpecBlock({ spec }: { spec: AnalysisSpec }) {
+function SpecBlock({ spec, verification }: { spec: AnalysisSpec; verification?: VerificationResult }) {
   const acceptance = Array.isArray(spec.acceptanceCriteria) ? spec.acceptanceCriteria : []
   const nonGoals = Array.isArray(spec.nonGoals) ? spec.nonGoals : []
   const assumptions = Array.isArray(spec.assumptions) ? spec.assumptions : []
-  const openQuestions = Array.isArray(spec.openQuestions) ? spec.openQuestions : []
+  const results = new Map((verification?.criteria ?? []).map(item => [item.id, item.status]))
   return (
     <div style={{ marginTop: 8, borderTop: `1px dashed ${BORDER}`, paddingTop: 6 }}>
       <div style={{ fontSize: 12, fontWeight: 600, color: INK }}>规格</div>
@@ -97,16 +100,20 @@ function SpecBlock({ spec }: { spec: AnalysisSpec }) {
         <b>期望行为：</b>{String(spec.desiredBehavior ?? '')}
       </div>
       <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 4 }}><b>验收标准：</b></div>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-        {acceptance.map((ac) => (
-          <div key={ac.id} style={{ fontSize: 12, lineHeight: 1.55, color: INK }}>
-            <Tag color="blue" style={{ marginInlineEnd: 4 }}>{ac.id}</Tag>
-            {ac.text}
-            <Tag color={ac.verifyBy === 'manual' ? 'gold' : 'default'} style={{ marginInlineStart: 4 }}>
-              {ac.verifyBy === 'manual' ? '人工检查' : '自动测试'}
-            </Tag>
+      <div style={{ containerType: 'inline-size' }}>
+        {acceptance.map(ac => {
+          const status = CRITERION_STATUS_META[results.get(ac.id) ?? '']
+          return <div className="qq-ac-row" key={ac.id} style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 4.6em) minmax(0, 1fr) max-content', gap: '4px 10px', alignItems: 'start', fontSize: 13, margin: '8px 0' }}>
+            <Tag color="blue" style={{ margin: 0, whiteSpace: 'normal', justifySelf: 'start' }}>{ac.id}</Tag>
+            <span className="qq-ac-text">{ac.text}</span>
+            <div style={{ display: 'grid', gridColumn: 3, gridRow: 1, gap: 3 }}>
+              <Tag color={ac.verifyBy === 'manual' ? 'gold' : 'default'} style={{ margin: 0 }}>
+                {ac.verifyBy === 'manual' ? '人工检查' : '自动测试'}
+              </Tag>
+              {status && <Tag color={status.color} style={{ margin: 0 }}>{status.label}</Tag>}
+            </div>
           </div>
-        ))}
+        })}
       </div>
       {nonGoals.length > 0 ? (
         <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 4 }}><b>非目标：</b>{nonGoals.join('；')}</div>
@@ -114,19 +121,7 @@ function SpecBlock({ spec }: { spec: AnalysisSpec }) {
       {assumptions.length > 0 ? (
         <div style={{ fontSize: 12, lineHeight: 1.6 }}><b>假设：</b>{assumptions.join('；')}</div>
       ) : null}
-      {openQuestions.length > 0 ? (
-        <Alert
-          style={{ marginTop: 6 }}
-          type="warning"
-          showIcon
-          message="待确认问题（点击修复即按已记录假设继续）"
-          description={(
-            <ul style={{ margin: 0, paddingLeft: 18 }}>
-              {openQuestions.map((question, index) => <li key={index}>{question}</li>)}
-            </ul>
-          )}
-        />
-      ) : null}
+      {reviewItems(spec.openQuestions).length > 0 && <div>分析时待确认：{reviewItems(spec.openQuestions).join('；')}</div>}
     </div>
   )
 }
@@ -141,18 +136,18 @@ function PlanBlock({ plan }: { plan: AnalysisPlan }) {
     <div style={{ marginTop: 8, borderTop: `1px dashed ${BORDER}`, paddingTop: 6 }}>
       <div style={{ fontSize: 12, fontWeight: 600, color: INK }}>计划</div>
       <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 2 }}><b>根因：</b>{String(plan.rootCause ?? '')}</div>
-      <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 2 }}><b>代码依据：</b></div>
-      {evidence.map((item, index) => (
-        <div key={index} style={{ fontSize: 11, color: INK_SECONDARY, lineHeight: 1.5 }}>
-          {item.file}{item.line ? `:${item.line}` : ''}{item.note ? ` — ${item.note}` : ''}
-        </div>
-      ))}
+      {evidence.length > 0 && <details>
+        <summary style={{ cursor: 'pointer' }}>代码依据（{evidence.length}）</summary>
+        <ul>{evidence.map((item, index) => (
+          <li key={index}><code>{item.file}{item.line ? `:${item.line}` : ''}</code>{item.note ? ` — ${item.note}` : ''}</li>
+        ))}</ul>
+      </details>}
       <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 2 }}>
         <b>计划改动范围：</b>{scope.length > 0 ? scope.join('、') : '（未填写）'}
       </div>
       <div style={{ fontSize: 12, lineHeight: 1.6 }}><b>逐条验证计划：</b></div>
       {verificationPlan.map((item, index) => (
-        <div key={`${item.acId}-${index}`} style={{ fontSize: 11, color: INK_SECONDARY, lineHeight: 1.5 }}>
+        <div key={`${item.acId}-${index}`} style={{ fontSize: 13, lineHeight: 1.6 }}>
           {item.acId}：{item.how}
         </div>
       ))}
@@ -267,7 +262,7 @@ function BriefBlock({ pipeline }: { pipeline: IssuePipeline }) {
 }
 
 /** 流水线结论：简述/分析详情/修复与验证详情三层；旧 001 记录也走同一紧凑布局。 */
-function PipelineBlock({ pipeline }: { pipeline: IssuePipeline }) {
+function PipelineBlock({ pipeline, children }: { pipeline: IssuePipeline; children?: React.ReactNode }) {
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [specOpen, setSpecOpen] = useState(false)
   const [fixOpen, setFixOpen] = useState(false)
@@ -297,14 +292,17 @@ function PipelineBlock({ pipeline }: { pipeline: IssuePipeline }) {
     if (!hasFixDetails) setFixOpen(false)
   }, [hasFixDetails])
   return (
-    <div style={{ border: `1px solid ${BORDER}`, borderRadius: 6, padding: '8px 10px', background: '#fafbfc' }}>
+    <div style={{ border: `1px solid ${BORDER}`, borderRadius: 6, padding: '10px 12px', background: 'var(--qq-subtle)', fontSize: 13 }}>
       <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
         {meta ? <Tag color={meta.color} style={{ marginInlineEnd: 0 }}>{meta.label}</Tag> : null}
         {pipeline.ref ? <Muted size={11}>版本 {pipeline.ref}</Muted> : null}
-        {pipeline.sessionId ? <Muted size={11}>会话 {pipeline.sessionId.slice(0, 14)}…</Muted> : null}
+        {pipeline.sdd && <Tag color={pipeline.sdd.enabled ? 'cyan' : 'default'}>
+          {pipeline.sdd.enabled ? (pipeline.sdd.mode === 'auto' ? 'SDD 自动启用' : 'SDD 已启用') : 'SDD 未启用'}
+        </Tag>}
         <span style={{ flex: 1 }} />
       </div>
       <BriefBlock pipeline={pipeline} />
+      {children}
       {hasAnalysisDetails ? (
         <>
           <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginTop: 4 }}>
@@ -333,24 +331,26 @@ function PipelineBlock({ pipeline }: { pipeline: IssuePipeline }) {
           <div id={detailsRegionId} hidden={!detailsOpen}>
             {detailsOpen ? (
               <>
+                {pipeline.clarification && <div style={{ whiteSpace: 'pre-wrap' }}><b>本次补充：</b>{pipeline.clarification}</div>}
                 {analysisText.length > 0 ? (
-                  <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 4, whiteSpace: 'pre-wrap', color: INK }}>
-                    <b>分析详情：</b>{analysisText}
+                  <div style={{ fontSize: 13, lineHeight: 1.7, marginBlock: 8, whiteSpace: 'pre-wrap', color: INK }}>
+                    <b>分析详情：</b>
+                    {analysisText.split(/(?<=[。！？])(?=高置信度|中置信度|低置信度|建议|可排除|无法排除)/u).map((line, i) => <div key={i}>{line}</div>)}
                   </div>
                 ) : null}
                 {Array.isArray(pipeline.files) && pipeline.files.length > 0 ? (
-                  <div style={{ fontSize: 11, color: INK_TERTIARY, marginTop: 6 }}>
-                    相关文件：{pipeline.files.join('、')}
-                  </div>
+                  <details><summary style={{ cursor: 'pointer' }}>相关文件：{pipeline.files.length}</summary>
+                    <ul>{pipeline.files.map((file, i) => <li key={i}><code>{file}</code></li>)}</ul>
+                  </details>
                 ) : null}
                 {Array.isArray(pipeline.steps) && pipeline.steps.length > 0 ? (
-                  <div style={{ fontSize: 11, color: INK_TERTIARY, marginTop: 4 }}>
-                    步骤：{pipeline.steps.join('；')}
-                  </div>
+                  <details><summary style={{ cursor: 'pointer' }}>复现与验证步骤：{pipeline.steps.length}</summary>
+                    <ol>{pipeline.steps.map((step, i) => <li key={i}>{step}</li>)}</ol>
+                  </details>
                 ) : null}
-                {pipeline.spec ? <SpecBlock spec={pipeline.spec} /> : null}
-                {pipeline.plan ? <PlanBlock plan={pipeline.plan} /> : null}
-                {specChanges.hasChanges ? <SpecChangesBlock changes={specChanges} /> : null}
+                {pipeline.spec ? <SpecBlock spec={pipeline.spec} verification={verificationIsCurrent(pipeline) ? pipeline.verification : undefined} /> : null}
+                {pipeline.plan ? <details><summary style={{ cursor: 'pointer' }}>实现计划与风险</summary><PlanBlock plan={pipeline.plan} /></details> : null}
+                {specChanges.hasChanges ? <SpecChangesBlock changes={specChanges} pipeline={pipeline} /> : null}
               </>
             ) : null}
           </div>
@@ -423,6 +423,7 @@ function PipelineBlock({ pipeline }: { pipeline: IssuePipeline }) {
         </div>
       ) : null}
       <SpecChangesDrawer
+        pipeline={pipeline}
         open={specOpen && specChanges.hasChanges}
         onClose={() => setSpecOpen(false)}
         changes={specChanges}
@@ -432,12 +433,12 @@ function PipelineBlock({ pipeline }: { pipeline: IssuePipeline }) {
 }
 
 /** 一条问题：antd Card。 */
-function IssueCard({ issue, autofixReady, busyKind, onAnalyze, onFix, onPublish, onPublishConfirm }: {
+function IssueCard({ issue, autofixReady, busyKind, onAnalyze, onReview, onPublish, onPublishConfirm }: {
   issue: Issue
   autofixReady: boolean
   busyKind: 'analyze' | 'fix' | 'publish' | 'publish-confirm' | null
   onAnalyze: (id: number) => void
-  onFix: (id: number) => void
+  onReview: (action: ReviewAction) => Promise<string>
   onPublish: (id: number) => void
   onPublishConfirm: (id: number) => void
 }) {
@@ -450,6 +451,19 @@ function IssueCard({ issue, autofixReady, busyKind, onAnalyze, onFix, onPublish,
   const actions = panelActions(pipeline, autofixReady)
   const canAnalyze = actions.analyze
   const canFix = actions.fix
+  const [reviewing, setReviewing] = useState(false)
+  const [reviewError, setReviewError] = useState('')
+  const questions = reviewItems(pipeline?.spec?.openQuestions)
+  const needsReview = canFix && questions.length > 0
+  const requestFix = () => {
+    if (!canFix || !pipeline) return
+    const direct = reviewAction(pipeline, 'fix')
+    if (direct) void onReview(direct)
+    else if (needsReview) {
+      setReviewError('')
+      setReviewing(true)
+    }
+  }
   const canPublish = actions.publish && !actions.confirmPartial
   const canConfirmPartial = actions.confirmPartial
   const busy = busyKind !== null
@@ -478,7 +492,7 @@ function IssueCard({ issue, autofixReady, busyKind, onAnalyze, onFix, onPublish,
               <Button size="small" loading={busyKind === 'analyze'} disabled={busy} onClick={() => onAnalyze(issue.id)}>{analyzeLabel}</Button>
             ) : null}
             {canFix ? (
-              <Button size="small" type="primary" loading={busyKind === 'fix'} disabled={busy} onClick={() => onFix(issue.id)}>修复</Button>
+              <Button size="small" type="primary" loading={busyKind === 'fix'} disabled={busy} onClick={requestFix}>{needsReview ? '确认方案' : '修复'}</Button>
             ) : null}
             {canPublish ? (
               <Button size="small" type="primary" loading={busyKind === 'publish'} disabled={busy} onClick={() => onPublish(issue.id)}>提交 PR</Button>
@@ -498,14 +512,12 @@ function IssueCard({ issue, autofixReady, busyKind, onAnalyze, onFix, onPublish,
         )
         : null}
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, overflowWrap: 'anywhere' }}>
         <div style={{ fontSize: 13, fontWeight: 600, color: INK, lineHeight: 1.5 }}>
           {issue.title}
         </div>
 
-        {issue.summary ? (
-          <div style={{ fontSize: 12, color: INK_SECONDARY, lineHeight: 1.55 }}>{issue.summary}</div>
-        ) : null}
+        <Feedback issue={issue} />
 
         {issue.quote?.text ? (
           <div style={{ borderLeft: `2px solid ${BORDER}`, paddingLeft: 8 }}>
@@ -530,12 +542,22 @@ function IssueCard({ issue, autofixReady, busyKind, onAnalyze, onFix, onPublish,
           </Image.PreviewGroup>
         ) : null}
 
-        {pipeline ? <PipelineBlock pipeline={pipeline} /> : null}
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, fontSize: 11, color: INK_TERTIARY }}>
-          {issue.reporter ? <span>提交者 {issue.reporter}</span> : null}
-          {issue.conversation ? <span>{issue.conversation}</span> : null}
-        </div>
+        {pipeline && <PipelineBlock pipeline={pipeline}>
+          {needsReview && <Alert type="warning" showIcon style={{ marginTop: 8, padding: '6px 10px' }}
+            message={<div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: 13 }}>
+              <b>{questions.length} 个待确认问题</b>
+              <span style={{ flex: '1 1 16em', minWidth: 0 }}>{questions[0]}</span>
+              <Button type="link" size="small" disabled={busy} onClick={requestFix}>查看并确认</Button>
+            </div>} />}
+        </PipelineBlock>}
+        {needsReview && reviewing && pipeline && <ReviewDialog pipeline={pipeline} id={issue.id}
+          busy={busy} error={reviewError} allowAnalyze={canAnalyze} onCancel={() => setReviewing(false)} onSubmit={async action => {
+            setReviewError('')
+            const message = await onReview(action)
+            if (message) setReviewError(message)
+            else setReviewing(false)
+          }} />}
+        <SourceInfo issue={issue} />
       </div>
     </Card>
   )
@@ -543,6 +565,8 @@ function IssueCard({ issue, autofixReady, busyKind, onAnalyze, onFix, onPublish,
 
 /** 面板正文。 */
 export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
+  const { token } = theme.useToken()
+  const colors = { '--qq-text': token.colorText, '--qq-secondary': token.colorTextSecondary, '--qq-subtle': token.colorFillAlter, '--qq-border': token.colorBorderSecondary }
   const [board, setBoard] = useState<Board | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
@@ -593,7 +617,7 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
   }))
 
   /** POST 一个流水线动作，结束后立即刷新面板。 */
-  const runAction = useCallback(async (kind: 'analyze' | 'fix' | 'publish' | 'publish-confirm', id: number) => {
+  const runAction = useCallback(async (kind: 'analyze' | 'fix' | 'publish' | 'publish-confirm', id: number, fields = {}) => {
     setBusy({ id, kind })
     let actionError = ''
     try {
@@ -602,7 +626,7 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         // 只有「确认并发布（部分验证）」才发送 confirm:true；verified 的重试发布只发 {id}。
-        body: JSON.stringify(kind === 'publish-confirm' ? { id, confirm: true } : { id }),
+        body: JSON.stringify(kind === 'publish-confirm' ? { id, confirm: true } : { id, ...fields }),
       })
       const result = await response.json() as { ok?: boolean; message?: string; needsConfirm?: boolean }
       if (result.ok !== true) {
@@ -615,15 +639,17 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
     } finally {
       // 动作错误必须在随后的面板刷新成功后仍然可见（load 成功默认会清空 error）。
       setError(actionError)
+      await load(actionError.length > 0)
       setBusy(null)
-      void load(actionError.length > 0)
     }
+    return actionError
   }, [load])
 
   const autofixReady = board?.autofix?.ready === true
 
   return (
-    <div style={{ height: '100%', display: 'flex', flexDirection: 'column', padding: '14px 20px 0' }}>
+    <div style={{ ...colors, height: '100%', display: 'flex', flexDirection: 'column', padding: '14px 20px 0' }}>
+      <style>{'@container (max-width: 400px) { .qq-ac-row > .qq-ac-text { grid-column: 1 / -1; grid-row: 2 } }'}</style>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
         <span style={{ fontSize: 15, fontWeight: 600, color: INK }}>问题面板</span>
         <Muted>共 {counts.all} 条</Muted>
@@ -649,9 +675,8 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
       />
 
       <div style={{ flex: 1, overflowY: 'auto', paddingBottom: 12 }}>
-        {error ? (
-          <Alert type="error" showIcon message="出错了" description={error} />
-        ) : board === null ? (
+        {error && <Alert type="error" showIcon message="操作或加载失败" description={error} />}
+        {board === null && error ? null : board === null ? (
           <div style={{ padding: 24, textAlign: 'center' }}><Spin /></div>
         ) : counts.all === 0 ? (
           <Empty
@@ -669,12 +694,12 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {issues.map((issue) => (
               <IssueCard
-                key={issue.id}
+                key={`${issue.id}:${issue.pipeline?.analysisId ?? ''}`}
                 issue={issue}
                 autofixReady={autofixReady}
                 busyKind={busy?.id === issue.id ? busy.kind : null}
                 onAnalyze={(id) => { void runAction('analyze', id) }}
-                onFix={(id) => { void runAction('fix', id) }}
+                onReview={({ kind, ...fields }) => runAction(kind, issue.id, fields)}
                 onPublish={(id) => { void runAction('publish', id) }}
                 onPublishConfirm={(id) => { void runAction('publish-confirm', id) }}
               />

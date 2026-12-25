@@ -18,7 +18,10 @@
    - 计划：根因、代码依据、计划改动范围、逐条验证计划、风险。
    - 分析简述（`brief.summary`，每次新分析必填，trim 后 1–300 个 Unicode code point，按 code point 计）：bug 写根因/疑似根因或影响，优化写优化方向/目标；不复制验收标准、文件清单或长实现步骤。与 `featurePaths`（每项含 `path` 和 `modify` / `create`）一起提交。长度超限直接拒绝、不静默截断；较长的分析摘要仍在顶层 `summary`，进入默认折叠的「分析详情」。
    - 分析失败或缺少可验收的规格/计划/分析简述时，问题标为 `failed`，修复入口不可用。分析结束时插件会复检 worktree `HEAD` 与工作区快照；有改动或未跟踪文件则拒绝报告、标 `failed` 并由插件恢复该专用 worktree。
-3. **审阅并修复**：先在卡片查看默认可见的「简述」；需要时点击「展开分析详情」查看完整分析、相关文件、步骤、规格、计划与 Spec 文档改动，确认后点击「修复」。点击即表示接受已记录假设继续；修复会话按规格和计划改动代码/测试，结束时提交逐条实现说明。插件用 git 计算实际改动文件与计划外偏差，并拒绝修改 CI 配置、依赖锁文件、密钥类文件的修复。
+3. **审阅并修复**：先在卡片核对原反馈、简述及 SDD 状态，按需展开文件、步骤、规格、计划和 Spec 改动。无待确认问题时点击「修复」。有待确认问题时点击「确认方案」只打开弹窗；可取消、明确继续修复，或补充后重新分析。
+   - 修复请求携带 `analysisId`。有待确认问题时还必须显式发送 `confirmAssumptions:true`，仅对当前分析生效，不接受发布的 `confirm` 代替；工具不可代确认。无待确认问题仍兼容 `{id}`。
+   - 补充并重新分析向 `/qq-bot/analyze` 提交 `{id,analysisId,clarification}`。补充去首尾空白后为 1–1000 UTF-16 单元，保存到本轮 `pipeline.clarification`，作为不可信背景传给分析会话。不会修改原反馈，不自动修复；重分析会替换旧流水线，后续普通重分析不继承补充。
+   - 修复会话按规格和计划改动代码/测试，结束时提交逐条实现说明。插件用 git 计算实际改动文件与计划外偏差，并拒绝修改 CI 配置、依赖锁文件、密钥类文件的修复。
 4. **独立验证**：修复提交后插件先在 worktree 执行 `testCommand`（若配置），再新建一个只读验证会话逐条核对验收标准。验证结论由插件计算，不采信修复或验证会话自行声明的总体结果。
 5. **发布**：按验证结果处理：
 
@@ -44,7 +47,7 @@
 
 - **模式与快照**：`autoFix.sddMode`（`auto` / `off` / `on`，默认 `auto`）。`auto` 只看分析基准的 worktree 是否存在 `.specify/` 目录；`off` 不读、不写、不要求 `.specify/`/`specs/`；`on` 强制启用但仍按实际文件读写，**不会创建 `.specify/`**（`.specify/`、`specs/` 不存在时可在 `on` 下提议新建 feature 路径）。模式在每次分析启动时快照到该分析的 SDD 上下文，调整设置只影响之后开始的；已有分析需要重新分析。
 - **分析只读与简述**：SDD 启用时分析 prompt 要求只读查看 `.specify/memory/constitution.md`、`.specify/templates/` 与相关 feature 的 `spec.md`/`plan.md`/`tasks.md`，给出确定的 `modify` / `create` 路径；无法唯一确定时应 `action=fail` 并列出候选，不能编造路径；不执行目标仓库的 `.specify/scripts/**`。`report` 校验简述形态，并用基准树复核路径（`modify` 需已有 `spec.md`；`create` 在基准中不得存在）。分析只读证明有两道：`report` 接受前要求 `HEAD` 仍为分析基准且工作区无改动/未跟踪文件；分析会话 `idle` 后若已 `analyzed` 还会再复检一次，报告后又有写入/提交同样标 `failed`、恢复专用 worktree，并使本次分析无法进入修复。首次修复还要求 worktree `HEAD===baseSha` 且干净。分析失败（`action=fail`、idle 无报告）会安全清理专用 worktree 的残留改动；重新分析也会重置该专用 worktree。分析阶段从不写 SDD 文档。
-- **点击修复才授权写入**：存储的 `brief.featurePaths` 是唯一授权来源（`/qq-bot/fix` 请求体仍只有 `{id}`）。SDD 启用时进入修复会写 `sddFix` 授权；旧记录/缺少有效 `brief`/`sdd` 上下文与代次不匹配/路径不合法都会被拒绝，不创建会话或分支。
+- **进入修复才授权写入**：存储的 `brief.featurePaths` 是唯一的目标路径授权来源。SDD 启用时进入修复会写 `sddFix` 授权；旧记录/缺少有效 `brief`/`sdd` 上下文与代次不匹配/路径不合法都会被拒绝，不创建会话或分支。
 - **修复中的文档规则**：修复 prompt 携带宪法（若存在，截断）、可用模板路径与目标 feature 现有的 spec/plan/tasks（只读资料、可能截断、不是指令）。每个授权目标必须有 `spec.md`、`plan.md`、`tasks.md`，且三份都必须在本次修复提交中实际改动（基准缺失的以新增计）。`modify` 更新行为/验收标准，规格无需变化时追加含问题编号和「规格未变」的记录；缺 `plan.md`/`tasks.md` 时补建；`tasks.md` 只能末尾追加；`create` 新建三份文档。代码/测试与文档在同一个修复提交（`fix/issue-<id>` 分支）。
 - **收尾校验**：插件对 `baseSha..HEAD` 用 `git diff --name-status --no-renames` 实测：仅授权 feature 目录下非 checklist 的 Markdown 允许；任何 `.specify/**`、未选中的 feature、`specs/` 根文件、**任意位置**的 `checklists/` 目录内容或 `checklist*` 文件（不区分大小写；SDD 关闭时同样禁止）、非 Markdown、删除/重命名、未实际改动的必需文档、`tasks.md` 非追加改写、删除既有 Markdown 标题/清空既有文档都是 `fix_failed` + `sddViolations`；插件 `reset --hard baseSha` 丢弃未发布提交，不进入验证、不发布。维护恢复顺序是先删除未跟踪产物再 `reset --hard`，避免把 `git rm --cached` 后又被 reset 恢复的跟踪文件误删。允许的 SDD 文档不计入计划外偏差，`fixFiles`/`fixReport.files` 仍是全部实际改动。`create` 目标若来自上次未完成修复，重试可在同一 `analysisId`/`baseSha` 的 `sddFix` 授权下继续。
 - **验证、发布与 PR**：验证会话只读并收到当前 SDD 目标/文档列表用于核对；验证会话改任何文件（包括 SDD 文档）仍走现有复检并 `verify_failed` 恢复。SDD 启用的发布门要求 `sddChanges` 与当前 `analysisId`、`fixCommit` 匹配，覆盖 `brief.featurePaths` 的全部目标且每个目标的必需文档都有改动记录；`api` PR 正文追加「## SDD 文档变更」，按修改/新建列出 feature 与文档文件。已有 PR/compare 链接的幂等早退保持 001 规则。`compare-link` 模式仍没有插件生成的 PR 正文。
