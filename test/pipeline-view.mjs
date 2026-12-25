@@ -5,13 +5,16 @@
  * Node 22 直接按类型剥除 import 纯 TS 模块（同 test/settings-model.mjs），不需要编译。
  */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import {
   briefFeatures,
   briefIsCurrent,
+  briefSummary,
   criterionStatusLabel,
   panelActions,
   pipelineStatusLabel,
   sddChangesForDisplay,
+  specChangesForDisplay,
   verificationIsCurrent,
   verificationVerdictLabel,
 } from '../src/client/pipelineView.ts'
@@ -67,10 +70,19 @@ const VERIFIED = {
 }
 
 const BRIEF = {
+  schemaVersion: 2,
+  analysisId: 'analysis-1',
+  summary: '分析结果：根因在 value 初始为 1。',
+  featurePaths: [{ path: 'specs/001-existing', action: 'modify' }],
+  candidates: [],
+  recordedAt: 1,
+}
+/** 旧 002 v1 记录（只读兼容，不迁移）。 */
+const LEGACY_BRIEF = {
   schemaVersion: 1,
   analysisId: 'analysis-1',
-  analysis: '分析结果',
-  direction: '修复方向',
+  analysis: '旧分析结果',
+  direction: '旧修复方向',
   featurePaths: [{ path: 'specs/001-existing', action: 'modify' }],
   candidates: [],
   recordedAt: 1,
@@ -83,6 +95,26 @@ const SDD = {
   hasSpecify: true,
   baseSha: 'base-1',
   detectedAt: 1,
+}
+const SDD_CHANGES = {
+  schemaVersion: 1,
+  analysisId: 'analysis-1',
+  fixCommit: 'commit-1',
+  features: [
+    {
+      path: 'specs/001-existing',
+      action: 'modify',
+      files: ['specs/001-existing/spec.md', 'specs/001-existing/plan.md', 'specs/001-existing/tasks.md'],
+      created: [],
+    },
+    {
+      path: 'specs/003-new',
+      action: 'create',
+      files: ['specs/003-new/spec.md'],
+      created: ['specs/003-new/spec.md'],
+    },
+  ],
+  recordedAt: 1,
 }
 
 /** 基准 pipeline（verified 且证据当前）。 */
@@ -270,9 +302,10 @@ check('缺少新字段的旧 pipeline 调用 panelActions 不抛错', () => {
   assert.equal(panelActions(legacy, true).fix, false)
 })
 
-check('briefIsCurrent：合法 002 brief 通过；缺字段/代次/形状不合法返回 false', () => {
+check('briefIsCurrent：合法 v2 summary 或旧 002 v1 通过；缺字段/代次/形状不合法返回 false', () => {
   const current = pipeline({ status: 'analyzed' })
   assert.equal(briefIsCurrent(current), true)
+  assert.equal(briefIsCurrent({ ...current, brief: LEGACY_BRIEF }), true, '旧 002 analysis+direction 仍可修复')
   assert.equal(briefIsCurrent(undefined), false)
   assert.equal(briefIsCurrent(null), false)
   assert.equal(briefIsCurrent({ status: 'analyzed' }), false)
@@ -280,8 +313,20 @@ check('briefIsCurrent：合法 002 brief 通过；缺字段/代次/形状不合�
   assert.equal(briefIsCurrent({ ...current, sdd: undefined }), false)
   assert.equal(briefIsCurrent({ ...current, brief: { ...BRIEF, analysisId: 'old' } }), false)
   assert.equal(briefIsCurrent({ ...current, sdd: { ...SDD, analysisId: 'old' } }), false)
-  assert.equal(briefIsCurrent({ ...current, brief: { ...BRIEF, analysis: '   ' } }), false)
-  assert.equal(briefIsCurrent({ ...current, brief: { ...BRIEF, direction: '' } }), false)
+  assert.equal(briefIsCurrent({ ...current, brief: { ...BRIEF, summary: '   ' } }), false)
+  assert.equal(briefIsCurrent({ ...current, brief: { ...BRIEF, summary: '' } }), false)
+  assert.equal(briefIsCurrent({ ...current, brief: { ...BRIEF, summary: 'x'.repeat(301) } }), false, '新 summary 超 300 code point 不 current')
+  assert.equal(briefIsCurrent({ ...current, brief: { ...BRIEF, summary: '😀'.repeat(300) } }), true, '300 个 emoji 按 code point 合法')
+  assert.equal(briefIsCurrent({ ...current, brief: { ...BRIEF, summary: '😀'.repeat(301) } }), false)
+  assert.equal(briefIsCurrent({ ...current, brief: { ...BRIEF, summary: 'x'.repeat(301), ...LEGACY_BRIEF } }), false, 'summary 超长不回退旧字段')
+  assert.equal(briefIsCurrent({ ...current, brief: { ...LEGACY_BRIEF, direction: '' } }), false)
+  assert.equal(briefIsCurrent({ ...current, brief: { ...LEGACY_BRIEF, analysis: '   ' } }), false)
+  assert.equal(briefIsCurrent({ ...current, brief: { ...LEGACY_BRIEF, analysis: undefined } }), false)
+  assert.equal(briefIsCurrent({ ...current, brief: { ...LEGACY_BRIEF, direction: undefined } }), false)
+  assert.equal(briefIsCurrent({
+    ...current,
+    brief: { ...LEGACY_BRIEF, analysis: '旧分析'.repeat(400), direction: '旧方向'.repeat(400) },
+  }), true, '旧 002 文本不新增长度上限（仍可修复/展示由显示层裁剪）')
   assert.equal(briefIsCurrent({ ...current, brief: { ...BRIEF, featurePaths: [{ path: 'specs/01-x', action: 'modify' }] } }), false)
   assert.equal(briefIsCurrent({ ...current, brief: { ...BRIEF, featurePaths: [{ path: 'specs/001-x', action: 'delete' }] } }), false)
   assert.equal(briefIsCurrent({ ...current, brief: { ...BRIEF, featurePaths: [] } }), false, 'SDD 启用时不能为空')
@@ -320,7 +365,7 @@ check('panelActions：无 brief 的旧 analyzed/fix_failed/verify_failed/fixed �
   assert.deepEqual(panelActions(pipeline({ status: 'analyzed' }), false), ALL_FALSE)
 })
 
-check('briefFeatures：动作标签、候选仅展示；旧字段缺失安全返回空', () => {
+check('briefFeatures：只返回 features/candidates，动作标签与候选仅展示、空/非法数据安全', () => {
   const display = briefFeatures(pipeline({
     brief: {
       ...BRIEF,
@@ -331,14 +376,20 @@ check('briefFeatures：动作标签、候选仅展示；旧字段缺失安全返
       candidates: ['specs/004-maybe'],
     },
   }))
-  assert.equal(display.analysis, '分析结果')
-  assert.equal(display.direction, '修复方向')
+  assert.deepEqual(Object.keys(display).sort(), ['candidates', 'features'])
+  assert.equal(display.analysis, undefined)
+  assert.equal(display.direction, undefined)
+  assert.equal(display.summary, undefined)
   assert.deepEqual(display.features.map((item) => item.label), ['修改', '新建'])
   assert.deepEqual(display.features.map((item) => item.path), ['specs/001-existing', 'specs/003-new'])
   assert.deepEqual(display.candidates, ['specs/004-maybe'])
   assert.equal(display.features.some((item) => item.path === 'specs/004-maybe'), false, '候选不能进入写入目标')
-  assert.deepEqual(briefFeatures(undefined), { analysis: '', direction: '', features: [], candidates: [] })
-  assert.deepEqual(briefFeatures({ status: 'analyzed' }), { analysis: '', direction: '', features: [], candidates: [] })
+  const legacy = briefFeatures(pipeline({ brief: LEGACY_BRIEF }))
+  assert.deepEqual(legacy.candidates, [])
+  assert.equal('analysis' in legacy, false)
+  assert.equal('direction' in legacy, false)
+  assert.deepEqual(briefFeatures(undefined), { features: [], candidates: [] })
+  assert.deepEqual(briefFeatures({ status: 'analyzed' }), { features: [], candidates: [] })
   assert.doesNotThrow(() => briefFeatures({ brief: { analysis: 1, featurePaths: 'x' } }))
 })
 
@@ -363,6 +414,350 @@ check('sddChangesForDisplay：仅当前 analysisId+fixCommit 的 features 展示
   assert.deepEqual(sddChangesForDisplay(pipeline({ sddChanges: undefined })), [])
   assert.deepEqual(sddChangesForDisplay(undefined), [])
   assert.doesNotThrow(() => sddChangesForDisplay({ status: 'verified', analysisId: 'analysis-1', fixCommit: 'commit-1' }))
+})
+
+check('briefSummary：新 summary trim/300/301/emoji/优先级、旧 002 拼接与截断、旧 001 空、stale 空；不改入参', () => {
+  const base = { status: 'analyzed', analysisId: 'analysis-1' }
+  assert.deepEqual(briefSummary(undefined), { summary: '', truncated: false, legacy: false })
+  assert.deepEqual(briefSummary(null), { summary: '', truncated: false, legacy: false })
+  assert.deepEqual(briefSummary({ status: 'analyzed' }), { summary: '', truncated: false, legacy: false })
+  // 旧 001：无 brief，不伪造简述。
+  assert.deepEqual(briefSummary({ status: 'analyzed', summary: '旧摘要', files: ['a'], steps: ['b'], spec: SPEC, plan: PLAN }), {
+    summary: '', truncated: false, legacy: false,
+  })
+  // 新 summary trim 后展示，不需要 SDD 上下文也能显示。
+  const modern = briefSummary({ ...base, brief: { ...BRIEF, summary: '  新简述  ' } })
+  assert.deepEqual(modern, { summary: '新简述', truncated: false, legacy: false })
+  assert.deepEqual(Object.keys(modern).sort(), ['legacy', 'summary', 'truncated'])
+  // 300 原样；301 取前 299 + '…'（含省略号总 code point = 300）。
+  const ascii300 = 'a'.repeat(300)
+  assert.deepEqual(briefSummary({ ...base, brief: { ...BRIEF, summary: `  ${ascii300}  ` } }), {
+    summary: ascii300, truncated: false, legacy: false,
+  })
+  const asciiCut = briefSummary({ ...base, brief: { ...BRIEF, summary: 'a'.repeat(301) } })
+  assert.equal(asciiCut.summary, `${'a'.repeat(299)}…`)
+  assert.equal(Array.from(asciiCut.summary).length, 300)
+  assert.equal(asciiCut.truncated, true)
+  assert.equal(asciiCut.legacy, false)
+  assert.equal(briefSummary({ ...base, brief: { ...BRIEF, summary: '😀'.repeat(300) } }).truncated, false)
+  const emojiCut = briefSummary({ ...base, brief: { ...BRIEF, summary: '😀'.repeat(301) } })
+  assert.equal(emojiCut.summary, `${'😀'.repeat(299)}…`, '按 code point 而非 UTF-16 裁到 299 + …')
+  assert.equal(Array.from(emojiCut.summary).length, 300)
+  assert.equal(emojiCut.truncated, true)
+  // summary 优先于旧字段；summary 为空白时回退旧字段。
+  assert.deepEqual(briefSummary({ ...base, brief: { ...LEGACY_BRIEF, summary: '新优先' } }), {
+    summary: '新优先', truncated: false, legacy: false,
+  })
+  const longSummaryWithLegacy = briefSummary({ ...base, brief: { ...LEGACY_BRIEF, summary: 'x'.repeat(301) } })
+  assert.equal(longSummaryWithLegacy.legacy, false, '非空 summary 超长时不回退旧字段')
+  assert.equal(longSummaryWithLegacy.truncated, true)
+  assert.deepEqual(briefSummary({ ...base, brief: { ...LEGACY_BRIEF, summary: '   ' } }), {
+    summary: '旧分析结果；旧修复方向', truncated: false, legacy: true,
+  })
+  // 旧 002：analysis 与 direction trim 后用中文分号拼接，legacy=true。
+  assert.deepEqual(briefSummary({ ...base, brief: { ...LEGACY_BRIEF, analysis: '  原因 A ', direction: ' 方向 B  ' } }), {
+    summary: '原因 A；方向 B', truncated: false, legacy: true,
+  })
+  assert.deepEqual(briefSummary({ ...base, brief: { ...LEGACY_BRIEF, direction: '   ' } }), {
+    summary: '旧分析结果', truncated: false, legacy: true,
+  })
+  // 旧拼接近/超过 300：不超过原样；超过按 299 + '…'。
+  const legacyLong = briefSummary({
+    ...base,
+    brief: { ...LEGACY_BRIEF, analysis: 'a'.repeat(200), direction: 'b'.repeat(200) },
+  })
+  assert.equal(legacyLong.legacy, true)
+  assert.equal(legacyLong.truncated, true)
+  assert.equal(Array.from(legacyLong.summary).length, 300)
+  assert.equal(legacyLong.summary, `${'a'.repeat(200)}；${'b'.repeat(98)}…`)
+  assert.deepEqual(briefSummary({ ...base, brief: { ...LEGACY_BRIEF, analysis: 'a'.repeat(150), direction: 'b'.repeat(149) } }), {
+    summary: `${'a'.repeat(150)}；${'b'.repeat(149)}`, truncated: false, legacy: true,
+  })
+  // stale analysisId 防御：不显示旧代次的简述。
+  assert.deepEqual(briefSummary({ ...base, brief: { ...BRIEF, analysisId: 'old' } }), {
+    summary: '', truncated: false, legacy: false,
+  })
+  assert.deepEqual(briefSummary({ ...base, brief: { ...LEGACY_BRIEF, analysisId: 'old' } }), {
+    summary: '', truncated: false, legacy: false,
+  })
+  // 不修改入参。
+  const source = { ...base, brief: { ...LEGACY_BRIEF, analysis: ' 原因 ', direction: ' 方向 ' } }
+  const before = JSON.stringify(source)
+  briefSummary(source)
+  assert.equal(JSON.stringify(source), before)
+})
+
+check('specChangesForDisplay：无数据/仅 planned/仅 actual/both/候选/SDD 关闭/stale/旧 001 矩阵与 count 去重', () => {
+  const emptyShape = { stage: 'none', planned: [], actual: [], candidates: [], hasChanges: false, changeCount: 0 }
+  const noData = specChangesForDisplay(pipeline({
+    status: 'analyzed',
+    brief: { ...BRIEF, featurePaths: [], candidates: [] },
+    sddChanges: undefined,
+  }))
+  assert.deepEqual(noData, emptyShape)
+  assert.deepEqual(specChangesForDisplay(undefined), emptyShape)
+  assert.deepEqual(specChangesForDisplay(null), emptyShape)
+  assert.deepEqual(specChangesForDisplay({ status: 'analyzed' }), emptyShape, '旧 001 无 brief/sdd 安全为空')
+
+  // 仅 planned（分析完成未修复）。
+  const plannedOnly = specChangesForDisplay(pipeline({ status: 'analyzed', sddChanges: undefined }))
+  assert.equal(plannedOnly.stage, 'planned')
+  assert.equal(plannedOnly.hasChanges, true)
+  assert.equal(plannedOnly.changeCount, 1)
+  assert.deepEqual(plannedOnly.planned, [{ path: 'specs/001-existing', action: 'modify', label: '修改' }])
+  assert.deepEqual(plannedOnly.actual, [])
+  assert.deepEqual(plannedOnly.candidates, [])
+
+  // 仅 actual（无 current planned）。
+  const actualOnly = specChangesForDisplay(pipeline({
+    status: 'verified',
+    brief: { ...BRIEF, featurePaths: [] },
+    sddChanges: SDD_CHANGES,
+  }))
+  assert.equal(actualOnly.stage, 'actual')
+  assert.equal(actualOnly.hasChanges, true)
+  assert.equal(actualOnly.changeCount, 2)
+  assert.deepEqual(actualOnly.planned, [])
+  assert.deepEqual(actualOnly.actual.map((item) => item.path), ['specs/001-existing', 'specs/003-new'])
+  assert.deepEqual(actualOnly.actual[0].files, SDD_CHANGES.features[0].files)
+  assert.deepEqual(actualOnly.actual[1].created, ['specs/003-new/spec.md'])
+
+  // planned + actual：两节独立、同 path 不合并，count 按 path 去重。
+  const both = specChangesForDisplay(pipeline({ sddChanges: SDD_CHANGES }))
+  assert.equal(both.stage, 'both')
+  assert.equal(both.hasChanges, true)
+  assert.equal(both.changeCount, 2)
+  assert.deepEqual(both.planned.map((item) => item.path), ['specs/001-existing'])
+  assert.deepEqual(both.actual.map((item) => item.path), ['specs/001-existing', 'specs/003-new'])
+  assert.equal(both.planned[0].label, '修改')
+  assert.equal(both.actual[0].action, 'modify')
+  assert.equal(both.actual[1].action, 'create')
+
+  // 有 planned 时候选显示，但不进 planned/actual、不计 count。
+  const withCandidates = specChangesForDisplay(pipeline({
+    status: 'analyzed',
+    brief: { ...BRIEF, candidates: ['specs/004-maybe'] },
+    sddChanges: undefined,
+  }))
+  assert.deepEqual(withCandidates.candidates, ['specs/004-maybe'])
+  assert.equal(withCandidates.stage, 'planned')
+  assert.equal(withCandidates.hasChanges, true)
+  assert.equal(withCandidates.changeCount, 1)
+  assert.equal(withCandidates.planned.some((item) => item.path === 'specs/004-maybe'), false)
+  assert.equal(withCandidates.actual.some((item) => item.path === 'specs/004-maybe'), false)
+
+  // 只有 candidates：不计入口、stage none；非 current brief 的候选不进入视图。
+  const candidatesOnly = specChangesForDisplay(pipeline({
+    status: 'analyzed',
+    brief: { ...BRIEF, featurePaths: [], candidates: ['specs/004-maybe'] },
+    sddChanges: undefined,
+  }))
+  assert.equal(candidatesOnly.stage, 'none')
+  assert.equal(candidatesOnly.hasChanges, false)
+  assert.equal(candidatesOnly.changeCount, 0)
+  assert.deepEqual(candidatesOnly.planned, [])
+  assert.deepEqual(candidatesOnly.actual, [])
+  assert.deepEqual(candidatesOnly.candidates, [])
+
+  // SDD 关闭：即使遗留 brief 路径/候选/sddChanges 也全部为空。
+  const disabled = specChangesForDisplay(pipeline({
+    sdd: { ...SDD, enabled: false },
+    brief: { ...BRIEF, candidates: ['specs/004-maybe'] },
+    sddChanges: SDD_CHANGES,
+  }))
+  assert.deepEqual(disabled, emptyShape)
+
+  // stale brief：planned/candidates 为空，当前 actual 仍展示。
+  const staleBrief = specChangesForDisplay(pipeline({
+    brief: { ...BRIEF, analysisId: 'old', candidates: ['specs/004-maybe'] },
+    sddChanges: SDD_CHANGES,
+  }))
+  assert.equal(staleBrief.stage, 'actual')
+  assert.deepEqual(staleBrief.planned, [])
+  assert.deepEqual(staleBrief.candidates, [])
+  assert.equal(staleBrief.changeCount, 2)
+
+  // stale sddChanges：actual 为空，planned 保留。
+  const staleActual = specChangesForDisplay(pipeline({ sddChanges: { ...SDD_CHANGES, fixCommit: 'old' } }))
+  assert.equal(staleActual.stage, 'planned')
+  assert.deepEqual(staleActual.actual, [])
+  assert.equal(staleActual.changeCount, 1)
+  const staleAnalysis = specChangesForDisplay(pipeline({ sddChanges: { ...SDD_CHANGES, analysisId: 'old' } }))
+  assert.equal(staleAnalysis.stage, 'planned')
+  assert.deepEqual(staleAnalysis.actual, [])
+
+  // 旧 002 v1 brief 仍可用于 planned（兼容读取）。
+  const legacy = specChangesForDisplay(pipeline({ status: 'analyzed', brief: LEGACY_BRIEF, sddChanges: undefined }))
+  assert.equal(legacy.stage, 'planned')
+  assert.deepEqual(legacy.planned.map((item) => item.path), ['specs/001-existing'])
+
+  // 不修改入参。
+  const source = pipeline({ sddChanges: SDD_CHANGES })
+  const before = JSON.stringify(source)
+  specChangesForDisplay(source)
+  assert.equal(JSON.stringify(source), before)
+})
+
+function sourceSlice(source, startMarker, endMarker) {
+  const start = source.indexOf(startMarker)
+  assert.notEqual(start, -1, `源码缺少起始标记：${startMarker}`)
+  const end = source.indexOf(endMarker, start + startMarker.length)
+  assert.notEqual(end, -1, `源码缺少结束标记：${endMarker}`)
+  return source.slice(start, end)
+}
+
+const ISSUE_PANEL_SOURCE = readFileSync(new URL('../src/client/IssuePanel.tsx', import.meta.url), 'utf8')
+const SPEC_CHANGES_SOURCE = readFileSync(new URL('../src/client/SpecChanges.tsx', import.meta.url), 'utf8')
+
+check('UI 源码契约（IssuePanel）：BriefBlock 只显示简述；详情默认折叠、aria、区块顺序、折叠外保留与旧 001 分支', () => {
+  const panel = ISSUE_PANEL_SOURCE
+  const briefBlock = sourceSlice(panel, 'function BriefBlock(', '/** 流水线结论')
+  assert.ok(briefBlock.includes('briefSummary(pipeline)'), 'BriefBlock 必须使用 briefSummary')
+  assert.ok(briefBlock.includes('简述'))
+  assert.ok(briefBlock.includes("whiteSpace: 'pre-wrap'"))
+  assert.equal(briefBlock.includes('briefFeatures('), false, 'BriefBlock 不得调用 briefFeatures')
+  assert.equal(briefBlock.includes('featurePaths'), false, '简述区不得渲染 featurePaths')
+  assert.equal(briefBlock.includes('candidates'), false, '简述区不得渲染 candidates')
+  assert.equal(briefBlock.includes('SpecBlock'), false)
+  assert.equal(briefBlock.includes('PlanBlock'), false)
+  assert.equal(briefBlock.includes('pipeline.summary'), false)
+  assert.equal(briefBlock.includes('pipeline.files'), false)
+  assert.equal(briefBlock.includes('pipeline.steps'), false)
+
+  assert.ok(panel.includes('const [detailsOpen, setDetailsOpen] = useState(false)'), '详情默认收起')
+  assert.ok(panel.includes('const [specOpen, setSpecOpen] = useState(false)'), '抽屉默认关闭')
+  assert.ok(panel.includes('const detailsRegionId = useId()'))
+  assert.ok(panel.includes('aria-expanded={detailsOpen}'))
+  assert.ok(panel.includes('aria-controls={detailsRegionId}'))
+  assert.ok(panel.includes('id={detailsRegionId}'))
+  const persistentRegion = panel.indexOf('<div id={detailsRegionId} hidden={!detailsOpen}>')
+  assert.notEqual(persistentRegion, -1, '折叠时 aria-controls 引用的区域仍必须存在（hidden 隐藏）')
+  assert.ok(panel.includes("'收起分析详情' : '展开分析详情'"))
+  // 抽屉数据失效后必须复位本地开关，避免下次 hasChanges=true 时未经点击自动弹出；不重置详情展开状态。
+  const pipelineBlock = sourceSlice(panel, 'function PipelineBlock(', '/** 一条问题')
+  assert.ok(pipelineBlock.includes('useEffect(() => {'))
+  assert.match(pipelineBlock, /if \(!specChanges\.hasChanges\) setSpecOpen\(false\)/)
+  assert.match(pipelineBlock, /\[specChanges\.hasChanges\]/)
+  assert.equal(pipelineBlock.includes('setDetailsOpen(false)'), false, '刷新/失效不得重置分析详情的展开状态')
+
+  const detailsStart = panel.indexOf('{detailsOpen ? (')
+  assert.notEqual(detailsStart, -1)
+  assert.ok(detailsStart > persistentRegion, '条件渲染的详情内容位于持久 aria-controls 区域 wrapper 内')
+  // 详情条件渲染结束（后接 hasBrief 的 fragment 结束与旧 001 分支）。
+  const detailsEnd = panel.indexOf('</>', detailsStart)
+  assert.notEqual(detailsEnd, -1)
+  const details = panel.slice(detailsStart, detailsEnd)
+  const outside = panel.slice(0, detailsStart) + panel.slice(detailsEnd)
+  assert.ok(details.includes('<b>分析详情：</b>'))
+  assert.ok(details.includes("whiteSpace: 'pre-wrap'"))
+  assert.ok(details.includes('相关文件：'))
+  assert.ok(details.includes('步骤：'))
+  assert.ok(details.includes('pipeline.spec ? <SpecBlock spec={pipeline.spec} /> : null'))
+  assert.ok(details.includes('pipeline.plan ? <PlanBlock plan={pipeline.plan} /> : null'))
+  assert.ok(details.includes('specChanges.hasChanges ? <SpecChangesBlock changes={specChanges} /> : null'))
+  const specBlockIndex = details.indexOf('<SpecBlock ')
+  const planBlockIndex = details.indexOf('<PlanBlock ')
+  const specChangesIndex = details.indexOf('<SpecChangesBlock ')
+  assert.ok(specBlockIndex >= 0 && planBlockIndex > specBlockIndex, '详情顺序：SpecBlock 在 PlanBlock 之前')
+  assert.ok(specChangesIndex > planBlockIndex, 'SpecChangesBlock 必须在详情末尾（Spec/Plan 之后）')
+  for (const token of [
+    'sddViolations.length > 0 ?',
+    'fixText.length > 0 ?',
+    'pipeline.error',
+    'hasFix ?',
+    'pipeline.fixReport ? <FixReportBlock report={pipeline.fixReport} /> : null',
+    'pipeline.verification ? <VerificationBlock verification={pipeline.verification} /> : null',
+    'SDD 文档校验未通过',
+  ]) {
+    assert.ok(outside.includes(token), `折叠外必须保留：${token}`)
+  }
+  // 旧的外层 SDD 文档变更块已移除。
+  assert.equal(panel.includes('SDD 文档变更'), false)
+  assert.equal(panel.includes('sddChangesForDisplay'), false)
+  // 旧 001 分支保留 140 字摘要/展开与 files/steps/spec/plan；不显示新“简述/展开分析详情”。
+  assert.ok(panel.includes('const limit = 140'))
+  assert.ok(panel.includes('{!hasBrief && collapsible ? ('))
+  assert.ok(panel.includes('{open && Array.isArray(pipeline.files)'))
+  assert.ok(panel.includes('{open && Array.isArray(pipeline.steps)'))
+  assert.equal((panel.match(/展开分析详情/g) ?? []).length, 1, '新详情按钮只在 hasBrief 分支出现')
+  assert.equal((panel.match(/pipeline\.spec \? <SpecBlock spec=\{pipeline\.spec\} \/> : null/g) ?? []).length, 2,
+    '旧 001 分支仍直接展示 SpecBlock')
+  // 没有新增 fetch 调用点（现有仅面板加载与 runAction 两处）。
+  assert.equal((panel.match(/fetch\(/g) ?? []).length, 2)
+})
+
+check('UI 源码契约（SpecChanges + IssuePanel）：只读组件、Drawer 属性/关闭方式、受 hasChanges 保护、按钮同行与接线', () => {
+  const specSource = SPEC_CHANGES_SOURCE
+  assert.ok(specSource.includes('export function SpecChangesBlock({ changes }'))
+  assert.ok(specSource.includes('export function SpecChangesDrawer({'))
+  const block = sourceSlice(specSource, 'export function SpecChangesBlock(', '/** 只读的「Spec 改动」右侧抽屉')
+  assert.ok(block.includes('Spec 文档改动'))
+  assert.ok(block.includes('<PlannedChanges planned={planned} />'))
+  assert.ok(block.includes('<ActualChanges actual={actual} />'))
+  assert.ok(block.includes('<CandidateChanges candidates={candidates} />'))
+  assert.ok(specSource.includes('计划改动'))
+  assert.ok(specSource.includes('实际改动'))
+  assert.ok(specSource.includes('计划改动，点击修复后才会写入'))
+  assert.ok(specSource.includes('候选（未确定，非授权目标）'))
+  assert.ok(specSource.includes('（无文档文件）'))
+  assert.ok(block.includes('changes?.planned'))
+  assert.ok(block.includes('changes?.actual'))
+  assert.ok(block.includes('changes?.candidates'))
+  assert.ok(specSource.includes('candidates.map('))
+  assert.ok(specSource.includes('feature.files'))
+  assert.ok(specSource.includes('<Tag'))
+  const drawer = specSource.slice(specSource.indexOf('export function SpecChangesDrawer('))
+  assert.ok(drawer.includes('placement="right"'))
+  assert.ok(drawer.includes('width={460}'))
+  assert.ok(drawer.includes('destroyOnHidden'))
+  assert.ok(drawer.includes('closable={false}'))
+  assert.ok(drawer.includes('open={open}'))
+  assert.ok(drawer.includes('onClose={onClose}'))
+  assert.ok(drawer.includes('aria-label="关闭"'))
+  assert.ok(drawer.includes('Spec 改动'))
+  assert.ok(drawer.includes('<SpecChangesBlock changes={changes} />'), '抽屉复用同一 SpecChangesBlock')
+  assert.equal(/keyboard\s*=/.test(drawer), false, '不显式禁用 Esc 的 Drawer 默认 keyboard 行为')
+  assert.equal(/maskClosable\s*=/.test(drawer), false)
+  // 只有两个自绘关闭按钮的 onClick；没有保存/修复/提交/表单动作。
+  assert.equal((specSource.match(/onClick=/g) ?? []).length, 2)
+  assert.equal((specSource.match(/onClick=\{onClose\}/g) ?? []).length, 2)
+  assert.equal(/(^|[^\w.])fetch\s*\(|XMLHttpRequest|EventSource/.test(specSource), false, '只读组件不得发起网络请求')
+  assert.equal(specSource.includes('/qq-bot/'), false)
+  assert.equal(specSource.includes('brief.analysis'), false)
+  assert.equal(specSource.includes('brief.direction'), false)
+  assert.equal(specSource.includes('brief.summary'), false)
+  assert.match(specSource, /import type \{[^}]*\} from '\.\/pipelineView'/)
+  assert.ok(specSource.includes("from 'antd'"))
+  assert.ok(specSource.includes('Drawer'))
+
+  const panel = ISSUE_PANEL_SOURCE
+  assert.ok(panel.includes("import { SpecChangesBlock, SpecChangesDrawer } from './SpecChanges'"))
+  assert.ok(panel.includes('const specChanges = specChangesForDisplay(pipeline)'))
+  assert.ok(panel.includes('open={specOpen && specChanges.hasChanges}'))
+  assert.ok(panel.includes('onClose={() => setSpecOpen(false)}'))
+  // 详情按钮与「Spec 改动（N）」同一行；后者受 hasChanges 保护。
+  const rowStart = panel.indexOf('{hasBrief ? (')
+  const rowEnd = panel.indexOf('{detailsOpen ? (', rowStart)
+  assert.ok(rowStart >= 0 && rowEnd > rowStart)
+  const buttonRow = panel.slice(rowStart, rowEnd)
+  assert.ok(buttonRow.includes('展开分析详情'))
+  assert.ok(buttonRow.includes('specChanges.hasChanges ? ('))
+  assert.ok(buttonRow.includes('Spec 改动（${specChanges.changeCount}）'))
+  assert.ok(buttonRow.includes('onClick={() => setSpecOpen(true)}'))
+  assert.ok(buttonRow.includes('display: \'flex\''))
+  assert.equal(buttonRow.includes('setDetailsOpen(false)'), false, '打开抽屉不改详情展开状态')
+})
+
+check('package.json：未新增 jsdom/testing-library/react-renderer 等测试依赖，React 仍 external', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  const devNames = Object.keys(pkg.devDependencies ?? {})
+  assert.deepEqual(
+    devNames.filter((name) => name === 'jsdom' || name === 'react-test-renderer' || name === 'react-dom' || name.startsWith('@testing-library/')),
+    [],
+  )
+  assert.equal((pkg.dependencies ?? {}).jsdom, undefined)
+  assert.equal((pkg.dependencies ?? {})['react-dom'], undefined)
+  assert.deepEqual(pkg.dsh.client.external, ['react', 'react-dom'])
 })
 
 check('verificationIsCurrent：analysisId / fixCommit / verdict 全匹配才算当前', () => {

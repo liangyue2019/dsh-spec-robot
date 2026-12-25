@@ -76,6 +76,8 @@ function hasStructuredAnalysis(pipeline: IssuePipeline): boolean {
 
 const FEATURE_PATH_PATTERN = /^specs\/[0-9]{3,}-[a-z0-9]+(?:-[a-z0-9]+)*$/
 const FEATURE_ACTION_LABELS: Record<string, string> = { modify: '修改', create: '新建' }
+/** 卡牌简述的显示上限（Unicode code point，含截断省略号）。 */
+const BRIEF_SUMMARY_MAX_CODE_POINTS = 300
 
 function isValidFeaturePath(value: unknown): value is string {
   if (typeof value !== 'string') return false
@@ -83,6 +85,49 @@ function isValidFeaturePath(value: unknown): value is string {
   if (!FEATURE_PATH_PATTERN.test(value)) return false
   const slug = value.slice(value.indexOf('-') + 1)
   return slug.length <= 60
+}
+
+export interface BriefSummaryDisplay {
+  /** 可直接渲染的简述；截断时已含末尾 `…`；空串表示无简述。 */
+  summary: string
+  /** 源文本超过 300 code point，已被显示层裁剪。 */
+  truncated: boolean
+  /** true = 由旧 002 的 analysis + direction 派生。 */
+  legacy: boolean
+}
+
+/**
+ * 卡牌简述的纯展示派生：新 summary 优先，否则把旧 analysis/direction 用「；」拼接；
+ * 按 Unicode code point 裁到总计不超过 300（超长取前 299 + '…'）。不修改入参、不写存储。
+ */
+export function briefSummary(pipeline: IssuePipeline | undefined | null): BriefSummaryDisplay {
+  const empty: BriefSummaryDisplay = { summary: '', truncated: false, legacy: false }
+  const brief = pipeline?.brief
+  if (!pipeline || !brief || typeof brief !== 'object') return empty
+  if (pipeline.analysisId && brief.analysisId && pipeline.analysisId !== brief.analysisId) return empty
+  const modern = typeof brief.summary === 'string' ? brief.summary.trim() : ''
+  let text = ''
+  let legacy = false
+  if (modern.length > 0) {
+    text = modern
+  } else {
+    const parts = [brief.analysis, brief.direction]
+      .filter((value): value is string => typeof value === 'string')
+      .map((value) => value.trim())
+      .filter((value) => value.length > 0)
+    text = parts.join('；')
+    legacy = text.length > 0
+  }
+  if (text.length === 0) return empty
+  const points = Array.from(text)
+  if (points.length <= BRIEF_SUMMARY_MAX_CODE_POINTS) {
+    return { summary: text, truncated: false, legacy }
+  }
+  return {
+    summary: `${points.slice(0, BRIEF_SUMMARY_MAX_CODE_POINTS - 1).join('')}…`,
+    truncated: true,
+    legacy,
+  }
 }
 
 /**
@@ -96,8 +141,18 @@ export function briefIsCurrent(pipeline: IssuePipeline | undefined | null): bool
   if (!brief || typeof brief !== 'object' || !sdd || typeof sdd !== 'object') return false
   if (!pipeline.analysisId) return false
   if (brief.analysisId !== pipeline.analysisId || sdd.analysisId !== pipeline.analysisId) return false
-  if (typeof brief.analysis !== 'string' || brief.analysis.trim().length === 0) return false
-  if (typeof brief.direction !== 'string' || brief.direction.trim().length === 0) return false
+  const summary = typeof brief.summary === 'string' ? brief.summary.trim() : ''
+  let textOk = false
+  if (summary.length > 0) {
+    // 新格式：trim 后非空且 ≤300 code point；超长不回退旧字段。
+    textOk = Array.from(summary).length <= BRIEF_SUMMARY_MAX_CODE_POINTS
+  } else {
+    // 旧 002 v1 兼容：analysis 与 direction 都 trim 非空即可（不新增长度上限）。
+    const analysis = typeof brief.analysis === 'string' ? brief.analysis.trim() : ''
+    const direction = typeof brief.direction === 'string' ? brief.direction.trim() : ''
+    textOk = analysis.length > 0 && direction.length > 0
+  }
+  if (!textOk) return false
   if (!Array.isArray(brief.featurePaths) || brief.featurePaths.length > 8) return false
   const seen = new Set<string>()
   for (const item of brief.featurePaths) {
@@ -120,15 +175,13 @@ export interface BriefFeatureDisplay {
 }
 
 export interface BriefDisplay {
-  analysis: string
-  direction: string
   features: BriefFeatureDisplay[]
   candidates: string[]
 }
 
 /** 把 brief 整理成面板展示数据；候选仅展示，永不进入 features（写入目标）。 */
 export function briefFeatures(pipeline: IssuePipeline | undefined | null): BriefDisplay {
-  const empty: BriefDisplay = { analysis: '', direction: '', features: [], candidates: [] }
+  const empty: BriefDisplay = { features: [], candidates: [] }
   const brief = pipeline?.brief
   if (!brief || typeof brief !== 'object') return empty
   const rawFeatures = Array.isArray(brief.featurePaths) ? brief.featurePaths : []
@@ -142,12 +195,7 @@ export function briefFeatures(pipeline: IssuePipeline | undefined | null): Brief
   const candidates = Array.isArray(brief.candidates)
     ? brief.candidates.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
     : []
-  return {
-    analysis: typeof brief.analysis === 'string' ? brief.analysis : '',
-    direction: typeof brief.direction === 'string' ? brief.direction : '',
-    features,
-    candidates,
-  }
+  return { features, candidates }
 }
 
 export interface SddChangeDisplay {
@@ -180,6 +228,50 @@ export function sddChangesForDisplay(pipeline: IssuePipeline | undefined | null)
     })
   }
   return result
+}
+
+export type SpecChangeStage = 'none' | 'planned' | 'actual' | 'both'
+
+export interface SpecChangesDisplay {
+  stage: SpecChangeStage
+  /** 分析阶段计划的 feature 路径（仅 briefIsCurrent 的当前 brief）。 */
+  planned: BriefFeatureDisplay[]
+  /** 修复后的实际 SDD 文档改动（仅当前 analysisId + fixCommit 的 sddChanges）。 */
+  actual: SddChangeDisplay[]
+  /** 当前 brief 的候选（仅展示；不计入口/数量，不授权）。 */
+  candidates: string[]
+  hasChanges: boolean
+  /** planned + actual 的不同 path 数（不含 candidates）。 */
+  changeCount: number
+}
+
+/**
+ * 「Spec 改动」只读视图的唯一派生入口：计划来自当前 brief.featurePaths，
+ * 实际来自当前 sddChanges；候选只展示。SDD 关闭时一律为空。
+ */
+export function specChangesForDisplay(pipeline: IssuePipeline | undefined | null): SpecChangesDisplay {
+  const empty: SpecChangesDisplay = {
+    stage: 'none',
+    planned: [],
+    actual: [],
+    candidates: [],
+    hasChanges: false,
+    changeCount: 0,
+  }
+  if (!pipeline || pipeline.sdd?.enabled !== true) return empty
+  const actual = sddChangesForDisplay(pipeline)
+  const current = briefIsCurrent(pipeline) ? briefFeatures(pipeline) : { features: [], candidates: [] }
+  const planned = current.features
+  const candidates = current.candidates
+  const hasChanges = planned.length > 0 || actual.length > 0
+  const stage: SpecChangeStage = planned.length > 0
+    ? (actual.length > 0 ? 'both' : 'planned')
+    : (actual.length > 0 ? 'actual' : 'none')
+  const changeCount = new Set([
+    ...planned.map((feature) => feature.path),
+    ...actual.map((change) => change.path),
+  ]).size
+  return { stage, planned, actual, candidates, hasChanges, changeCount }
 }
 
 /** 与 Host `canStartAnalysis` 一致的按钮侧分析门禁。 */

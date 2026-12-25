@@ -689,8 +689,7 @@ async function runAnalysis(h, options = {}) {
   const spec = options.spec ?? defaultSpec()
   const plan = options.plan ?? defaultPlan()
   const brief = options.brief ?? {
-    analysis: '分析结果简述：value 初始为 1',
-    direction: '修复/优化方向简述：把 value 改为 2',
+    summary: '简述：value 初始为 1 导致行为不符，应改为 2。',
     featurePaths: [],
     candidates: [],
   }
@@ -797,8 +796,7 @@ async function submitVerificationReport(h, issue, criteria = null) {
 /** 002 的分析简述 raw。 */
 function sddBrief(featurePaths, overrides = {}) {
   return {
-    analysis: '分析结果：value 初始为 1，导致行为不符。',
-    direction: '修复方向：把 value 改为 2，并同步 SDD 文档与测试。',
+    summary: '简述：value 初始为 1 导致行为不符；应改为 2 并同步 SDD 文档与测试。',
     featurePaths,
     candidates: [],
     ...overrides,
@@ -907,6 +905,22 @@ check('qq_issue_pipeline schema 含 report/fail/fix_report/verify_report 与对�
     assert.equal(tool.parameters.properties.spec.properties.acceptanceCriteria.items.properties.verifyBy.enum.join(','), 'automated,manual')
     assert.equal(tool.parameters.properties.verification.properties.criteria.items.properties.status.enum.join(','), 'pass,fail,unverified')
     assert.equal(tool.parameters.required.includes('spec'), false, 'spec 不应是顶层 required（由 action 决定）')
+    assert.deepEqual(tool.parameters.required, ['id', 'action'])
+    const brief = tool.parameters.properties.brief
+    assert.ok(brief, 'brief schema 应存在')
+    assert.deepEqual(brief.required, ['summary', 'featurePaths'], '新报告的 brief 必填只有 summary/featurePaths')
+    assert.equal(brief.properties.summary.type, 'string')
+    assert.equal(brief.properties.analysis, undefined, '旧 analysis 不应出现在新报告 schema')
+    assert.equal(brief.properties.direction, undefined, '旧 direction 不应出现在新报告 schema')
+    assert.equal(brief.properties.summary.maxLength, undefined, '不写 JSON Schema maxLength（按 UTF-16 会误拒 300 emoji）')
+    assert.match(brief.properties.summary.description, /300/)
+    assert.match(brief.properties.summary.description, /Unicode code point/)
+    assert.match(brief.description, /1–300|1.?300/)
+    assert.match(tool.description, /summary/)
+    assert.match(tool.description, /300/)
+    assert.match(tool.parameters.properties.action.description, /300/)
+    assert.match(tool.parameters.properties.summary.description, /较长分析摘要/)
+    assert.match(tool.parameters.properties.summary.description, /brief\.summary/)
   } finally {
     harness.cleanup()
   }
@@ -974,7 +988,7 @@ check('qq_issue_pipeline report：缺 spec/plan、非法内容、调用者不匹
       action: 'report',
       spec: defaultSpec(),
       plan: defaultPlan(),
-      brief: { analysis: '分析结果', direction: '修复方向', featurePaths: [] },
+      brief: { summary: '分析结果', featurePaths: [] },
     }, exec)
     assert.equal(wrongState.ok, true, '合法 report 应成功')
 
@@ -1017,7 +1031,7 @@ check('qq_issue_pipeline report 合法写回 spec/plan/summary/files/steps 且 o
       steps: ['运行测试'],
       spec: defaultSpec(),
       plan: defaultPlan(),
-      brief: { analysis: '分析结果', direction: '修复方向', featurePaths: [] },
+      brief: { summary: '分析结果', featurePaths: [] },
     }, { agent: { id: 'agent-a' } })
     assert.equal(report.ok, true, report.summary)
     const after = harness.readIssue(1)
@@ -1035,7 +1049,10 @@ check('qq_issue_pipeline report 合法写回 spec/plan/summary/files/steps 且 o
     assert.deepEqual(after.pipeline.files, ['src/app.js:1'])
     assert.deepEqual(after.pipeline.steps, ['运行测试'])
     assert.equal(after.pipeline.error, undefined)
-    assert.equal(after.pipeline.brief.analysis, '分析结果')
+    assert.equal(after.pipeline.brief.summary, '分析结果')
+    assert.equal(after.pipeline.brief.schemaVersion, 2)
+    assert.equal(after.pipeline.brief.analysis, undefined)
+    assert.equal(after.pipeline.brief.direction, undefined)
     assert.equal(after.pipeline.brief.analysisId, 'analysis-1')
     assert.deepEqual(after.pipeline.brief.featurePaths, [])
     assert.equal(after.pipeline.analysisWorkspaceCheck.clean, true)
@@ -1044,7 +1061,7 @@ check('qq_issue_pipeline report 合法写回 spec/plan/summary/files/steps 且 o
     // 迟到/重复 report 被状态门拒绝。
     const again = await tool.execute({
       id: 1, action: 'report', spec: defaultSpec(), plan: defaultPlan(),
-      brief: { analysis: '分析结果', direction: '修复方向', featurePaths: [] },
+      brief: { summary: '分析结果', featurePaths: [] },
     }, { agent: { id: 'agent-a' } })
     assert.equal(again.ok, false)
     assert.equal(harness.readIssue(1).pipeline.status, 'analyzed')
@@ -2412,11 +2429,12 @@ check('SDD 002：auto 检测 .specify → prompt 含宪法/既有 feature/只读
     assert.equal(pipeline.sdd.baseSha, h.baseSha)
     assert.equal(pipeline.sdd.analysisId, pipeline.analysisId)
     assert.equal(typeof pipeline.sdd.detectedAt, 'number')
-    assert.equal(pipeline.brief.schemaVersion, 1)
+    assert.equal(pipeline.brief.schemaVersion, 2)
     assert.equal(pipeline.brief.analysisId, pipeline.analysisId)
     assert.equal(typeof pipeline.brief.recordedAt, 'number')
-    assert.equal(pipeline.brief.analysis, brief.analysis)
-    assert.equal(pipeline.brief.direction, brief.direction)
+    assert.equal(pipeline.brief.summary, brief.summary)
+    assert.equal(pipeline.brief.analysis, undefined, '新报告不写 analysis')
+    assert.equal(pipeline.brief.direction, undefined, '新报告不写 direction')
     assert.deepEqual(pipeline.brief.featurePaths, [{ path: 'specs/001-existing', action: 'modify' }])
     assert.deepEqual(pipeline.brief.candidates, [])
     assert.equal(pipeline.analysisWorkspaceCheck.head, h.baseSha)
@@ -2426,7 +2444,8 @@ check('SDD 002：auto 检测 .specify → prompt 含宪法/既有 feature/只读
     for (const text of [
       '.specify/memory/constitution.md', 'specs/001-existing', 'brief', 'featurePaths',
       '只读', '.specify/scripts', 'action: modify|create', '不可信资料',
-      'spec、plan 与 brief',
+      'spec、plan 与 brief', 'summary', '300', 'Unicode code point', '根因', '优化方向',
+      '验收标准', '不截断',
     ]) {
       assert.ok(prompt.includes(text), `分析 prompt 应包含：${text}`)
     }
@@ -2556,16 +2575,16 @@ check('SDD 002：report 强制 brief；SDD 开启时校验路径语法/基准树
       assert.equal(current.plan, undefined, '校验失败不得写 plan')
     }
     await expectReject(undefined, /分析简述不合法/)
-    await expectReject({ analysis: 'a', direction: 'b', featurePaths: [] }, /未给出 feature 路径/)
-    await expectReject({ analysis: 'a', direction: 'b', featurePaths: [{ path: '../escape', action: 'create' }] }, /分析简述不合法|feature 路径不合法/)
-    await expectReject({ analysis: 'a', direction: 'b', featurePaths: [{ path: 'specs/009-missing', action: 'modify' }] }, /缺少 spec\.md/)
-    await expectReject({ analysis: 'a', direction: 'b', featurePaths: [{ path: 'specs/001-existing', action: 'create' }] }, /已存在/)
+    await expectReject({ summary: 'a', featurePaths: [] }, /未给出 feature 路径/)
+    await expectReject({ summary: 'a', featurePaths: [{ path: '../escape', action: 'create' }] }, /分析简述不合法|feature 路径不合法/)
+    await expectReject({ summary: 'a', featurePaths: [{ path: 'specs/009-missing', action: 'modify' }] }, /缺少 spec\.md/)
+    await expectReject({ summary: 'a', featurePaths: [{ path: 'specs/001-existing', action: 'create' }] }, /已存在/)
     await expectReject({
-      analysis: 'a', direction: 'b',
+      summary: 'a',
       featurePaths: [{ path: 'specs/001-existing', action: 'modify' }, { path: 'specs/001-existing', action: 'modify' }],
     }, /分析简述不合法|重复/)
     await expectReject({
-      analysis: 'a', direction: 'b',
+      summary: 'a',
       featurePaths: [{ path: 'specs/001-existing', action: 'modify' }],
       candidates: ['specs/001-existing'],
     }, /分析简述不合法/)
@@ -3838,6 +3857,166 @@ check('SDD 002/001：验证会话 git rm --cached 后恢复仍保留被跟踪文
     assert.equal(remoteHasBranch(h.repo.bare, 'fix/issue-1'), false)
   } finally {
     h.cleanup()
+  }
+})
+
+check('003 report：旧形状-only 被拒不改状态；300/301 与 emoji 按 code point 校验；合法 summary trim 落库 v2', async () => {
+  let h = createPipelineHarness()
+  try {
+    await h.tools.qq_autofix.execute({ action: 'analyze', id: 1 }, {})
+    const analyzing = await waitFor(() => {
+      const issue = h.readIssue()
+      return issue?.pipeline?.status === 'analyzing' ? issue : null
+    }, 'analyzing 003 report')
+    const exec = { agent: { id: analyzing.pipeline.analysisAgentId } }
+    const baseArgs = {
+      id: 1,
+      action: 'report',
+      summary: '较长分析摘要：value 初始为 1，进入分析详情。',
+      files: ['src/app.js:1'],
+      steps: ['运行管理员测试命令'],
+      spec: defaultSpec(),
+      plan: defaultPlan(),
+    }
+    const prompt = h.controller.prompts[0].text
+    for (const text of [
+      'brief.summary', '1–300', 'Unicode code point', '服务端不截断', '根因', '优化方向',
+      '不要复制验收标准', '较长分析摘要', '分析详情',
+    ]) {
+      assert.ok(prompt.includes(text), `分析 prompt 应包含：${text}`)
+    }
+    assert.equal(prompt.includes('"analysis"'), false, '提示词示例不应再提交旧 analysis 字段')
+    assert.equal(prompt.includes('"direction"'), false, '提示词示例不应再提交旧 direction 字段')
+    const rejectReport = async (brief, pattern, label) => {
+      const result = await h.tools.qq_issue_pipeline.execute(
+        brief === undefined ? baseArgs : { ...baseArgs, brief },
+        exec,
+      )
+      assert.equal(result.ok, false, `${label}：应拒绝`)
+      assert.match(result.summary, pattern)
+      const current = h.readIssue().pipeline
+      assert.equal(current.status, 'analyzing', `${label}：状态仍应为 analyzing`)
+      assert.equal(current.brief, undefined, `${label}：不得写 brief 半成品`)
+      assert.equal(current.spec, undefined, `${label}：不得写 spec 半成品`)
+      assert.equal(current.plan, undefined, `${label}：不得写 plan 半成品`)
+    }
+    await rejectReport(undefined, /分析简述不合法/, '缺少 brief')
+    await rejectReport({ analysis: '旧分析', direction: '旧方向', featurePaths: [] }, /旧格式 analysis\/direction 已不再接受/, '旧形状-only')
+    await rejectReport({ summary: '  \n\t ', featurePaths: [] }, /不能为空/, '仅空白 summary')
+    await rejectReport({ summary: 'a'.repeat(301), featurePaths: [] }, /简述最多 300 字（brief\.summary 当前 301 字）/, 'ASCII 301')
+    await rejectReport({ summary: '😀'.repeat(301), featurePaths: [] }, /简述最多 300 字（brief\.summary 当前 301 字）/, 'emoji 301')
+
+    const ascii300 = 'a'.repeat(300)
+    const accepted = await h.tools.qq_issue_pipeline.execute({
+      ...baseArgs,
+      brief: { summary: `  ${ascii300}  `, featurePaths: [] },
+    }, exec)
+    assert.equal(accepted.ok, true, accepted.summary)
+    const after = h.readIssue().pipeline
+    assert.equal(after.status, 'analyzed')
+    assert.equal(after.brief.schemaVersion, 2)
+    assert.equal(after.brief.summary, ascii300, 'summary 应 trim 后落库且不被截断')
+    assert.equal(after.brief.analysisId, after.analysisId)
+    assert.equal(typeof after.brief.recordedAt, 'number')
+    assert.deepEqual(after.brief.featurePaths, [])
+    assert.deepEqual(after.brief.candidates, [])
+    assert.equal(Object.hasOwn(after.brief, 'analysis'), false)
+    assert.equal(Object.hasOwn(after.brief, 'direction'), false)
+    assert.equal(after.summary, baseArgs.summary, '顶层 summary 仍是长分析摘要')
+    assert.notEqual(after.summary, after.brief.summary, '两处 summary 不混')
+    assert.deepEqual(after.files, ['src/app.js:1'])
+    assert.deepEqual(after.steps, ['运行管理员测试命令'])
+  } finally {
+    h.cleanup()
+  }
+  // 300 个 emoji 通过（按 code point 计数；UTF-16 长度 600 不应被误拒）。
+  h = createPipelineHarness()
+  try {
+    await h.tools.qq_autofix.execute({ action: 'analyze', id: 1 }, {})
+    const analyzing = await waitFor(() => {
+      const issue = h.readIssue()
+      return issue?.pipeline?.status === 'analyzing' ? issue : null
+    }, 'analyzing 003 emoji')
+    const emoji300 = '😀'.repeat(300)
+    const result = await h.tools.qq_issue_pipeline.execute({
+      id: 1,
+      action: 'report',
+      summary: '长摘要',
+      files: [],
+      steps: [],
+      spec: defaultSpec(),
+      plan: defaultPlan(),
+      brief: { summary: emoji300, featurePaths: [] },
+    }, { agent: { id: analyzing.pipeline.analysisAgentId } })
+    assert.equal(result.ok, true, result.summary)
+    const after = h.readIssue().pipeline
+    assert.equal(after.brief.summary, emoji300)
+    assert.equal(Array.from(after.brief.summary).length, 300)
+    assert.equal(after.brief.summary.length, 600)
+  } finally {
+    h.cleanup()
+  }
+})
+
+check('003 旧 002 v1 brief：startFix 兼容并完成修复验证，旧字段不被改写；旧 001 无 brief 仍不能修复', async () => {
+  const h = createPipelineHarness({
+    sdd: true,
+    githubRepo: true,
+    testCommand: 'node -e "process.exit(0)"',
+  })
+  try {
+    const { issue } = await runAnalysis(h, { brief: sddBrief([{ path: 'specs/001-existing', action: 'modify' }]) })
+    assert.equal(issue.pipeline.brief.schemaVersion, 2)
+    const v1Brief = {
+      schemaVersion: 1,
+      analysisId: issue.pipeline.analysisId,
+      analysis: '旧分析：value 初始为 1 导致行为不符。',
+      direction: '旧方向：把 value 改为 2 并同步 SDD 文档与测试。',
+      featurePaths: [{ path: 'specs/001-existing', action: 'modify' }],
+      candidates: [],
+      recordedAt: 1700000000000,
+    }
+    const board = h.readBoard()
+    board.issues[0].pipeline.brief = JSON.parse(JSON.stringify(v1Brief))
+    h.writeBoard(board.issues)
+
+    const { verifying, verifySession } = await runFixToVerifying(h, (worktree) => appendExistingFeatureDocs(worktree))
+    assert.equal(h.readIssue().pipeline.status, 'verifying')
+    assert.deepEqual(h.readIssue().pipeline.brief, v1Brief, '旧 002 brief 原样保留，不迁移/不改写')
+    assert.equal(h.readIssue().pipeline.brief.schemaVersion, 1)
+    assert.equal(Object.hasOwn(h.readIssue().pipeline.brief, 'summary'), false)
+    assert.ok(verifying.pipeline.fixReport)
+    assert.ok(verifying.pipeline.sddFix)
+    assert.deepEqual(verifying.pipeline.sddFix.targets, [{ path: 'specs/001-existing', action: 'modify' }])
+
+    const result = await submitVerificationReport(h, verifying)
+    assert.equal(result.ok, true, result.summary)
+    h.idle(verifySession.sessionId)
+    const done = await waitFor(() => {
+      const current = h.readIssue()
+      return current?.pipeline?.status === 'pr_ready' ? current : null
+    }, 'legacy brief verified auto publish', 20000)
+    assert.equal(done.pipeline.verification.verdict, 'verified')
+    assert.equal(done.pipeline.sddChanges.fixCommit, done.pipeline.fixCommit)
+    assert.deepEqual(done.pipeline.brief, v1Brief, '修复/验证/发布后旧 brief 仍逐字段不变')
+  } finally {
+    h.cleanup()
+  }
+  // 旧 001 无 brief 的修复仍被拒绝（Host 原有门禁）。
+  const legacy = createPipelineHarness()
+  try {
+    await runAnalysis(legacy)
+    const board = legacy.readBoard()
+    delete board.issues[0].pipeline.brief
+    delete board.issues[0].pipeline.sdd
+    legacy.writeBoard(board.issues)
+    const rejected = await legacy.tools.qq_autofix.execute({ action: 'fix', id: 1 }, {})
+    assert.equal(rejected.ok, false)
+    assert.match(rejected.summary, /缺少结构化分析简述|重新分析/)
+    assert.equal(legacy.readIssue().pipeline.status, 'analyzed')
+    assert.equal(legacy.controller.sessions.length, 1, '被拒的旧 001 修复不得新建会话')
+  } finally {
+    legacy.cleanup()
   }
 })
 

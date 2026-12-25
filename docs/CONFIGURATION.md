@@ -95,6 +95,10 @@ QQBOT_CLIENT_SECRET=你的AppSecret
 
 自动修复的完整流程和发布规则见 [AUTO-FIX.md](AUTO-FIX.md)。GitHub API 发布需要 `GITHUB_TOKEN` / `GH_TOKEN`（环境变量或 `.env`）或 Git Credential Manager 中已有的 github.com 凭据；SSH 仓库需要可用的 SSH 密钥。
 
+### 分析简述与卡牌展示（非配置）
+
+这不是配置项：新分析报告必须提交 `brief.summary`（trim 后 1–300 个 Unicode code point；bug 写根因/影响，优化写方向/目标），超长会被拒绝而不是截断。问题卡默认只显示「简述」，完整分析、文件、步骤、规格与计划收在默认折叠的「展开分析详情」中；涉及 Spec Kit 时，详情末尾与「Spec 改动」只读抽屉展示计划/实际的 feature 路径和文档文件，候选仅标注为未确定、不授权也不计入数量。旧 002 记录的 `analysis`/`direction` 仅做兼容读取（不改写、仍可修复）；旧 001 无 `brief` 记录保持原布局。本功能未新增任何配置字段，详见 [AUTO-FIX.md](AUTO-FIX.md)。
+
 ## 运行数据
 
 默认根目录为 `$DSH_HOME/pm-bot/`（未设置 `DSH_HOME` 时为 `~/.dsh/pm-bot/`）：

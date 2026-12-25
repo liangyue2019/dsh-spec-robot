@@ -112,8 +112,10 @@ const FEATURE_SLUG_MAX_LENGTH = 60
 const FEATURE_PATHS_MAX = 8
 /** 未决候选路径最多数量。 */
 const CANDIDATE_PATHS_MAX = 5
-/** 分析简述每个文字字段的长度上限。 */
-const BRIEF_TEXT_MAX_LENGTH = 1000
+/** 新分析简述 brief.summary 的 Unicode code point 上限。 */
+const BRIEF_SUMMARY_MAX_CODE_POINTS = 300
+/** 旧 002 简述字段 analysis / direction 各自的 UTF-16 码元上限（只读兼容）。 */
+const BRIEF_LEGACY_TEXT_MAX_LENGTH = 1000
 /** 每个 feature 必需的 SDD 文档（相对 feature 目录）。 */
 const REQUIRED_SDD_DOCS = ['spec.md', 'plan.md', 'tasks.md']
 
@@ -162,20 +164,16 @@ export function validateFeaturePath(rawPath) {
   return { ok: true, value, errors: [] }
 }
 
+/** 按 Unicode code point 计数（emoji 计 1，不用 UTF-16 的 String.length）。 */
+function countCodePoints(value) {
+  return Array.from(value).length
+}
+
 /**
- * 校验分析会话提交的结构化简述（纯逻辑，无 git/文件系统访问）。
- * 插件字段（schemaVersion/analysisId/recordedAt）会被忽略，由 Host 填写。
- * @param {unknown} raw 模型提交的 brief。
- * @param {{ sddEnabled?: boolean }} [options] 本次分析的 SDD 启用状态。
- * @returns {{ ok: boolean, value?: object, errors: string[] }}
+ * 校验 featurePaths / candidates 与 SDD 开闭约束（validateBrief 与 validateStoredBrief 共用，
+ * 避免新旧两个入口的路径规则漂移）。
  */
-export function validateBrief(raw, options = {}) {
-  const errors = []
-  if (!isObject(raw)) return { ok: false, errors: ['brief 必须是对象'] }
-
-  const analysis = requireText(raw.analysis, 'analysis', BRIEF_TEXT_MAX_LENGTH, errors)
-  const direction = requireText(raw.direction, 'direction', BRIEF_TEXT_MAX_LENGTH, errors)
-
+function validateFeatureSelection(raw, options, errors) {
   const featurePaths = []
   const featurePathKeys = new Set()
   if (!Array.isArray(raw.featurePaths)) {
@@ -237,8 +235,90 @@ export function validateBrief(raw, options = {}) {
     errors.push('未启用 SDD 时不应给出 feature 路径')
   }
 
+  return { featurePaths, candidates }
+}
+
+/** 校验新格式的 brief.summary（trim 后 1–300 个 Unicode code point，不截断）。 */
+function validateBriefSummary(raw, errors) {
+  if (typeof raw.summary !== 'string') {
+    errors.push('brief.summary 必须是字符串（1–300 字）')
+    return ''
+  }
+  const value = raw.summary.trim()
+  if (value.length === 0) {
+    errors.push('brief.summary 不能为空（1–300 字）')
+    return ''
+  }
+  const count = countCodePoints(value)
+  if (count > BRIEF_SUMMARY_MAX_CODE_POINTS) {
+    errors.push(`简述最多 300 字（brief.summary 当前 ${count} 字）`)
+  }
+  return value
+}
+
+/** 是否存在旧 002 形状的 analysis/direction 文本（只用于给出更可读的拒绝提示）。 */
+function hasLegacyBriefText(raw) {
+  return ['analysis', 'direction'].some((key) => typeof raw[key] === 'string' && raw[key].trim().length > 0)
+}
+
+/**
+ * 校验分析会话提交的新格式结构化简述（纯逻辑，无 git/文件系统访问）。
+ * 只接受 `{ summary, featurePaths, candidates? }`；旧 002 的 analysis/direction 不再接受。
+ * 插件字段（schemaVersion/analysisId/recordedAt）会被忽略，由 Host 填写。
+ * @param {unknown} raw 模型提交的 brief。
+ * @param {{ sddEnabled?: boolean }} [options] 本次分析的 SDD 启用状态。
+ * @returns {{ ok: boolean, value?: object, errors: string[] }}
+ */
+export function validateBrief(raw, options = {}) {
+  const errors = []
+  if (!isObject(raw)) return { ok: false, errors: ['brief 必须是对象'] }
+
+  const summary = validateBriefSummary(raw, errors)
+  if (hasLegacyBriefText(raw) && (typeof raw.summary !== 'string' || raw.summary.trim().length === 0)) {
+    errors.push('旧格式 analysis/direction 已不再接受；请改用 brief.summary（1–300 个 Unicode code point）')
+  }
+  const { featurePaths, candidates } = validateFeatureSelection(raw, options, errors)
+
   if (errors.length > 0) return { ok: false, errors }
-  return { ok: true, value: { analysis, direction, featurePaths, candidates }, errors: [] }
+  return { ok: true, value: { summary, featurePaths, candidates }, errors: [] }
+}
+
+/**
+ * 校验已存 brief（读取/修复门）：接受新 v2 summary 形状或旧 002 v1 analysis+direction 形状。
+ * 有非空 summary 时按新形状校验、不回退旧字段；否则按旧规则（各异 ≤1000 UTF-16 码元）兼容。
+ * 不修改入参、不写回、不依赖 schemaVersion/analysisId/recordedAt 判定，不读环境或 git。
+ * @param {unknown} raw 已存的 pipeline.brief。
+ * @param {{ sddEnabled?: boolean }} [options] 本次修复使用的 SDD 启用状态。
+ * @returns {{ ok: boolean, value?: object, errors: string[] }}
+ */
+export function validateStoredBrief(raw, options = {}) {
+  const errors = []
+  if (!isObject(raw)) return { ok: false, errors: ['brief 必须是对象'] }
+
+  const summaryText = typeof raw.summary === 'string' ? raw.summary.trim() : ''
+  const hasSummaryText = summaryText.length > 0
+  let legacy = false
+  let summary = ''
+  let analysis = ''
+  let direction = ''
+  if (hasSummaryText) {
+    summary = validateBriefSummary(raw, errors)
+  } else {
+    legacy = true
+    // 仅旧 002 形状：analysis 与 direction 都必须非空且各 ≤1000 UTF-16 码元（原规则）。
+    analysis = requireText(raw.analysis, 'analysis', BRIEF_LEGACY_TEXT_MAX_LENGTH, errors)
+    direction = requireText(raw.direction, 'direction', BRIEF_LEGACY_TEXT_MAX_LENGTH, errors)
+    if (typeof raw.analysis !== 'string' && typeof raw.direction !== 'string') {
+      errors.push('缺少 brief.summary（1–300 字）或旧格式 analysis/direction')
+    }
+  }
+  const { featurePaths, candidates } = validateFeatureSelection(raw, options, errors)
+
+  if (errors.length > 0) return { ok: false, errors }
+  const value = legacy
+    ? { legacy: true, analysis, direction, featurePaths, candidates }
+    : { legacy: false, summary, featurePaths, candidates }
+  return { ok: true, value, errors: [] }
 }
 
 /**

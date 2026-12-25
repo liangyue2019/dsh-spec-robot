@@ -16,9 +16,9 @@
 2. **分析**：`autoAnalyze` 为 `all` 时新问题会自动分析；也可以点击面板上的「分析」。分析只读，产出：
    - 规格：期望行为、验收标准（每条标记 `automated` 或 `manual`）、非目标、假设、待确认问题；
    - 计划：根因、代码依据、计划改动范围、逐条验证计划、风险。
-   - 分析简述（`brief`，每次新分析必填）：分析结果、修复/优化方向和 `featurePaths`（每项含 `path` 和 `modify` / `create`）；详细内容仍在「分析详情」中。
+   - 分析简述（`brief.summary`，每次新分析必填，trim 后 1–300 个 Unicode code point，按 code point 计）：bug 写根因/疑似根因或影响，优化写优化方向/目标；不复制验收标准、文件清单或长实现步骤。与 `featurePaths`（每项含 `path` 和 `modify` / `create`）一起提交。长度超限直接拒绝、不静默截断；较长的分析摘要仍在顶层 `summary`，进入默认折叠的「分析详情」。
    - 分析失败或缺少可验收的规格/计划/分析简述时，问题标为 `failed`，修复入口不可用。分析结束时插件会复检 worktree `HEAD` 与工作区快照；有改动或未跟踪文件则拒绝报告、标 `failed` 并由插件恢复该专用 worktree。
-3. **审阅并修复**：在面板查看分析简述、规格、计划和待确认问题，确认后点击「修复」。点击即表示接受已记录假设继续；修复会话按规格和计划改动代码/测试，结束时提交逐条实现说明。插件用 git 计算实际改动文件与计划外偏差，并拒绝修改 CI 配置、依赖锁文件、密钥类文件的修复。
+3. **审阅并修复**：先在卡片查看默认可见的「简述」；需要时点击「展开分析详情」查看完整分析、相关文件、步骤、规格、计划与 Spec 文档改动，确认后点击「修复」。点击即表示接受已记录假设继续；修复会话按规格和计划改动代码/测试，结束时提交逐条实现说明。插件用 git 计算实际改动文件与计划外偏差，并拒绝修改 CI 配置、依赖锁文件、密钥类文件的修复。
 4. **独立验证**：修复提交后插件先在 worktree 执行 `testCommand`（若配置），再新建一个只读验证会话逐条核对验收标准。验证结论由插件计算，不采信修复或验证会话自行声明的总体结果。
 5. **发布**：按验证结果处理：
 
@@ -50,6 +50,14 @@
 - **验证、发布与 PR**：验证会话只读并收到当前 SDD 目标/文档列表用于核对；验证会话改任何文件（包括 SDD 文档）仍走现有复检并 `verify_failed` 恢复。SDD 启用的发布门要求 `sddChanges` 与当前 `analysisId`、`fixCommit` 匹配，覆盖 `brief.featurePaths` 的全部目标且每个目标的必需文档都有改动记录；`api` PR 正文追加「## SDD 文档变更」，按修改/新建列出 feature 与文档文件。已有 PR/compare 链接的幂等早退保持 001 规则。`compare-link` 模式仍没有插件生成的 PR 正文。
 - **兼容**：新增字段均为可选、不迁移旧记录。001 旧记录没有 `brief` 时仍可展示旧字段，但不能修复，必须重新分析；重新分析整条替换旧的 `brief`/`sdd`/`sddFix`/`sddChanges`/`sddViolations`，旧代次报告会被拒绝。`off` 或自动检测未启用时，除新分析仍必须提交 `brief`（`featurePaths: []`）外，行为与 001 一致；此时任何 `specs/**`/`.specify/**` 改动同样会 `fix_failed`。
 
+## 卡牌分析区与 `brief.summary`（003）
+
+- **单一简述**：003 起新分析报告只接受 `brief.summary`（trim 后 1–300 个 Unicode code point，emoji 按 1 字计）；空/仅空白、旧形状-only、超过 300 都会在 `validateBrief` 阶段按可读原因拒绝，且不写入任何 `brief`/`spec`/`plan` 半成品。`report` 落库 `brief` 为 `{ schemaVersion: 2, analysisId, summary, featurePaths, candidates, recordedAt }`，不再写旧的 `analysis`/`direction`；顶层 `pipeline.summary` 仍是较长的分析摘要，二者不可混写。
+- **三块布局**：有 `brief` 的卡片默认只显示「简述」与操作按钮；完整分析摘要、相关文件、步骤、规格、计划以及末尾的「Spec 文档改动」放在默认折叠的「展开分析详情 / 收起分析详情」区域（按钮暴露 `aria-expanded`/`aria-controls`）。`fixSummary`、修复实现说明、验证结果、`sddViolations` 红色告警仍在折叠区域之外，始终可见。没有 `brief` 的旧 001 记录保持旧摘要/规格/计划布局，不显示「简述」「展开分析详情」「Spec 改动」。
+- **Spec 改动只读视图**：仅当 SDD 启用时，由当前 `brief.featurePaths` 派生「计划改动」、由当前 `sddChanges`（`analysisId` + `fixCommit` 匹配）派生「实际改动」；计划节固定提示「计划改动，点击修复后才会写入」，实际节列出 feature 动作、路径与文档文件。计划与实际分节对照、不合并；同 path 在数量中只计一次。`candidates` 只在视图中标为「候选（未确定，非授权目标）」，不计数量、不触发入口、永远不是写入目标或授权来源；只有候选时没有「Spec 改动」入口。详情末尾区块与卡片「Spec 改动（N）」按钮打开的 antd 右侧只读 `Drawer` 使用同一份派生数据；Drawer 无保存/提交/修复按钮，关闭（自绘关闭按钮、Esc 或遮罩）不发送请求、不改变流水线状态，详情展开状态也不受影响。没有 planned/actual、SDD 关闭时按钮和区块都不显示。
+- **旧 002 兼容**：已存 v1 `brief`（`schemaVersion: 1` + `analysis` + `direction`）不迁移、不改写；`validateStoredBrief` 与 `startFix` 仍接受它，旧记录仍可修复。展示层把 `analysis`/`direction` trim 后用「；」拼接为兼容简述，超过 300 code point 时显示前 299 + `…`（`legacy: true`，不改存储）。旧 001 无 `brief` 记录仍不能修复，需重新分析。新 `report` 重新使用 `brief.summary` 后自动进入新布局。
+- **不变边界**：不改变流水线状态机、分析/修复/验证/发布路由与门禁、SDD `featurePaths` 授权与文件保护、发布门和 PR 正文（PR 正文不新增简述小节）；不新增配置字段、依赖或 HTTP 路由。
+
 ## 发布后的内容
 
 `api` 模式生成的 PR 正文包含：问题、分析摘要、规格与验收标准、逐条验证状态与证据、未验证项（部分验证时）、测试命令与结果摘要、实际改动文件与偏差；SDD 启用且本次修复有匹配的 `sddChanges` 时还包含「SDD 文档变更」（修改/新建的 feature 路径与文档文件）。PR 标题和正文会对已知凭据（`clientSecret`、环境变量/`.env` 的 GitHub token、本次解析的 token）做脱敏。
@@ -62,5 +70,6 @@
 - 验证会话的报告缺失、非法、超时或修改工作区都会导致验证失败；插件重载后遗留的验证中记录会在下次启动时标为验证失败，且不会自动清理遗留的脏 worktree。
 - SDD 的分析只读证明与修复收尾都是「提示词 + 事后 git 检查」，不是 OS 级沙箱；分析会话改了又还原无法发现。历史保留只做机械下限（标题仍在、`tasks.md` 仅追加），文档语义正确性仍由独立验证会话核对。插件不执行目标仓库 `.specify/scripts`。
 - 002 的真实环境验证**尚未执行**：当前目标仓库测试 tag `v0.1.1` 还不包含 `.specify/` 与基线 feature 文档，需要负责人创建/推送包含这些文件的新 tag（如 `v0.1.2`）或临时改用 `deployRef=latest-commit`；真实 DSH 会话、面板视觉、真实点击与 PR 正文均未验证，详见 [STATUS.md](STATUS.md) 与 [002 quickstart](../specs/002-sdd-doc-sync/quickstart.md) §3。
+- 003 的离线验证覆盖 `brief.summary` 边界、旧 002 修复兼容、展示派生与 UI 源码契约；真实 DSH 页面的默认折叠/aria、Drawer 点击/Esc/遮罩/轮询保持、旧记录页面与真实 `report` 仍未人工验证，见 [003 quickstart](../specs/003-card-analysis-layout/quickstart.md) §3。
 - `compare-link` 模式没有插件生成的 PR 正文；`autoFix.prMode: gh` 当前未实现，等同 `compare-link`。
 - 其他实现限制、已知问题和验证状态见 [STATUS.md](STATUS.md) 与 [../specs/001-pipeline-spec-verify/](../specs/001-pipeline-spec-verify/)。

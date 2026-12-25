@@ -35,6 +35,7 @@ import {
   publishGate,
   sddHistoryViolations,
   validateBrief,
+  validateStoredBrief,
   validateFixReportDraft,
   validatePlan,
   validateSpec,
@@ -2179,13 +2180,20 @@ export function apply(ctx, rawConfig) {
       '{"desiredBehavior":"期望行为与为什么","acceptanceCriteria":[{"id":"AC-1","text":"可逐条核对的文本","verifyBy":"automated"}],"nonGoals":["非目标"],"assumptions":["假设"],"openQuestions":["待确认问题（可为空）"]}',
       'plan 结构（rootCause 非空；codeEvidence 至少 1 条并给文件/行；verificationPlan 必须覆盖每条 AC）：',
       '{"rootCause":"根因","codeEvidence":[{"file":"src/x.ts","line":42,"note":"依据"}],"changeScope":["src/x.ts"],"verificationPlan":[{"acId":"AC-1","how":"怎么验证"}],"risks":["风险"]}',
+      '',
+      '## 分析简述（brief.summary）',
+      '- brief.summary 是卡牌上默认可见的「简述」（结论），不是完整分析。',
+      '- 按问题类型写结论：bug 写根因/疑似根因（可带置信度）或影响；优化建议写优化方向/目标。',
+      '- 不要复制验收标准、完整文件清单或长实现步骤；这些分别留在 spec/plan/files/steps 与顶层 summary。',
+      '- brief.summary 必须是非空字符串，trim 后 1–300 个 Unicode code point（按 code point 计，emoji 也算 1 字）。超过 300 字会被拒绝且服务端不截断，请先压缩后重新 report。',
+      '- 工具顶层 summary 是较长分析摘要，进入「分析详情」；brief.summary 是卡牌简述。二者不要混写。',
+      '- files（相关文件，可带行号）、steps（复现/验证步骤）保留为顶层字段；spec/plan 结构不变。',
       sddEnabled
-        ? 'brief 结构（analysis=分析结果简述；direction=修复/优化方向简述；featurePaths 必须非空、每项 {path, action: modify|create}；candidates 可选）：'
-        : 'brief 结构（analysis=分析结果简述；direction=修复/优化方向简述；featurePaths 必须为空数组 []；candidates 可选但这里不要填写）：',
+        ? 'brief 结构（summary=简述 1–300 个 Unicode code point；featurePaths 必须非空、每项 {path, action: modify|create}；candidates 可选）：'
+        : 'brief 结构（summary=简述 1–300 个 Unicode code point；featurePaths 必须为空数组 []；candidates 可选但这里不要填写）：',
       sddEnabled
-        ? '{"analysis":"分析结果简述","direction":"修复/优化方向简述","featurePaths":[{"path":"specs/001-existing","action":"modify"}],"candidates":[]}'
-        : '{"analysis":"分析结果简述","direction":"修复/优化方向简述","featurePaths":[],"candidates":[]}',
-      '同时保留旧字段 summary（简短摘要）、files（相关文件，可带行号）、steps（复现/验证步骤）。',
+        ? '{"summary":"简述：根因/疑似根因或优化方向（≤300 字）","featurePaths":[{"path":"specs/001-existing","action":"modify"}],"candidates":[]}'
+        : '{"summary":"简述：根因/疑似根因或优化方向（≤300 字）","featurePaths":[],"candidates":[]}',
       '若无法分析，改用 action=fail 并写明原因。不要开始修复，也不要自动调用 qq_autofix。',
     ].join('\n')
   }
@@ -3225,7 +3233,7 @@ export function apply(ctx, rawConfig) {
     if (!brief || typeof brief !== 'object') {
       return { ok: false, message: `问题 #${id} 缺少结构化分析简述（brief），请重新分析后再修复` }
     }
-    const briefCheck = validateBrief(brief, { sddEnabled })
+    const briefCheck = validateStoredBrief(brief, { sddEnabled })
     if (!briefCheck.ok) {
       return { ok: false, message: `问题 #${id} 的分析简述不合法，请重新分析：${briefCheck.errors.join('；')}` }
     }
@@ -4604,7 +4612,7 @@ export function apply(ctx, rawConfig) {
 
     ctx.tools.register({
       name: 'qq_issue_pipeline',
-      description: '把自动修复流水线的阶段结果写回问题面板：report=分析完成（必须带 spec+plan+brief）；fail=分析失败；fix_report=修复会话提交逐条实现说明；verify_report=验证会话提交逐条验收结论（不含总体结论，由插件计算）。',
+      description: '把自动修复流水线的阶段结果写回问题面板：report=分析完成（必须带 spec+plan+brief，其中 brief.summary 是 1–300 个 Unicode code point 的卡牌简述）；fail=分析失败；fix_report=修复会话提交逐条实现说明；verify_report=验证会话提交逐条验收结论（不含总体结论，由插件计算）。',
       parameters: {
         type: 'object',
         properties: {
@@ -4612,9 +4620,9 @@ export function apply(ctx, rawConfig) {
           action: {
             type: 'string',
             enum: ['report', 'fail', 'fix_report', 'verify_report'],
-            description: 'report=分析完成（必须带 spec+plan+brief）；fail=分析失败；fix_report=修复会话提交逐条实现说明；verify_report=验证会话提交逐条验收结论（不含总体结论）。',
+            description: 'report=分析完成（必须带 spec+plan+brief，brief.summary 为 1–300 个 Unicode code point 的卡牌简述）；fail=分析失败；fix_report=修复会话提交逐条实现说明；verify_report=验证会话提交逐条验收结论（不含总体结论）。',
           },
-          summary: { type: 'string', description: 'report 时的分析摘要（沿用旧字段）。' },
+          summary: { type: 'string', description: 'report 时的较长分析摘要（进入「分析详情」）；不是 brief.summary 卡牌简述。' },
           files: { type: 'array', items: { type: 'string' }, description: 'report 时的相关文件（沿用旧字段，可带行号）。' },
           steps: { type: 'array', items: { type: 'string' }, description: 'report 时的复现/验证步骤（沿用旧字段）。' },
           note: { type: 'string', description: 'fail 时的失败原因。' },
@@ -4671,10 +4679,12 @@ export function apply(ctx, rawConfig) {
           },
           brief: {
             type: 'object',
-            description: 'report 必填：分析简述（分析结果、修复/优化方向、涉及修改或新建的 feature 路径）。',
+            description: 'report 必填：卡牌简述（summary，1–300 个 Unicode code point，trim 后）与 Spec Kit feature 路径；bug 写根因/疑似根因或影响，优化写方向/目标。',
             properties: {
-              analysis: { type: 'string', description: '分析结果简述（非空，≤1000 字符）。' },
-              direction: { type: 'string', description: '修复/优化方向简述（非空，≤1000 字符）。' },
+              summary: {
+                type: 'string',
+                description: '卡牌简述（trim 后 1–300 个 Unicode code point，按 code point 计）。bug 写根因/疑似根因或影响；优化写方向/目标；不得复制验收标准、完整文件清单或长实现步骤。超过 300 会被拒绝，不截断。',
+              },
               featurePaths: {
                 type: 'array',
                 description: '已确定的写入目标；SDD 启用时 1–8 条，未启用时必须为空数组。',
@@ -4693,7 +4703,7 @@ export function apply(ctx, rawConfig) {
                 description: '可选的未决候选 feature 路径（仅展示，永不授权写入）。',
               },
             },
-            required: ['analysis', 'direction', 'featurePaths'],
+            required: ['summary', 'featurePaths'],
           },
           fixReport: {
             type: 'object',
@@ -4867,10 +4877,9 @@ export function apply(ctx, rawConfig) {
             return { ok: false, summary: '当前流水线状态不允许该操作（分析代次已变化）' }
           }
           const brief = {
-            schemaVersion: 1,
+            schemaVersion: 2,
             analysisId: latestPipeline.analysisId,
-            analysis: briefResult.value.analysis,
-            direction: briefResult.value.direction,
+            summary: briefResult.value.summary,
             featurePaths: briefResult.value.featurePaths,
             candidates: briefResult.value.candidates,
             recordedAt: now,

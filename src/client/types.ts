@@ -165,12 +165,16 @@ export interface FeatureTarget {
   action: 'modify' | 'create'
 }
 
-/** 分析会话提交、插件校验后写回的结构化分析简述。 */
+/** 分析会话提交、插件校验后写回的结构化分析简述（读取时兼容 002 旧记录）。 */
 export interface AnalysisBrief {
-  schemaVersion: 1
+  schemaVersion: 1 | 2
   analysisId: string
-  analysis: string
-  direction: string
+  /** 003 起新报告的卡牌简述（trim 后 1–300 个 Unicode code point）；旧 v1 记录没有它。 */
+  summary?: string
+  /** 仅旧 002 v1 记录读取兼容；003 起新报告不再写入。 */
+  analysis?: string
+  /** 仅旧 002 v1 记录读取兼容；003 起新报告不再写入。 */
+  direction?: string
   featurePaths: FeatureTarget[]
   candidates: string[]
   recordedAt: number

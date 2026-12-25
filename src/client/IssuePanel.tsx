@@ -1,12 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useId, useMemo, useState } from 'react'
 import { Alert, Button, Card, Empty, Image, Segmented, Space, Spin, Tag } from 'antd'
 import { SettingOutlined } from '@ant-design/icons'
 import SettingsDrawer from './SettingsDrawer'
+import { SpecChangesBlock, SpecChangesDrawer } from './SpecChanges'
 import {
-  briefFeatures,
+  briefSummary,
   panelActions,
   pipelineStatusLabel,
-  sddChangesForDisplay,
+  specChangesForDisplay,
   verificationVerdictLabel,
 } from './pipelineView'
 import type {
@@ -254,30 +255,13 @@ function VerificationBlock({ verification }: { verification: VerificationResult 
   )
 }
 
-/** 分析简述：默认可见的分析结果、方向与 feature 路径；候选只展示、不当作授权目标。 */
+/** 分析简述：卡片默认只显示一句结论（≤300 字）；详情/feature 路径/候选不在这里出现。 */
 function BriefBlock({ pipeline }: { pipeline: IssuePipeline }) {
-  const brief = briefFeatures(pipeline)
-  if (!brief.analysis && !brief.direction && brief.features.length === 0 && brief.candidates.length === 0) return null
+  const brief = briefSummary(pipeline)
+  if (!brief.summary) return null
   return (
     <div style={{ marginTop: 6, fontSize: 12, lineHeight: 1.6, color: INK }}>
-      {brief.analysis ? <div><b>分析结果：</b>{brief.analysis}</div> : null}
-      {brief.direction ? <div><b>方向：</b>{brief.direction}</div> : null}
-      {brief.features.length > 0 ? (
-        <div style={{ marginTop: 2 }}>
-          <b>feature 路径：</b>
-          {brief.features.map((feature) => (
-            <div key={`${feature.action}-${feature.path}`} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Tag color={feature.action === 'create' ? 'green' : 'blue'} style={{ marginInlineEnd: 0 }}>{feature.label}</Tag>
-              <code style={{ wordBreak: 'break-all' }}>{feature.path}</code>
-            </div>
-          ))}
-        </div>
-      ) : null}
-      {brief.candidates.length > 0 ? (
-        <div style={{ marginTop: 2 }}>
-          <b>候选（未确定，非授权目标）：</b>{brief.candidates.join('、')}
-        </div>
-      ) : null}
+      <div style={{ whiteSpace: 'pre-wrap' }}><b>简述：</b>{brief.summary}</div>
     </div>
   )
 }
@@ -286,6 +270,8 @@ function BriefBlock({ pipeline }: { pipeline: IssuePipeline }) {
 function PipelineBlock({ pipeline }: { pipeline: IssuePipeline }) {
   const [open, setOpen] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(false)
+  const [specOpen, setSpecOpen] = useState(false)
+  const detailsRegionId = useId()
   const meta = PIPELINE_META[pipeline.status] ?? { label: pipelineStatusLabel(pipeline.status), color: 'default' }
   const hasBrief = Boolean(pipeline.brief)
   const analysisText = (pipeline.summary ?? '').trim()
@@ -294,8 +280,13 @@ function PipelineBlock({ pipeline }: { pipeline: IssuePipeline }) {
   const limit = 140
   const collapsible = text.length > limit
   const hasFix = Boolean(pipeline.fixBranch || pipeline.fixCommitShort || pipeline.prUrl)
-  const sddChanges = sddChangesForDisplay(pipeline)
+  const specChanges = specChangesForDisplay(pipeline)
   const sddViolations = Array.isArray(pipeline.sddViolations) ? pipeline.sddViolations : []
+  // 刷新后若「Spec 改动」数据失效（如重新分析），必须复位抽屉开关：否则下次数据恢复时
+  // 会在没有点击的情况下自动弹出。只复位 specOpen，不动用户展开的分析详情。
+  useEffect(() => {
+    if (!specChanges.hasChanges) setSpecOpen(false)
+  }, [specChanges.hasChanges])
   return (
     <div style={{ border: `1px solid ${BORDER}`, borderRadius: 6, padding: '8px 10px', background: '#fafbfc' }}>
       <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
@@ -359,37 +350,53 @@ function PipelineBlock({ pipeline }: { pipeline: IssuePipeline }) {
       {hasBrief ? (
         <>
           <BriefBlock pipeline={pipeline} />
-          <div style={{ marginTop: 4 }}>
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginTop: 4 }}>
             <Button
               type="link"
               size="small"
               style={{ padding: 0, height: 'auto', fontSize: 11 }}
+              aria-expanded={detailsOpen}
+              aria-controls={detailsRegionId}
               onClick={() => setDetailsOpen((value) => !value)}
             >
               {detailsOpen ? '收起分析详情' : '展开分析详情'}
             </Button>
+            {specChanges.hasChanges ? (
+              <Button
+                type="link"
+                size="small"
+                style={{ padding: 0, height: 'auto', fontSize: 11 }}
+                onClick={() => setSpecOpen(true)}
+              >
+                {`Spec 改动（${specChanges.changeCount}）`}
+              </Button>
+            ) : null}
           </div>
-          {detailsOpen ? (
-            <div>
-              {analysisText.length > 0 ? (
-                <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 4, whiteSpace: 'pre-wrap', color: INK }}>
-                  <b>分析详情：</b>{analysisText}
-                </div>
-              ) : null}
-              {Array.isArray(pipeline.files) && pipeline.files.length > 0 ? (
-                <div style={{ fontSize: 11, color: INK_TERTIARY, marginTop: 6 }}>
-                  相关文件：{pipeline.files.join('、')}
-                </div>
-              ) : null}
-              {Array.isArray(pipeline.steps) && pipeline.steps.length > 0 ? (
-                <div style={{ fontSize: 11, color: INK_TERTIARY, marginTop: 4 }}>
-                  步骤：{pipeline.steps.join('；')}
-                </div>
-              ) : null}
-              {pipeline.spec ? <SpecBlock spec={pipeline.spec} /> : null}
-              {pipeline.plan ? <PlanBlock plan={pipeline.plan} /> : null}
-            </div>
-          ) : null}
+          {/* aria-controls 引用的区域在折叠时也必须存在；用 hidden 隐藏，内容仍只在展开时渲染。 */}
+          <div id={detailsRegionId} hidden={!detailsOpen}>
+            {detailsOpen ? (
+              <>
+                {analysisText.length > 0 ? (
+                  <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 4, whiteSpace: 'pre-wrap', color: INK }}>
+                    <b>分析详情：</b>{analysisText}
+                  </div>
+                ) : null}
+                {Array.isArray(pipeline.files) && pipeline.files.length > 0 ? (
+                  <div style={{ fontSize: 11, color: INK_TERTIARY, marginTop: 6 }}>
+                    相关文件：{pipeline.files.join('、')}
+                  </div>
+                ) : null}
+                {Array.isArray(pipeline.steps) && pipeline.steps.length > 0 ? (
+                  <div style={{ fontSize: 11, color: INK_TERTIARY, marginTop: 4 }}>
+                    步骤：{pipeline.steps.join('；')}
+                  </div>
+                ) : null}
+                {pipeline.spec ? <SpecBlock spec={pipeline.spec} /> : null}
+                {pipeline.plan ? <PlanBlock plan={pipeline.plan} /> : null}
+                {specChanges.hasChanges ? <SpecChangesBlock changes={specChanges} /> : null}
+              </>
+            ) : null}
+          </div>
         </>
       ) : (
         <>
@@ -407,20 +414,6 @@ function PipelineBlock({ pipeline }: { pipeline: IssuePipeline }) {
           {pipeline.plan ? <PlanBlock plan={pipeline.plan} /> : null}
         </>
       )}
-      {sddChanges.length > 0 ? (
-        <div style={{ marginTop: 8, borderTop: `1px dashed ${BORDER}`, paddingTop: 6 }}>
-          <div style={{ fontSize: 12, fontWeight: 600, color: INK }}>SDD 文档变更</div>
-          {sddChanges.map((feature) => (
-            <div key={`${feature.action}-${feature.path}`} style={{ fontSize: 12, lineHeight: 1.55, marginTop: 3 }}>
-              <Tag color={feature.action === 'create' ? 'green' : 'blue'} style={{ marginInlineEnd: 4 }}>{feature.label}</Tag>
-              <code style={{ wordBreak: 'break-all' }}>{feature.path}</code>
-              <div style={{ fontSize: 11, color: INK_SECONDARY, wordBreak: 'break-all' }}>
-                {feature.files.length > 0 ? feature.files.join('、') : '（无文档文件）'}
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : null}
       {pipeline.status === 'verifying' && !pipeline.verification ? (
         <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 6, color: '#1677ff' }}>
           验证中：独立验证会话正在核对规格、计划与测试结果，修复和发布入口暂不可用。
@@ -428,6 +421,11 @@ function PipelineBlock({ pipeline }: { pipeline: IssuePipeline }) {
       ) : null}
       {pipeline.fixReport ? <FixReportBlock report={pipeline.fixReport} /> : null}
       {pipeline.verification ? <VerificationBlock verification={pipeline.verification} /> : null}
+      <SpecChangesDrawer
+        open={specOpen && specChanges.hasChanges}
+        onClose={() => setSpecOpen(false)}
+        changes={specChanges}
+      />
     </div>
   )
 }

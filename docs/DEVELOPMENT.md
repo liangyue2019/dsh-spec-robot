@@ -55,7 +55,7 @@ qq-bot/
 | 去掉 Card / Typography，卡片手写 | 253.5 KiB | 83.0 KiB | 69.6 KiB |
 | 修正 `process.env` 替换后（dev 分支被摇掉） | **233.3 KiB** | **77.4 KiB** | **65.2 KiB** |
 
-> 当前产物（含三 tab 设置面板与 001/002 流水线面板）约 **597 KiB**，为 `pnpm build` 的输出；上表是早期阶段的记录，gzip/brotli 未重测。
+> 当前产物（含三 tab 设置面板、001/002/003 流水线面板与只读「Spec 改动」Drawer）约 **601 KiB**（`dist/client.js` 614,914 字节），为 `pnpm build` 的输出；上表是早期阶段的记录，gzip/brotli 未重测。
 
 结论：**体积的决定因素是用了多少个 antd 组件，不是打包器**。同一组件集下 esbuild 与 Vite 产物的差异很小；antd v5 是 CSS-in-JS，样式引擎和主题 token 在运行时必须进入 JS。`Card` 和 `Typography` 各占约 270–280 KiB，改用手写 div 后去掉近一半体积。新增 UI 组件时需关注体积影响。
 
@@ -76,7 +76,7 @@ define: { 'process.env.NODE_ENV': '"production"' }
 
 用 Node 模拟模块表测试产物时，需要把 `process` 参数置为 `undefined`，否则 Node 自带 `process` 会导致测试假通过。
 
-`react` / `react-dom` 由宿主通过 external 提供，不能内联进产物。组件库使用 Ant Design 5；面板样式通过 `ConfigProvider` 统一主题与中文 locale。
+`react` / `react-dom` 由宿主通过 external 提供，不能内联进产物。组件库使用 Ant Design 5；面板样式通过 `ConfigProvider` 统一主题与中文 locale。003 新增的 `src/client/SpecChanges.tsx` 导出 `SpecChangesBlock` 与 `SpecChangesDrawer`，复用 `SettingsDrawer` 已引入的 antd `Drawer`/`Button`/`Tag`，没有新增依赖，也没有把 React 或 React DOM 打进产物。
 
 ## 问题模式实现细节
 
@@ -101,8 +101,10 @@ define: { 'process.env.NODE_ENV': '"production"' }
 
 ## 研发流程与验证
 
-本仓库采用 Spec Kit（`specify-cli 1.5.1`，DSH 集成）。SDD 会话需要在 `qq-bot/` 仓库根打开，才能发现 `.dsh/skills/speckit-*`；日常流程、产物与质量门见 [SDD-WORKFLOW.md](SDD-WORKFLOW.md)。当前功能规格、计划、任务、checklist 与验证步骤见 [specs/001-pipeline-spec-verify/](../specs/001-pipeline-spec-verify/) 与 [specs/002-sdd-doc-sync/](../specs/002-sdd-doc-sync/)，已执行与未执行的验证项以 [STATUS.md](STATUS.md) 为准。
+本仓库采用 Spec Kit（`specify-cli 1.5.1`，DSH 集成）。SDD 会话需要在 `qq-bot/` 仓库根打开，才能发现 `.dsh/skills/speckit-*`；日常流程、产物与质量门见 [SDD-WORKFLOW.md](SDD-WORKFLOW.md)。当前功能规格、计划、任务、checklist 与验证步骤见 [specs/001-pipeline-spec-verify/](../specs/001-pipeline-spec-verify/)、[specs/002-sdd-doc-sync/](../specs/002-sdd-doc-sync/) 与 [specs/003-card-analysis-layout/](../specs/003-card-analysis-layout/)，已执行与未执行的验证项以 [STATUS.md](STATUS.md) 为准。
 
-离线质量门：`pnpm test`、`pnpm typecheck`、`pnpm build`。当前测试文件包括 `test/smoke.mjs`、`test/settings-model.mjs`、`test/pipeline-model.mjs`、`test/pipeline-view.mjs`，共 154 条测试（smoke 69 + settings-model 8 + pipeline-model 57 + pipeline-view 20；修改代码后以实际输出为准）。设置字段计数为 `4 / 7 / 12`（002 新增 `autoFix.sddMode`）。真实环境验证（真实 DSH 会话、面板 UI、GitHub API 等）不纳入 `pnpm test`，按两份 quickstart（001 与 002）§3 执行并记录。
+离线质量门：`pnpm test`、`pnpm typecheck`、`pnpm build`。当前测试文件包括 `test/smoke.mjs`、`test/settings-model.mjs`、`test/pipeline-model.mjs`、`test/pipeline-view.mjs`，共 164 条测试（smoke 71 + settings-model 8 + pipeline-model 60 + pipeline-view 25；修改代码后以实际输出为准）。设置字段计数为 `4 / 7 / 12`（002 新增 `autoFix.sddMode`）。真实环境验证（真实 DSH 会话、面板 UI、GitHub API 等）不纳入 `pnpm test`，按三份 quickstart（001 / 002 / 003）§3 执行并记录。仓内没有 React 渲染器、jsdom、testing-library 或 react-test-renderer 依赖，也没有新增；`test/pipeline-view.mjs` 对卡片 UI 用 Node `readFileSync` 做源码契约断言（默认折叠、aria、按钮同行与区块顺序、折叠外保留、只读 Drawer 无网络调用、旧 001 分支），视觉/点击/Esc/轮询仍需按 003 quickstart §3 人工验证。
 
-002 的离线测试约定：`createPipelineHarness({ sdd: true })` 在初始提交前写入 `.specify/memory/constitution.md`、`.specify/templates/*`、`.specify/scripts/*` 与 `specs/001-existing`、`specs/002-other` 的 spec/plan/tasks，供受保护路径与历史保留断言使用；`{ sdd: { onlySpec: true } }` 只写 `specs/001-existing/spec.md` 用来测补建 plan/tasks。`createRepoFixture`/`createPipelineHarness` 仍只用临时本地 git 仓库、假 `sessionController`/`whenIdle`/`fetch`，不访问真实 QQ、LLM、GitHub 或公网。分析只读回归覆盖 report 后写提交、`git rm --cached` 的恢复顺序与失败/无报告分析后的清理，需保持 `watchAnalysisSession` 的 idle 复检与 `startFix` 首次修复 HEAD/clean 门不被回退。修改 `src/` 后必须用 `pnpm build` 重新生成并纳入提交 `dist/client.js`（不得手改），当前构建约 597 KiB。
+002 的离线测试约定：`createPipelineHarness({ sdd: true })` 在初始提交前写入 `.specify/memory/constitution.md`、`.specify/templates/*`、`.specify/scripts/*` 与 `specs/001-existing`、`specs/002-other` 的 spec/plan/tasks，供受保护路径与历史保留断言使用；`{ sdd: { onlySpec: true } }` 只写 `specs/001-existing/spec.md` 用来测补建 plan/tasks。`createRepoFixture`/`createPipelineHarness` 仍只用临时本地 git 仓库、假 `sessionController`/`whenIdle`/`fetch`，不访问真实 QQ、LLM、GitHub 或公网。分析只读回归覆盖 report 后写提交、`git rm --cached` 的恢复顺序与失败/无报告分析后的清理，需保持 `watchAnalysisSession` 的 idle 复检与 `startFix` 首次修复 HEAD/clean 门不被回退。
+
+003 的离线测试约定：新报告的 `brief` fixture 一律是 `{ summary, featurePaths, candidates }`（落库为 v2）；额外的旧 002 v1 fixture（`schemaVersion: 1` + `analysis` + `direction`）只用于兼容测试，不迁回新报告。`test/pipeline-model.mjs` 覆盖 `validateBrief` 的 300/301 ASCII 与 emoji（按 code point）、trim/内部换行、空/仅空白/旧形状-only 拒绝，以及 `validateStoredBrief` 的新旧双形状兼容与不改入参；`test/pipeline-view.mjs` 覆盖 `briefSummary` 的 299+`…` 裁剪、`specChangesForDisplay` 矩阵、`briefIsCurrent` 旧 v1 与 UI 源码契约；`test/smoke.mjs` 覆盖 report 边界（300/301/emoji 落库/拒绝、无半成品）、schema/prompt 断言，以及旧 002 v1 `brief` 仍能经 `startFix` 完成修复与自动发布且字段不被改写。`pipelineView.ts` 的 `briefSummary`/`briefFeatures`/`briefIsCurrent`/`specChangesForDisplay` 是无 React/antd/IO 的纯函数，可由 Node 直接 import 测试。修改 `src/` 后必须用 `pnpm build` 重新生成并纳入提交 `dist/client.js`（不得手改），当前构建约 601 KiB。

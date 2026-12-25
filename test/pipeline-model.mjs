@@ -21,6 +21,7 @@ import {
   publishGate,
   sddHistoryViolations,
   validateBrief,
+  validateStoredBrief,
   validateFeaturePath,
   validateFixReportDraft,
   validatePlan,
@@ -1115,8 +1116,7 @@ check('A11 runTestCommand：只发 exit 不发 close 的假 child 也能收尾',
 
 function briefRaw(overrides = {}) {
   return {
-    analysis: '  错误码被归为 other。 ',
-    direction: '  归类到参数校验类并补测试。 ',
+    summary: '  错误码被归为 other，应归类到参数校验类并补测试。 ',
     featurePaths: [
       { path: ' specs/001-existing ', action: 'modify' },
       { path: 'specs/003-new-feature', action: 'create' },
@@ -1131,10 +1131,9 @@ function sddVerifiedPipeline(overrides = {}) {
   return verifiedPipeline({
     sdd: { schemaVersion: 1, analysisId: 'analysis-1', mode: 'auto', enabled: true, hasSpecify: true, baseSha: 'base-1', detectedAt: 1 },
     brief: {
-      schemaVersion: 1,
+      schemaVersion: 2,
       analysisId: 'analysis-1',
-      analysis: '分析结果',
-      direction: '修复方向',
+      summary: '分析结果：根因在 value 初始为 1。',
       featurePaths,
       candidates: [],
       recordedAt: 1,
@@ -1172,37 +1171,43 @@ check('validateFeaturePath：路径形态/长度/越界全部拒绝，合法路�
   assert.equal(validateFeaturePath(123).ok, false)
 })
 
-check('validateBrief：SDD 开启合法输入通过并规范化，忽略 raw 的插件字段', () => {
+check('validateBrief：新 summary 形状通过并 trim，忽略 raw 的插件字段与旧字段', () => {
   const result = validateBrief({
     ...briefRaw(),
     schemaVersion: 99,
     analysisId: 'fake',
     recordedAt: 1,
+    analysis: '旧分析字段（应忽略）',
+    direction: '旧方向字段（应忽略）',
   }, { sddEnabled: true })
   assert.equal(result.ok, true, errorsOf(result))
-  assert.equal(result.value.analysis, '错误码被归为 other。')
-  assert.equal(result.value.direction, '归类到参数校验类并补测试。')
+  assert.equal(result.value.summary, '错误码被归为 other，应归类到参数校验类并补测试。')
   assert.deepEqual(result.value.featurePaths, [
     { path: 'specs/001-existing', action: 'modify' },
     { path: 'specs/003-new-feature', action: 'create' },
   ])
   assert.deepEqual(result.value.candidates, [])
+  assert.equal(result.value.analysis, undefined)
+  assert.equal(result.value.direction, undefined)
   assert.equal(result.value.schemaVersion, undefined)
   assert.equal(result.value.analysisId, undefined)
   assert.equal(result.value.recordedAt, undefined)
-  const off = validateBrief({ analysis: 'a', direction: 'b', featurePaths: [] }, { sddEnabled: false })
-  assert.equal(off.ok, true)
+  assert.deepEqual(Object.keys(result.value).sort(), ['candidates', 'featurePaths', 'summary'])
+  const off = validateBrief({ summary: 'a', featurePaths: [] }, { sddEnabled: false })
+  assert.equal(off.ok, true, errorsOf(off))
+  assert.equal(off.value.summary, 'a')
 })
 
-check('validateBrief：缺字段/错误类型/超长/未知 action/重复/越界/SDD 开闭约束', () => {
+check('validateBrief：缺字段/错误类型/空/旧形状/超长/未知 action/重复/越界/SDD 开闭约束', () => {
   const invalid = [
     [null, 'brief 必须是对象'],
-    [{}, 'analysis'],
-    [{ ...briefRaw(), analysis: '   ' }, 'analysis'],
-    [{ ...briefRaw(), analysis: 1 }, 'analysis'],
-    [{ ...briefRaw(), analysis: 'x'.repeat(1001) }, '1000'],
-    [{ ...briefRaw(), direction: '' }, 'direction'],
-    [{ ...briefRaw(), direction: 'x'.repeat(1001) }, '1000'],
+    [{}, 'summary'],
+    [{ ...briefRaw(), summary: undefined }, 'summary'],
+    [{ ...briefRaw(), summary: 1 }, 'summary'],
+    [{ ...briefRaw(), summary: '' }, '不能为空'],
+    [{ ...briefRaw(), summary: '  \n\t  ' }, '不能为空'],
+    [{ ...briefRaw(), summary: 'x'.repeat(301) }, '简述最多 300 字'],
+    [{ analysis: '旧分析', direction: '旧方向', featurePaths: [] }, '旧格式 analysis/direction 已不再接受'],
     [{ ...briefRaw(), featurePaths: undefined }, 'featurePaths'],
     [{ ...briefRaw(), featurePaths: 'specs/001-x' }, 'featurePaths'],
     [{ ...briefRaw(), featurePaths: [{ path: 'specs/001-x', action: 'delete' }] }, 'action'],
@@ -1214,8 +1219,13 @@ check('validateBrief：缺字段/错误类型/超长/未知 action/重复/越界
   for (const [raw, pattern] of invalid) {
     const result = validateBrief(raw, { sddEnabled: true })
     assert.equal(result.ok, false, `应拒绝：${JSON.stringify(raw)}`)
+    assert.equal(result.value, undefined)
     assert.match(errorsOf(result), new RegExp(pattern), `错误应包含 ${pattern}：${errorsOf(result)}`)
   }
+  const legacyOnly = validateBrief({ analysis: '旧分析', direction: '旧方向', featurePaths: [] }, { sddEnabled: false })
+  assert.equal(legacyOnly.ok, false)
+  assert.match(errorsOf(legacyOnly), /summary/)
+  assert.match(errorsOf(legacyOnly), /旧格式 analysis\/direction 已不再接受/)
   const emptyOn = validateBrief({ ...briefRaw(), featurePaths: [] }, { sddEnabled: true })
   assert.equal(emptyOn.ok, false)
   assert.match(errorsOf(emptyOn), /未给出 feature 路径/)
@@ -1230,12 +1240,38 @@ check('validateBrief：缺字段/错误类型/超长/未知 action/重复/越界
   assert.match(errorsOf(oneBad), /featurePaths\[0\]/)
   const many = validateBrief({
     ...briefRaw(),
-    analysis: '',
-    direction: '',
+    summary: '',
     featurePaths: [{ path: 'bad', action: 'nope' }],
   }, { sddEnabled: true })
   assert.equal(many.ok, false)
   assert.ok((many.errors ?? []).length >= 3, '应一次列出多项错误')
+})
+
+check('validateBrief summary：300/301 边界按 Unicode code point，trim、内部空白/换行与不截断', () => {
+  const ascii300 = 'a'.repeat(300)
+  const okAscii = validateBrief({ summary: `  ${ascii300}  `, featurePaths: [] }, { sddEnabled: false })
+  assert.equal(okAscii.ok, true, errorsOf(okAscii))
+  assert.equal(okAscii.value.summary, ascii300)
+  assert.equal(okAscii.value.summary.length, 300)
+  const badAscii = validateBrief({ summary: 'a'.repeat(301), featurePaths: [] }, { sddEnabled: false })
+  assert.equal(badAscii.ok, false)
+  assert.match(errorsOf(badAscii), /简述最多 300 字（brief\.summary 当前 301 字）/)
+  assert.equal(badAscii.value, undefined, '超长不得静默截断/写半成品')
+
+  const emoji300 = '😀'.repeat(300)
+  const okEmoji = validateBrief({ summary: emoji300, featurePaths: [] }, { sddEnabled: false })
+  assert.equal(okEmoji.ok, true, errorsOf(okEmoji))
+  assert.equal(okEmoji.value.summary, emoji300)
+  assert.equal(Array.from(okEmoji.value.summary).length, 300)
+  assert.equal(okEmoji.value.summary.length, 600, 'UTF-16 码元数是 600，但按 code point 应通过')
+  const badEmoji = validateBrief({ summary: '😀'.repeat(301), featurePaths: [] }, { sddEnabled: false })
+  assert.equal(badEmoji.ok, false)
+  assert.match(errorsOf(badEmoji), /简述最多 300 字（brief\.summary 当前 301 字）/)
+
+  const multiline = validateBrief({ summary: '  第一行\n第二行\r\n第三行  ', featurePaths: [] }, { sddEnabled: false })
+  assert.equal(multiline.ok, true, errorsOf(multiline))
+  assert.equal(multiline.value.summary, '第一行\n第二行\r\n第三行', 'trim 不改内部空白/换行，也不改写存储文本')
+  assert.equal(Array.from(multiline.value.summary).length, '第一行'.length + 1 + '第二行'.length + 2 + '第三行'.length)
 })
 
 check('validateBrief candidates：仅展示、最多 5、语法合法、不得与 featurePaths/自身重复、关闭时为空', () => {
@@ -1248,11 +1284,112 @@ check('validateBrief candidates：仅展示、最多 5、语法合法、不得�
   const duplicateTarget = validateBrief({ ...briefRaw(), candidates: ['specs/001-existing'] }, { sddEnabled: true })
   assert.equal(duplicateTarget.ok, false)
   assert.match(errorsOf(duplicateTarget), /candidates 不能与 featurePaths 重复/)
-  const disabledWithCandidates = validateBrief({ analysis: 'a', direction: 'b', featurePaths: [], candidates: ['specs/004-maybe'] }, { sddEnabled: false })
+  const disabledWithCandidates = validateBrief({ summary: 'a', featurePaths: [], candidates: ['specs/004-maybe'] }, { sddEnabled: false })
   assert.equal(disabledWithCandidates.ok, false)
   assert.match(errorsOf(disabledWithCandidates), /未启用 SDD/)
   // candidates 绝不进入 value.featurePaths。
   assert.equal(ok.value.featurePaths.some((item) => item.path === 'specs/004-maybe'), false)
+})
+
+check('validateStoredBrief：新 v2 与旧 002 v1 双形状兼容，不依赖 schemaVersion，不改入参', () => {
+  const v2Raw = { ...briefRaw(), schemaVersion: 2, analysisId: 'analysis-1', recordedAt: 1 }
+  const v2 = validateStoredBrief(v2Raw, { sddEnabled: true })
+  assert.equal(v2.ok, true, errorsOf(v2))
+  assert.equal(v2.value.legacy, false)
+  assert.equal(v2.value.summary, '错误码被归为 other，应归类到参数校验类并补测试。')
+  assert.equal(v2.value.analysis, undefined)
+  assert.equal(v2.value.direction, undefined)
+  assert.deepEqual(v2.value.featurePaths, [
+    { path: 'specs/001-existing', action: 'modify' },
+    { path: 'specs/003-new-feature', action: 'create' },
+  ])
+
+  const legacyRaw = {
+    schemaVersion: 1,
+    analysisId: 'analysis-1',
+    analysis: '  旧分析结果  ',
+    direction: '  旧修复方向  ',
+    featurePaths: [{ path: 'specs/001-existing', action: 'modify' }],
+    candidates: [],
+    recordedAt: 1,
+  }
+  const snapshot = JSON.parse(JSON.stringify(legacyRaw))
+  const legacy = validateStoredBrief(legacyRaw, { sddEnabled: true })
+  assert.equal(legacy.ok, true, errorsOf(legacy))
+  assert.equal(legacy.value.legacy, true)
+  assert.equal(legacy.value.analysis, '旧分析结果')
+  assert.equal(legacy.value.direction, '旧修复方向')
+  assert.equal(legacy.value.summary, undefined)
+  assert.deepEqual(legacyRaw, snapshot, '不得修改/迁移旧记录')
+  // 形状兼容不依赖 schemaVersion；旧记录无版本号也可以。
+  const noVersion = { analysis: 'a', direction: 'b', featurePaths: [] }
+  assert.equal(validateStoredBrief(noVersion, { sddEnabled: false }).ok, true)
+  assert.equal(validateStoredBrief(noVersion, { sddEnabled: false }).value.legacy, true)
+  // 旧 002 在 SDD 关闭时也是合法已存形状（featurePaths/candidates 为空）。
+  assert.equal(validateStoredBrief({ analysis: 'a', direction: 'b', featurePaths: [] }, { sddEnabled: false }).ok, true)
+  // 新报告严格校验器仍拒绝旧形状-only。
+  assert.equal(validateBrief(legacyRaw, { sddEnabled: true }).ok, false)
+  // 新旧并存时 summary 优先，不回退旧字段。
+  const both = validateStoredBrief({ ...legacyRaw, summary: '  新简述  ' }, { sddEnabled: true })
+  assert.equal(both.ok, true, errorsOf(both))
+  assert.equal(both.value.legacy, false)
+  assert.equal(both.value.summary, '新简述')
+  assert.equal(both.value.analysis, undefined)
+})
+
+check('validateStoredBrief：旧字段空/缺失/超长、summary 空/301、路径/候选规则与 SDD 约束仍生效', () => {
+  const legacyBase = {
+    analysis: '旧分析',
+    direction: '旧方向',
+    featurePaths: [{ path: 'specs/001-existing', action: 'modify' }],
+    candidates: [],
+  }
+  const invalid = [
+    [null, 'brief 必须是对象'],
+    [{ ...legacyBase, analysis: undefined }, /analysis/],
+    [{ ...legacyBase, direction: undefined }, /direction/],
+    [{ ...legacyBase, analysis: '   ' }, /analysis/],
+    [{ ...legacyBase, direction: '\n\t' }, /direction/],
+    [{ ...legacyBase, analysis: 'x'.repeat(1001) }, /1000/],
+    [{ ...legacyBase, direction: 'x'.repeat(1001) }, /1000/],
+    [{ summary: '', featurePaths: [] }, /summary/],
+    [{ summary: '   ', featurePaths: [] }, /summary/],
+    [{ ...legacyBase, summary: 'x'.repeat(301) }, /简述最多 300 字/],
+    [{ ...legacyBase, summary: 'x'.repeat(301), analysis: 'a', direction: 'b' }, /简述最多 300 字/],
+    [{ ...legacyBase, featurePaths: [] }, /未给出 feature 路径/],
+    [{ ...legacyBase, featurePaths: [{ path: '../hack', action: 'modify' }] }, /featurePaths/],
+  ]
+  for (const [raw, pattern] of invalid) {
+    const result = validateStoredBrief(raw, { sddEnabled: true })
+    assert.equal(result.ok, false, `应拒绝：${JSON.stringify(raw)}`)
+    assert.equal(result.value, undefined)
+    assert.match(errorsOf(result), pattern instanceof RegExp ? pattern : new RegExp(pattern), `错误应匹配 ${pattern}：${errorsOf(result)}`)
+  }
+  const offWithCandidates = validateStoredBrief({ ...legacyBase, candidates: ['specs/004-maybe'] }, { sddEnabled: false })
+  assert.equal(offWithCandidates.ok, false)
+  assert.match(errorsOf(offWithCandidates), /未启用 SDD/)
+  const legacySddOff = validateStoredBrief({ analysis: 'a', direction: 'b', featurePaths: [], candidates: [] }, { sddEnabled: false })
+  assert.equal(legacySddOff.ok, true, errorsOf(legacySddOff))
+  // 旧分支各 1000 UTF-16 码元仍接受（原 002 规则）。
+  const limit = validateStoredBrief({ analysis: 'x'.repeat(1000), direction: 'y'.repeat(1000), featurePaths: [] }, { sddEnabled: false })
+  assert.equal(limit.ok, true, errorsOf(limit))
+  // 有合法 summary 时，额外的旧字段不参与校验/返回。
+  const preferSummary = validateStoredBrief({
+    summary: '新简述',
+    analysis: 'x'.repeat(1001),
+    direction: 'y'.repeat(1001),
+    featurePaths: [],
+  }, { sddEnabled: false })
+  assert.equal(preferSummary.ok, true, errorsOf(preferSummary))
+  assert.equal(preferSummary.value.legacy, false)
+  assert.equal(preferSummary.value.summary, '新简述')
+  // 候选与 featurePaths 仍然不得重复。
+  const dup = validateStoredBrief({
+    ...legacyBase,
+    candidates: ['specs/001-existing'],
+  }, { sddEnabled: true })
+  assert.equal(dup.ok, false)
+  assert.match(errorsOf(dup), /candidates 不能与 featurePaths 重复/)
 })
 
 check('isAllowedSddDoc：目标 feature 下非 checklist 的 Markdown 才允许', () => {
