@@ -3,7 +3,13 @@
 > 给未来的自己或新会话看：读完这一页就能接手，不必回溯长对话。
 > 最后更新：2026-12-26
 
-## 004 问题审阅与修复决策（最新；以下历史记录按当时版本保留）
+## 005 DSH Spec Robot（展示名与插件身份）
+
+离线测试 174/174、类型检查和构建通过（638,509 字节，仍有模块级指令警告）。修复构建脚本固定旧包名导致的页面同步失败，005 冒烟测试检查注册 ID、面板源码和产物的样式前缀。空状态使用渠道中性文案，配置摘要明确品牌和 QQ 接入方式。
+
+包名 `@local/dsh-plugin-spec-robot`，行 ID、设置命名空间、路由前缀和数据根统一为 `dsh-spec-robot`，工具改用 `spec_robot_` 前缀，无旧别名。本机 desktop 已按[迁移计划](../specs/005-spec-robot-brand/plan.md)迁移。原目录 255 文件与备份一致；副本改写问题库（1 个附件 URL、6 个工作树路径）和 12 个 Git 指针，六棵工作树 HEAD 不变且干净。重启插件后新工具确认网关 ready、8 条记录可查，客户端侧栏 `dsh-spec-robot-issues` active。刷新后的抽屉交互、图片显示及 QQ 收发待人工验证。
+
+## 004 问题审阅与修复决策（以下历史记录按当时版本保留）
 
 - 真实基线：#8 经 QQ 登记，目标项目从 v0.1.1 切换到 v0.1.2（887be57）后，auto 由关闭变为启用，关联 001-usage-dashboard，分析工作区干净。用户的三张 003 截图确认新旧卡折叠、详情及计划抽屉显示；未对 #8 执行修复、验证或发布。
 - 004：待确认问题外显，面板显式确认绑定分析代次，工具不可代确认；补充信息单独重分析。原反馈和 SDD 状态前置，验收行分列，文件与步骤分层，抽屉左侧关闭、区分目标、依据及计划与实际。
@@ -12,29 +18,29 @@
 
 ## 一句话
 
-DSH 插件 `qq-bot`：把 QQ 官方机器人接进 DeepSeek Harness，群消息经分类后登记为「问题」，在 DSH 侧栏面板查看。
+DSH 插件 `dsh-spec-robot`：把 QQ 官方机器人接进 DeepSeek Harness，群消息经分类后登记为「问题」，在 DSH 侧栏面板查看。
 
 ## 研发流程（SDD）
 
-本仓库已接入 Spec Kit 1.5.1（DSH 集成）。SDD 会话须在 `qq-bot/` 仓库根打开；流程、命令与文档分工见
+本仓库已接入 Spec Kit 1.5.1（DSH 集成）。SDD 会话须在 `dsh-spec-robot/` 仓库根打开；流程、命令与文档分工见
 [SDD-WORKFLOW.md](SDD-WORKFLOW.md)，原则见 `.specify/memory/constitution.md`。功能类改动先走 `/speckit-specify`。
 
 ## 仓库与目录
 
-- 远程：`git@github.com:liangyue2019/pm-rebot.git`，分支 `main`
-- 本地：`D:\PycharmProjects\pm-robot\qq-bot`（该目录本身即是 git 仓库根）
+- 远程：`liangyue2019/dsh-spec-robot`，分支 `main`
+- 本地：`D:\PycharmProjects\dsh-spec-robot`（该目录本身即是 git 仓库根）
 - 本机 profile：`desktop`，插件以 `link:` 方式安装
 
 ```
-qq-bot/
+dsh-spec-robot/
 ├─ index.js            Host 插件（纯 ESM JS；唯一 @deepseek-ai 依赖是公开的 schemastery）
 ├─ pipelineModel.js     零依赖纯逻辑：spec/plan/报告校验、偏差/禁止文件、computeVerdict、publishGate、PR 正文
 ├─ testCommand.js       Node 内置 spawn 执行管理员测试命令（spawn 可注入，10 分钟超时 / 16 KiB 摘要）
 ├─ src/client/         面板与设置源码：index.tsx / IssuePanel.tsx / SpecChanges.tsx / ConfigPanel.tsx / SettingsDrawer.tsx / configModel.ts / pipelineView.ts / types.ts
 ├─ build.mjs           Vite 构建 → 包装成 lazy-CJS 工厂
 ├─ vite.config.mjs     Vite 库模式配置
-├─ dist/client.js      产物（004 构建 623 KiB / 638,317 字节）
-├─ test/               四个离线脚本：smoke.mjs 74 条 + settings-model.mjs 8 条 + pipeline-model.mjs 60 条 + pipeline-view.mjs 31 条（无网络，共 173 条）
+├─ dist/client.js      产物（005 构建 624 KiB / 638,509 字节）
+├─ test/               四个离线脚本：smoke.mjs 75 条 + settings-model.mjs 8 条 + pipeline-model.mjs 60 条 + pipeline-view.mjs 31 条（无网络，共 174 条）
 ├─ .specify/           SDD 宪法、模板与脚本（Python 变体）
 ├─ .dsh/skills/        Spec Kit agent skills（DSH 集成）
 └─ docs/               DETAIL.md 插件详情、STATUS.md 本页、SDD-WORKFLOW.md 研发流程
@@ -53,15 +59,15 @@ qq-bot/
 
 ## 运行数据
 
-- 运行数据根目录：`$DSH_HOME/pm-bot/`（默认 `~/.dsh/pm-bot/`，由 `DATA_DIR_NAME = 'pm-bot'` 统一决定）
-- 问题库：`$DSH_HOME/pm-bot/issues.json`
-- 图片证据：`$DSH_HOME/pm-bot/media/<问题编号>/`
-- 自动修复缓存：`$DSH_HOME/pm-bot/autofix/`
+- 运行数据根目录：`$DSH_HOME/dsh-spec-robot/`（默认 `~/.dsh/dsh-spec-robot/`，由 `DATA_DIR_NAME = 'dsh-spec-robot'` 统一决定）
+- 问题库：`$DSH_HOME/dsh-spec-robot/issues.json`
+- 图片证据：`$DSH_HOME/dsh-spec-robot/media/<问题编号>/`
+- 自动修复缓存：`$DSH_HOME/dsh-spec-robot/autofix/`
 - 凭据优先级：`config` > 进程环境变量 > `.env`（插件目录或上一级），逐字段
 
 > 2026-12-24：数据目录从 `qq-bot/` 改名为 `pm-bot/`。代码不自动迁移旧目录；本机旧数据已手工迁移，
 > 并同步改写了 `issues.json` 里的 `pipeline.worktree` 路径与各 git worktree 的指针。
-> 其他旧安装升级时需按同样方式迁移，否则问题库为空、旧工作区路径失效。
+> 以上为历史记录，005 升级请按上方迁移计划操作。
 
 ## 验证状态
 
@@ -79,9 +85,12 @@ qq-bot/
 
 | 手段 | 用途 |
 | --- | --- |
-| `qq_bot_status` | 网关状态、模型路由、收发计数、最近错误、上轮 turn 原因 |
-| `qq_debug_event` | 最近一条入站事件的原始字段（图片/引用结构） |
-| `qq_issues` | 查询/改状态 |
+| `spec_robot_qq_status` | 网关状态、模型路由、收发计数、最近错误、上轮 turn 原因 |
+| `spec_robot_qq_debug_event` | 最近一条入站事件的原始字段（图片/引用结构） |
+| `spec_robot_issues` | 查询/改状态 |
+| `spec_robot_qq_send` | 向 QQ 会话发送文本 |
+| `spec_robot_autofix` | 分析、修复或重试发布 |
+| `spec_robot_issue_pipeline` | 按阶段回写报告 |
 | 重载插件 | `plugin_manager` 禁用再启用；**改客户端产物后需刷新页面** |
 
 ## 下一步候选（按价值排序）
@@ -95,9 +104,9 @@ qq-bot/
 ## 常用命令
 
 ```bash
-cd D:/PycharmProjects/pm-robot/qq-bot
+cd D:/PycharmProjects/dsh-spec-robot
 pnpm build              # 构建（需先 pnpm install）
-pnpm test               # 173 条离线测试（smoke + settings-model + pipeline-model + pipeline-view）
+pnpm test               # 174 条离线测试（smoke + settings-model + pipeline-model + pipeline-view）
 pnpm typecheck          # 类型检查
 git push                # 仓库级 core.sshCommand 已指向系统 ssh
 ```
@@ -107,7 +116,7 @@ git push                # 仓库级 core.sshCommand 已指向系统 ssh
 - `index.js` 导出 `export const Config`（schemastery 3.19.0）。Loader 据此校验插件行的 `config` 并补默认值，
   `Config.listConfigs` 能投影出 JSON Schema（实测 `status: schema`）。
 - 前端配置页 `src/client/ConfigPanel.tsx` 注册到插件管理页的 `plugins.row.config`，
-  key = `@local/dsh-plugin-qq-bot#qq-bot`。入口：**Plugins → 本插件 → qq-bot 行 → 配置**。
+  key = `@local/dsh-plugin-spec-robot#dsh-spec-robot`。入口：**Plugins → 本插件 → dsh-spec-robot 行 → 配置**。
 - 表单用 antd `Input` / `Input.Password` / `Input.TextArea` / `Select` / `InputNumber` / `Switch`，
   外层自带 `ConfigProvider`（zhCN + 与面板一致的色板；本包的 antd 是内置的，拿不到宿主的 Provider）。
   代价：面板产物 233 → **582 KiB**（rc-select / rc-input-number 及其图标占大头）。
@@ -143,7 +152,7 @@ export function volatileForm(schema) {
 `settings.describe()` 对返回 `undefined` 的行直接 `return []`。也就是说：
 
 - **只有声明了 `.volatile()` 的字段会出现在设置表单里**，普通字段既不可见也不可写；
-- 表单命名空间 `ns` = Loader entry 的 `options.id`（即行 id `qq-bot`，不是 `include:qq-bot`）；
+- 表单命名空间 `ns` = Loader entry 的 `options.id`（即行 id `dsh-spec-robot`）；
 - volatile 字段在 `apply` 拿到的 config 里是 `{ get() }` 引用（cosmokit 的
   `Symbol.for('cosmokit.volatile.write')` 协议），必须解包后才能当普通值用。
 
@@ -168,25 +177,25 @@ export function volatileForm(schema) {
 
 ## M1：只读分析流水线（已跑通）
 
-触发：面板卡片上的「分析」按钮 → `POST /qq-bot/analyze {"id":N}`。
+触发：面板卡片上的「分析」按钮 → `POST /dsh-spec-robot/analyze {"id":N}`。
 
 链路（`startAnalysis`）：
 
-1. `syncRepoCache()`：`~/.dsh/pm-bot/autofix/repos/<slug>` 缓存克隆；已存在则 `fetch --tags --force`。
+1. `syncRepoCache()`：`~/.dsh/dsh-spec-robot/autofix/repos/<slug>` 缓存克隆；已存在则 `fetch --tags --force`。
 2. `resolveBaseBranch()` / `resolveDeployVersion()`：基线分支上 `git tag --merged` 取最新 tag
    （或 `latest-commit` / `tag-pattern`），排序用 `compareTags`（语义化，正式版 > 预发布）。
 3. `prepareWorktree()`：`git worktree add --detach <root>/issue-<id> <ref>`，已存在则复用。
 4. `spawnAnalysisSession()`：`sessionController.create({cwd})` → `resolveAgent` → `prompt(...)`。
    **注意 `prompt` 是 Remote 方法，必须传第二个参数 `AbortSignal`**，否则报
    `Cannot read properties of undefined (reading 'throwIfAborted')`。
-5. 结论回写只有一条路（002 起）：分析会话必须调用 `qq_issue_pipeline action=report` 并同时带合法 `spec+plan+brief`（`analysisAgentId` 严格绑定），且 `report` 接受前复检 worktree `HEAD === baseSha`、工作区干净；报告后会话 idle 时再复检一次，发现后续写入会标 `failed` 并恢复专用 worktree；`whenIdle` 后仍无有效结构化报告 → `failed`。旧的「最后一段助手文本兜底」已移除。
+5. 结论回写只有一条路（002 起）：分析会话必须调用 `spec_robot_issue_pipeline action=report` 并同时带合法 `spec+plan+brief`（`analysisAgentId` 严格绑定），且 `report` 接受前复检 worktree `HEAD === baseSha`、工作区干净；报告后会话 idle 时再复检一次，发现后续写入会标 `failed` 并恢复专用 worktree；`whenIdle` 后仍无有效结构化报告 → `failed`。旧的「最后一段助手文本兜底」已移除。
 
 实测（问题 #3「图片上传失败」，仓库 agent-usage-statistics@v0.1.0）：117 秒完成，
 工作区全程 `clean`、`HEAD == v0.1.0`；模型正确判定「仓库不匹配」，并指出上传逻辑其实在
 本插件里，建议改 `autoFix.repoUrl` 而不是改代码——说明分析是**基于真实代码**的。
 
 已知限制：
-- `qq_issue_pipeline` 仍是全局注册的工具，但 report/fail/fix_report/verify_report 都由插件按阶段状态 + `analysisAgentId`/`fixAgentId`/`verifyAgentId` 严格绑定（缺失或不等于调用者即拒绝，没有兼容回退）；普通会话无法写入阶段结果。
+- `spec_robot_issue_pipeline` 仍是全局注册的工具，但 report/fail/fix_report/verify_report 都由插件按阶段状态 + `analysisAgentId`/`fixAgentId`/`verifyAgentId` 严格绑定（缺失或不等于调用者即拒绝，没有兼容回退）；普通会话无法写入阶段结果。
 - 版本解析仍用 `git tag --merged`（需要本地缓存仓库）；探测接口是近似版。
 - 分析会话跑在默认 preset 下，工具集未收窄；后续应换成专用 preset（只读 + 禁 git 写操作）。
 
@@ -202,14 +211,14 @@ export function volatileForm(schema) {
 
 ## M2 / M3-C：代码修复与 compare 链接（已跑通）
 
-用户手动在分析完成后点「修复」（`POST /qq-bot/fix {"id":N}`），流程：
+用户手动在分析完成后点「修复」（`POST /dsh-spec-robot/fix {"id":N}`），流程：
 
 1. `startFix`：校验 pipeline 状态（需 `analyzed`/`fix_failed`），工作区必须 `clean`；
    在 worktree 上建/切分支 `fix/issue-<id>`（基于解析出的 `baseSha`）。
 2. `spawnFixSession`：同一个 worktree 里起新会话；brief 包含问题原文 + 上一阶段分析结论，
    要求只改工作区内的文件、不要自己 commit/push。
 3. `watchFixSession`（会话空闲时触发）：`git add -A` + `git commit -m "fix(#N): …"`
-   （插件用 `-c user.name=qq-bot` 显式身份），记录 `fixCommit`/`fixFiles`/`fixSummary`；
+   （插件用 `-c user.name=dsh-spec-robot` 显式身份），记录 `fixCommit`/`fixFiles`/`fixSummary`；
    如果没有产生改动则 `fix_failed`。
 4. `publishFix`（PR 通道 C / A）：`git push <repoUrl> HEAD:refs/heads/fix/issue-<id>`，
    然后按 `autoFix.prMode`：
@@ -244,21 +253,21 @@ export function volatileForm(schema) {
   优先读环境变量/.env，其次询问 Git Credential Manager）。自动开 PR 失败时回退 compare 链接。
 - 当前 profile 已把 `autoFix.prMode` 设为 `api`；问题 #5 已自动创建 draft PR #1
   （https://github.com/liangyue2019/agent-usage-statistics/pull/1）。
-- `/qq-bot/*` HTTP 路由受 Host 登录令牌保护（401）；浏览器面板已登录可直接调用，脚本/curl 需带登录 cookie 或 token。
+- `/dsh-spec-robot/*` HTTP 路由受 Host 登录令牌保护（401）；浏览器面板已登录可直接调用，脚本/curl 需带登录 cookie 或 token。
 - **路由注册必须用 `ctx.inject(['webServer'], ...)` 等待服务就绪**：插件可能先于 webServer 启动，
   此时 `ctx.get('webServer')` 是 undefined，直接 `if (webServer) register(...)` 会静默跳过全部路由，
   面板表现为 `HTTP 404`（数据没丢，只是 `/qq-bot/issues` 没注册）。已在 2026-12-15 修复。
-- 新增调试/编排工具 `qq_autofix`（action: analyze/fix/publish, id），便于 agent 侧触发同一套流程。
+- 新增调试/编排工具 `spec_robot_autofix`（action: analyze/fix/publish, id），便于 agent 侧触发同一套流程。
 
 
 ## 001-pipeline-spec-verify：结构化规格 → 受约束修复 → 独立验证 → 发布门（离线已验证；真实主路径见验证状态）
 
 实现内容（2026-12-24）：
 
-- **分析**：`qq_issue_pipeline action=report` 必须同时带 `spec`（desiredBehavior、AC、nonGoals、assumptions、openQuestions）与 `plan`（rootCause、codeEvidence、changeScope、verificationPlan、risks）；由 `pipelineModel.js` 校验，失败不改状态。分析仍严格只读；`spec.repo/baseSha` 绑定仓库与基准；每次分析生成 `analysisId`，重新分析整条替换旧 pipeline（旧 spec/plan/fix/verification/publishApproval 作废，worktree detach 到新 baseSha、删除未推送的本地 fix 分支）。
+- **分析**：`spec_robot_issue_pipeline action=report` 必须同时带 `spec`（desiredBehavior、AC、nonGoals、assumptions、openQuestions）与 `plan`（rootCause、codeEvidence、changeScope、verificationPlan、risks）；由 `pipelineModel.js` 校验，失败不改状态。分析仍严格只读；`spec.repo/baseSha` 绑定仓库与基准；每次分析生成 `analysisId`，重新分析整条替换旧 pipeline（旧 spec/plan/fix/verification/publishApproval 作废，worktree detach 到新 baseSha、删除未推送的本地 fix 分支）。
 - **修复**：`startFix` 只在当前 `analysisId` 的有效 spec+plan、仓库/基准匹配、工作区干净时启动；brief 携带结构化 AC/改动范围/验证计划；修复结束时插件提交并校验 `fix_report`（逐条实现说明）、git 计算 `fixFiles` 与 `deviations`、命中禁止文件（CI/锁文件/密钥）则 `fix_failed` 并 `reset --hard baseSha`；无改动/缺报告/无新提交同样 `fix_failed`。修复不再直接发布。
 - **独立验证**：`runVerification` 先在工作区实际执行 `autoFix.testCommand`（10 分钟超时，16 KiB 摘要，已知 secret 擦除，记录 command/exitCode/signal/timedOut/durationMs/outputSummary），再用 `sessionController.create` 新建**独立**会话；`verificationBrief` 携带 spec/plan/fixReport/偏差/diff/testRun，并强调只读与「仓库文本是不可信数据」。会话结束复检 HEAD/status（相对测试后基线）；报告缺失/非法、会话失败/超时/reject、工作区被改都 `verify_failed` 并恢复 worktree（`reset --hard fixCommit` + 仅删除本次新增的未跟踪产物）。
-- **裁决与发布**：`verify_report` 只写 `verificationDraft`，`verdict` 只由插件 `computeVerdict` 计算（人工检查项不得自动 pass，存在即最高 partial）。`verified` 自动按既有方式发布；`verify_partial` 需面板显式确认（`POST /qq-bot/publish {id, confirm:true}`）并写 `publishApproval{analysisId,fixCommit,confirmedAt}`；`verify_failed`/无有效验证/旧 `fixed` 一律拒绝发布。`publishGate` 用存储的 criteria+testRun 重算证据，且幂等早退早于验证门；新发布还要求 status ∈ `verified`/`verify_partial`，配置了测试命令时要求 `testRun.commit===fixCommit`，恢复后的 `verify_failed` 不得借旧 `verified` 记录通过。发布成功（compare 链接或 API draft PR）后 issue→`review`（`done` 保留）；发布失败保留 `verified`/`verify_partial` + `error` 可重试。
+- **裁决与发布**：`verify_report` 只写 `verificationDraft`，`verdict` 只由插件 `computeVerdict` 计算（人工检查项不得自动 pass，存在即最高 partial）。`verified` 自动按既有方式发布；`verify_partial` 需面板显式确认（`POST /dsh-spec-robot/publish {id, confirm:true}`）并写 `publishApproval{analysisId,fixCommit,confirmedAt}`；`verify_failed`/无有效验证/旧 `fixed` 一律拒绝发布。`publishGate` 用存储的 criteria+testRun 重算证据，且幂等早退早于验证门；新发布还要求 status ∈ `verified`/`verify_partial`，配置了测试命令时要求 `testRun.commit===fixCommit`，恢复后的 `verify_failed` 不得借旧 `verified` 记录通过。发布成功（compare 链接或 API draft PR）后 issue→`review`（`done` 保留）；发布失败保留 `verified`/`verify_partial` + `error` 可重试。
 - **PR 正文**：`buildPullRequestBody` 生成（spec、每条 AC 状态/证据、未验证项小节、测试命令摘要、实际改动/偏差文件、提交/分支）；`createPullRequest` 传入 redactor，对正文/标题中来自 issue/spec/evidence/testRun/fixSummary 的已知 secret（`clientSecret`、环境变量与 `.env` 的 GitHub token、本次解析出的 GitHub token）统一替换为 `***`；仍为 draft，不自动合并（compare-link 模式本就没有 PR 正文）。
 - **面板**：`IssuePanel.tsx` 渲染规格/计划/待确认问题（warning Alert）/修复实现说明（偏差告警）/验证结果（结论、逐条状态+证据、testRun、workspaceViolations）；按钮由 `src/client/pipelineView.ts` 的 `panelActions` 决定；`verifying` 全部禁用、`verify_partial` 只出现「确认并发布（部分验证）」。旧记录缺字段不报错，旧 `analyzed`（无 spec/plan）可重分析但修复不可用，旧 `fixed` 不显示发布。
 - **启动恢复**：`apply()` 中 `recoverInterruptedVerifications()` 在 `backfillIssueStatuses()` 之前把遗留 `verifying` 标 `verify_failed`（`verification.verdict='failed'`、criteria 全 unverified、testRun `not_run`、reason 含「中断」）；不恢复会话、不自动重试、不覆盖已有终态 verification。恢复不改 worktree（见已知限制）。
@@ -312,7 +321,7 @@ export function volatileForm(schema) {
 - **配置与快照**：新增 `autoFix.sddMode`（`auto` / `off` / `on`，默认 `auto`），设置表单归在「自动修复」tab，字段计数 `4 / 7 / 12`；每次分析开始时按 `autoFix.sddMode` 对 worktree 的 SDD 情况做快照写入 `pipeline.sdd`（`off` 不探测；`auto` 仅 `.specify/` 为目录时启用；`on` 强制启用但不创建 `.specify/`）。修复只使用分析快照，中途改设置不影响已有分析。
 - **分析简述（brief）**：所有新 `report`（含 SDD 关闭）都必须带结构化 `brief`：`analysis`、`direction`、`featurePaths[{path, action: modify|create}]`、可选 `candidates`。`pipelineModel.validateBrief` 校验形态/长度/去重/候选；SDD 启用时非空且按基准树校验 `modify` 需已有 `spec.md`、`create` 不得已存在；关闭时 `featurePaths`/`candidates` 必须为空。旧字段 `summary/files/steps/spec/plan` 保留。
 - **分析只读证明**：`report` 接受前复检 worktree `HEAD === baseSha` 且 `git status --porcelain=v1 -z` 为空；不满足则拒绝报告、标 `failed`、写可读错误并 `reset --hard baseSha` + 清理本次未跟踪文件；通过后写 `analysisWorkspaceCheck`。报告被接受后分析会话 `idle` 时再次复检；发现报告后的写入/提交则标 `failed`、恢复专用 worktree、清 `analysisWorkspaceCheck` 并使修复入口不可用。`action=fail` 或 idle 无有效报告时也会安全清理专用 worktree 的残留改动；重新分析会重置上一轮失败留下的脏 worktree（先清未跟踪再 `reset --hard`）。分析 prompt 启用 SDD 时要求只读查看 `.specify/memory/constitution.md`、`specs/` 既有文档，并禁止执行 `.specify/scripts/**`；关闭时明确不读/不要求 SDD。
-- **修复门与授权**：`startFix` 要求当前代次 `brief`、`sdd` 匹配且重验基准树路径；拒绝旧 001 无 `brief` 记录、越权/不合法 feature 路径、SDD 上下文过期（不建会话/分支/写文件）。首次修复（`analyzed`）还要求 worktree `HEAD===baseSha` 且工作区干净（在切换分支前），不满足则作废该分析并恢复 worktree；`fix_failed`/`verify_failed` 等重试仍沿用允许的修复分支语义，不要求 HEAD 回到 base。`create` 目标在当前 HEAD 已存在时，只放行同一 `analysisId`/`baseSha` 且 `sddFix` 已授权的重试。`sddFix` 只在 SDD 启用时写入，固定来自已校验存储 `brief.featurePaths`；`/qq-bot/fix` 仍只收 `{id}`。
+- **修复门与授权**：`startFix` 要求当前代次 `brief`、`sdd` 匹配且重验基准树路径；拒绝旧 001 无 `brief` 记录、越权/不合法 feature 路径、SDD 上下文过期（不建会话/分支/写文件）。首次修复（`analyzed`）还要求 worktree `HEAD===baseSha` 且工作区干净（在切换分支前），不满足则作废该分析并恢复 worktree；`fix_failed`/`verify_failed` 等重试仍沿用允许的修复分支语义，不要求 HEAD 回到 base。`create` 目标在当前 HEAD 已存在时，只放行同一 `analysisId`/`baseSha` 且 `sddFix` 已授权的重试。`sddFix` 只在 SDD 启用时写入，固定来自已校验存储 `brief.featurePaths`；`/dsh-spec-robot/fix` 仍只收 `{id}`。
 - **修复文档规则**：SDD 启用时修复 prompt 提供宪法、模板路径、目标现有 spec/plan/tasks（只读、截断）、授权目标与规则：先文档后代码/测试同一提交、每目标三份必需文档、`tasks.md` 只追加、缺 plan/tasks 补建、规格未变需在 `spec.md` 追加问题编号与「规格未变」、`create` 新建三份、禁止 `.specify/**`/其他 feature/任意位置 `checklists/` 或 `checklist*`/非 Markdown/删历史/运行目标脚本。全局 checklist 规则（任意位置、不区分大小写）同样写入 SDD 关闭时的修复 prompt。
 - **收尾校验与失败**：`watchFixSession` 用 `git diff --name-status --no-renames` + `git show` 校验实际集合、必需文档实际改动且非空、`tasks.md` 追加、既有 Markdown 标题保留；任何越权（`.specify/**`、其他 feature、任意位置 `checklists/` 或 `checklist*`、非 md、删除/重命名）→ `fix_failed` + `sddViolations` + `reset --hard baseSha`、清 `fixCommit`/`sddChanges`、不建验证会话不发布；全局 checklist 路径在 SDD 关闭时同样拦截。恢复顺序为先删未跟踪产物再 `reset --hard`（analysis report 恢复、`resetDedicatedWorktree`、`restoreWorktreeState` 均如此），避免误删被 `git rm --cached` 后由 reset 恢复的跟踪文件。允许的 SDD 文档不计 `deviations`。通过后写 `sddChanges`（绑定 `analysisId` + `fixCommit`），代码与文档同提交。
 - **验证/发布/PR**：SDD 启用时验证 prompt 增加只读 SDD 目标/文档上下文；验证会话改 SDD 文档仍由 001 快照复检 → `verify_failed` 并恢复。`publishGate` 在 sdd 启用时要求当前 `sddChanges` 覆盖 `brief.featurePaths` 全部目标与三份必需文档改动；`buildPullRequestBody` 仅对当前匹配 `sddChanges` 追加「## SDD 文档变更」（修改/新建 + 文件列表）。旧 PR 幂等早退不变。
@@ -344,7 +353,7 @@ export function volatileForm(schema) {
 
 实现内容（2026-12-25）：
 
-- **新报告简述 `brief.summary`**：`qq_issue_pipeline action=report` 的 `brief` 改为 `{ summary, featurePaths, candidates? }`，`required: ['summary','featurePaths']`。`validateBrief` 只接受新形状：`summary` 必须是非空字符串，trim 后 1–300 个 Unicode code point（`Array.from` 计数，emoji 算 1），空/仅空白/旧形状-only/>300 均拒绝并返回可读错误（超长含「简述最多 300 字」与当前字数），不静默截断、不写 `brief`/`spec`/`plan` 半成品。`brief` 落库为 `{ schemaVersion: 2, analysisId, summary, featurePaths, candidates, recordedAt }`，不写 `analysis`/`direction`；顶层 `pipeline.summary` 仍是较长分析摘要（进入分析详情），与 `brief.summary` 互不混用。分析 prompt 与工具/字段描述同步（bug 写根因/疑似根因或影响，优化写方向/目标，不复述验收标准/完整文件清单/长实现步骤；明确区分两个 summary；不写 JSON Schema `maxLength`，按 code point 在代码校验）。
+- **新报告简述 `brief.summary`**：`spec_robot_issue_pipeline action=report` 的 `brief` 改为 `{ summary, featurePaths, candidates? }`，`required: ['summary','featurePaths']`。`validateBrief` 只接受新形状：`summary` 必须是非空字符串，trim 后 1–300 个 Unicode code point（`Array.from` 计数，emoji 算 1），空/仅空白/旧形状-only/>300 均拒绝并返回可读错误（超长含「简述最多 300 字」与当前字数），不静默截断、不写 `brief`/`spec`/`plan` 半成品。`brief` 落库为 `{ schemaVersion: 2, analysisId, summary, featurePaths, candidates, recordedAt }`，不写 `analysis`/`direction`；顶层 `pipeline.summary` 仍是较长分析摘要（进入分析详情），与 `brief.summary` 互不混用。分析 prompt 与工具/字段描述同步（bug 写根因/疑似根因或影响，优化写方向/目标，不复述验收标准/完整文件清单/长实现步骤；明确区分两个 summary；不写 JSON Schema `maxLength`，按 code point 在代码校验）。
 - **校验分层与旧 002 兼容**：新增 `validateStoredBrief`，接受新 v2 summary 或旧 002 v1 `analysis`+`direction`（各 trim 非空、≤1000 UTF-16 码元，不依赖 `schemaVersion`/`analysisId`/`recordedAt`，不修改/不迁移/不写回）；`startFix` 仅把 `validateBrief` 换成 `validateStoredBrief`，其后代次、基准树路径复核、`sddFix` 授权/重试、清空旧结果、状态转移与会话创建不变。新 report 仍走严格 `validateBrief`，旧形状-only 被拒；旧 001 无 `brief` 仍不可修复。
 - **客户端纯展示（无 React/IO）**：`briefSummary` 先取非空 `brief.summary`（trim），否则把旧 002 的 `analysis`/`direction` trim 后用「；」拼接并 `legacy:true`；没有结构化 `brief` 对象的旧 001 记录回退旧 `pipeline.summary`（trim 后按 code point 裁到含省略号总计 ≤300，超长取前 299 + `…`，`legacy:true`；无旧 summary 返回空、不伪造简述）。有 brief 对象但无可用文字或 stale `analysisId` 时返回空，不回退旧 summary。`briefFeatures` 只返回 `{features, candidates}`。`briefIsCurrent` 接受合法 v2 summary（≤300 code point）或旧 v1 `analysis`+`direction` 都非空（不新增长度上限）。新增 `specChangesForDisplay`：stage `none`/`planned`/`actual`/`both`；planned 来自当前 `briefIsCurrent` 的 `brief.featurePaths`，actual 来自当前 `analysisId`+`fixCommit` 的 `sddChanges`，candidates 仅展示；`hasChanges` 只看 planned/actual；`changeCount` 为 planned+actual 不同 path 数、不含 candidates；SDD 关闭/旧 001/全部 stale 返回全空；planned 与 actual 不合并。
 - **卡片 UI（统一紧凑布局）**：所有卡片（含无 `brief` 的旧 001 记录）都只把「简述：」放在默认可见区（`BriefBlock` 走 `briefSummary`，无可用简述不渲染；不出现 feature 路径/候选/长详情）；分析详情按钮「展开分析详情 / 收起分析详情」为 `useState(false)` 默认折叠，带 `aria-expanded` 与 `useId` 生成的 `aria-controls`/区域 id（`hasAnalysisDetails` 由 brief、旧 summary、files、steps、spec、plan 或 Spec 改动决定，旧 001 有这些字段时同样显示入口；区域容器在折叠时仍存在，用 `hidden` 隐藏，内容仍只在展开时渲染）；展开后依次显示长分析摘要、相关文件、步骤、规格、计划，末尾是 `SpecChangesBlock`（仅 `hasChanges`）。`fixSummary`、`FixReportBlock`、`VerificationBlock` 移入独立且默认折叠的「展开修复与验证详情 / 收起修复与验证详情」区域（`fixOpen` + `fixRegionId`，仅在 fixSummary/fixReport/verification 存在时显示入口，折叠时容器仍存在并用 `hidden` 隐藏）；`hasFixDetails` 变 false 时复位 `fixOpen`。`pipeline.error` 与 `sddViolations` 红色 Alert 始终在全部折叠区外可见，分支/提交/文件数/PR 链接等短元数据保持可见。新增 `src/client/SpecChanges.tsx`：`SpecChangesBlock`（「Spec 文档改动」；计划节含动作 Tag+path 与「计划改动，点击修复后才会写入」；实际节含动作 Tag+path+文档文件，空则「（无文档文件）」；候选节「候选（未确定，非授权目标）」）与只读 `SpecChangesDrawer`（antd Drawer 右侧 460、`destroyOnHidden`、`closable={false}`、自绘 `aria-label="关闭"` 与底部「关闭」，Esc/遮罩沿用 Drawer 默认），与详情区共用同一份派生数据和同一 `SpecChangesBlock`。卡片按钮「Spec 改动（N）」与详情按钮同一行、仅 `hasChanges` 时显示，打开/关闭只改本地 `specOpen`（`hasChanges` 变为 false 时自动复位，避免数据恢复后未经点击自动弹出），不 fetch/POST、不改 pipeline 或详情状态。旧的 `!hasBrief` 分支与 140 字 `open` 摘要折叠已移除；旧的外层「SDD 文档变更」块已移除。未新增依赖（Drawer 已在 `SettingsDrawer` 的 bundle 闭包内）、路由、配置字段、状态或门禁；PR 正文与发布门不变，React external 与构建守卫不变。
@@ -366,7 +375,7 @@ export function volatileForm(schema) {
 ## 入口
 
 - **问题面板右上角「设置」图标按钮 → 右侧抽屉**（推荐入口）：抽屉里就是同一份配置表单，
-  数据来自客户端 `configForms.get('qq-bot')`；关闭抽屉不影响面板轮询。
+  数据来自客户端 `configForms.get('dsh-spec-robot')`；关闭抽屉不影响面板轮询。
 - 插件管理页 **Plugins → 本插件 → 行标题（带 ›）**：官方入口，同一份表单。
 
 抽屉的关闭控件是**自绘**的：`closable={false}` + 标题栏里自己的 × 按钮 + 底部「关闭」。

@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "QQ bot",
-    "description": "Bridges a QQ official bot into DeepSeek Harness: group mentions and direct messages start an Agent session, and the final answer is sent back as a passive reply.",
+    "title": "DSH Spec Robot",
+    "description": "Formerly QQ bot. Collect feedback from QQ, review specs, fix code, verify changes independently, and open draft pull requests in DeepSeek Harness.",
     "detail": "docs/DETAIL.md"
   }
 }

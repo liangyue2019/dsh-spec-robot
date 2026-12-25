@@ -838,7 +838,7 @@ check('UI 源码契约（SpecChanges + IssuePanel）：只读组件、Drawer 属
   assert.equal((specSource.match(/onClick=/g) ?? []).length, 2)
   assert.equal((specSource.match(/onClick=\{onClose\}/g) ?? []).length, 2)
   assert.equal(/(^|[^\w.])fetch\s*\(|XMLHttpRequest|EventSource/.test(specSource), false, '只读组件不得发起网络请求')
-  assert.equal(specSource.includes('/qq-bot/'), false)
+  assert.equal(specSource.includes('/dsh-spec-robot/'), false)
   assert.equal(specSource.includes('brief.analysis'), false)
   assert.equal(specSource.includes('brief.direction'), false)
   assert.equal(specSource.includes('brief.summary'), false)

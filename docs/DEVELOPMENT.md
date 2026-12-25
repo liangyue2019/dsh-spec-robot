@@ -5,12 +5,12 @@
 ## 仓库结构
 
 ```text
-qq-bot/
+dsh-spec-robot/
 ├─ index.js                 # Host 插件：QQ 网关、会话路由、问题面板后端、自动修复流水线
 ├─ pipelineModel.js         # 流水线纯逻辑：校验、偏差、裁决、发布门、PR 正文
 ├─ testCommand.js           # testCommand 执行器（可注入 spawn）
 ├─ package.json             # DSH bundle / client 清单
-├─ cordis.patch.yml         # bundle 插入 qq-bot 插件行
+├─ cordis.patch.yml         # bundle 插入 dsh-spec-robot 插件行
 ├─ dist/client.js           # 客户端构建产物（必须随 src/ 变更一起提交）
 ├─ src/client/              # React/TSX 客户端面板与设置表单
 ├─ test/                    # Node 离线测试
@@ -31,7 +31,7 @@ qq-bot/
 | `pnpm typecheck` | `tsc --noEmit` |
 | `pnpm test` | smoke + settings-model + pipeline-model + pipeline-view 离线测试 |
 
-开发时通常把仓库以 `link:` 方式加入 profile（当前本机为 `desktop` profile 的 `node_modules/@local/dsh-plugin-qq-bot` 指向本仓库）。修改 Host 代码后重载插件；修改 `src/client/` 后必须 `pnpm build` 并刷新页面。`dist/client.js` 需要提交进仓库，否则其他 clone 无法加载客户端。
+开发时通常把仓库以 `link:` 方式加入 profile（新版包 `@local/dsh-plugin-spec-robot`）。旧链接需先按[迁移计划](../specs/005-spec-robot-brand/plan.md)更换。修改 Host 代码后重载插件；修改 `src/client/` 后必须 `pnpm build` 并刷新页面。`dist/client.js` 需要提交进仓库，否则其他 clone 无法加载客户端。
 
 ## 工程约束
 
@@ -82,8 +82,8 @@ define: { 'process.env.NODE_ENV': '"production"' }
 
 - 入站事件里的图片位于 `msg_elements[].attachments`（不是顶层 `attachments`）；被引用消息位于 `parallel_message.msg_nodes`，引用标记在 `message_scene.ext` 的 `ref_msg_idx=...`。机器人拿不到 QQ 客户端界面截图，记录的是原图与引用文本。
 - 分类器直接调用 `ctx.llm.stream()`，不创建可见会话；解析失败或无 LLM 服务时回退关键词规则。
-- 问题库与媒体默认位于 `$DSH_HOME/pm-bot/`；路径常量见 `index.js` 的 `resolveDataPaths`。
-- 面板通过 `main`（keyed）+ `sidebar.panellist`（同 id）注册；点「返回对话」调用 `ctx.layout.selectPanel(null)`。
+- 问题库与媒体默认位于 `$DSH_HOME/dsh-spec-robot/`；路径常量见 `index.js` 的 `resolveDataPaths`。
+- 面板在 `main` 和 `sidebar.panellist` 中共用 ID `dsh-spec-robot-issues`；点「返回对话」调用 `ctx.layout.selectPanel(null)`。
 - 聊天模式使用 `group:<openid>` / `c2c:<openid>` 会话映射，同一 QQ 会话串行处理；QQ 侧的 token、事件字段和断线重连细节见 `index.js` 顶部模块注释。
 
 ## QQ 接入与消息处理细节
@@ -93,7 +93,7 @@ define: { 'process.env.NODE_ENV': '"production"' }
 - 被动回复以事件 ID 作为 `msg_id`，序号按**单条消息**计（1..5），不是按会话累加；长文本按 `maxReplyChars` 分段，默认最多 5 段。
 - 聊天模式的会话映射保存在内存中的 `sessionIndex`：同一 QQ 会话串行执行；按 `sessionIdleMinutes` 回收、`maxSessions` 限制数量（LRU）；新会话使用 `agentPreset` / `workspace` / 显式模型路由。
 - 工具注册受凭据完整性和 `enableTools` 控制；出错时按 `session` / `run` / `reply` 阶段记录并在 QQ 中回报原因。
-- HTTP 路由在 `ctx.inject(['webServer'], ...)` 内等待宿主服务就绪后注册；`/qq-bot/issues` 为只读数据路由，`/qq-bot/media/...` 提供带路径穿越保护的媒体读取，均受宿主登录令牌保护。
+- HTTP 路由在 `ctx.inject(['webServer'], ...)` 内等待宿主服务就绪后注册；`/dsh-spec-robot/issues` 为默认只读数据路由，`/dsh-spec-robot/media/...` 提供带路径穿越保护的媒体读取，均受宿主登录令牌保护。
 
 ## 配置表单结构
 
@@ -101,9 +101,9 @@ define: { 'process.env.NODE_ENV': '"production"' }
 
 ## 研发流程与验证
 
-本仓库采用 Spec Kit（`specify-cli 1.5.1`，DSH 集成）。SDD 会话需要在 `qq-bot/` 仓库根打开，才能发现 `.dsh/skills/speckit-*`；日常流程、产物与质量门见 [SDD-WORKFLOW.md](SDD-WORKFLOW.md)。当前功能规格、计划、任务、checklist 与验证步骤见 [specs/001-pipeline-spec-verify/](../specs/001-pipeline-spec-verify/)、[specs/002-sdd-doc-sync/](../specs/002-sdd-doc-sync/) 与 [specs/003-card-analysis-layout/](../specs/003-card-analysis-layout/)，已执行与未执行的验证项以 [STATUS.md](STATUS.md) 为准。
+本仓库采用 Spec Kit（`specify-cli 1.5.1`，DSH 集成）。SDD 会话需要在 `dsh-spec-robot/` 仓库根打开，才能发现 `.dsh/skills/speckit-*`；日常流程、产物与质量门见 [SDD-WORKFLOW.md](SDD-WORKFLOW.md)。各阶段的规格、计划、任务与验证步骤见 [specs/](../specs/)，已执行与未执行的验证项以 [STATUS.md](STATUS.md) 为准。
 
-离线质量门：`pnpm test`、`pnpm typecheck`、`pnpm build`。004 共 173 条测试（smoke 74 + settings-model 8 + pipeline-model 60 + pipeline-view 31；以实际输出为准）。设置字段计数为 `4 / 7 / 12`。真实 DSH 会话、面板 UI、GitHub API 等不纳入 `pnpm test`，按 001 / 002 / 003 quickstart §3 和 [004 T006](../specs/004-issue-review/tasks.md) 执行并记录。仓内没有 React 渲染器、jsdom、testing-library 或 react-test-renderer 依赖；`test/pipeline-view.mjs` 覆盖纯逻辑与源码契约，不替代真实交互验收。
+离线质量门：`pnpm test`、`pnpm typecheck`、`pnpm build`。测试数量以实际输出和 [STATUS.md](STATUS.md) 中的记录为准。设置字段计数为 `4 / 7 / 12`。真实 DSH 会话、面板 UI、GitHub API 等不纳入 `pnpm test`，按 001 / 002 / 003 quickstart §3、[004 T006](../specs/004-issue-review/tasks.md) 和 [005 迁移计划](../specs/005-spec-robot-brand/plan.md) 执行并记录。仓内没有 React 渲染器、jsdom、testing-library 或 react-test-renderer 依赖；`test/pipeline-view.mjs` 覆盖纯逻辑与源码契约，不替代真实交互验收。
 
 002 的离线测试约定：`createPipelineHarness({ sdd: true })` 在初始提交前写入 `.specify/memory/constitution.md`、`.specify/templates/*`、`.specify/scripts/*` 与 `specs/001-existing`、`specs/002-other` 的 spec/plan/tasks，供受保护路径与历史保留断言使用；`{ sdd: { onlySpec: true } }` 只写 `specs/001-existing/spec.md` 用来测补建 plan/tasks。`createRepoFixture`/`createPipelineHarness` 仍只用临时本地 git 仓库、假 `sessionController`/`whenIdle`/`fetch`，不访问真实 QQ、LLM、GitHub 或公网。分析只读回归覆盖 report 后写提交、`git rm --cached` 的恢复顺序与失败/无报告分析后的清理，需保持 `watchAnalysisSession` 的 idle 复检与 `startFix` 首次修复 HEAD/clean 门不被回退。
 

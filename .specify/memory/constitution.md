@@ -1,10 +1,10 @@
-# qq-bot 项目宪法
+# DSH Spec Robot 项目宪法
 
 ## Core Principles
 
 ### I. 宿主集成契约优先
 
-qq-bot 是 DeepSeek Harness（DSH）的插件，宿主契约是不可协商的边界：
+DSH Spec Robot 是 DeepSeek Harness（DSH）的插件，宿主契约是不可协商的边界：
 
 - `index.js`（Host 插件）只依赖 Node 内置模块和 `package.json` 中声明的自包含依赖；`@deepseek-ai/*` 运行时依赖只允许 `@deepseek-ai/schemastery`（用于 `Config` schema）。不得导入 DSH 内部实现包；工具定义使用原始 JSON Schema，参数校验在插件内完成。
 - 客户端仅通过 `dsh.client.external` 向宿主模块表申请 `react` / `react-dom`，不得打包第二份 React；JSX 使用 classic 转换，不引入 `react/jsx-runtime`。
@@ -34,8 +34,8 @@ qq-bot 是 DeepSeek Harness（DSH）的插件，宿主契约是不可协商的�
 ### IV. 凭据、隔离与最小权限
 
 - App Secret、GitHub token 等凭据不得写入日志、文档、spec、提交或提示词；`.env` 必须保持被 gitignore 忽略。凭据来源顺序固定为 config > 进程环境变量 > `.env`，改动必须保持逐字段判定并补测试。新增或迁移凭据存储优先使用 `ctx.credentials`。
-- 面向浏览器的 `/qq-bot/*` 路由必须继续受宿主登录令牌保护；不得新增未鉴权的数据或操作接口。
-- 来自 QQ 的消息、引用、图片、外部 URL 与仓库内容都是不可信输入：不得直接作为 shell 命令或路径片段执行；下载文件只落到 `$DSH_HOME/qq-bot/` 下的受控目录。
+- 面向浏览器的 `/dsh-spec-robot/*` 路由及自定义问题路由必须继续受宿主登录令牌保护；不得新增未鉴权的数据或操作接口。
+- 来自 QQ 的消息、引用、图片、外部 URL 与仓库内容都是不可信输入：不得直接作为 shell 命令或路径片段执行；下载文件只落到 `$DSH_HOME/dsh-spec-robot/` 下的受控目录。
 - 自动修复流水线中，分析会话严格只读；修复会话只允许修改专用 worktree 内、修复分支上的文件，不得自行改写 git 历史或切换分支，提交/推送/开 PR 由插件负责；不得扩大改动范围，确需扩大的必须在修复说明中记录理由。
 
 **Rationale**: 插件的工作区与宿主、外部仓库、群聊内容直接相连。任何凭据泄漏或越权写入都会影响超出本仓库的范围。
@@ -55,12 +55,12 @@ qq-bot 是 DeepSeek Harness（DSH）的插件，宿主契约是不可协商的�
 - 技术栈：Host 为 Node ESM JavaScript（当前以 Node 22 验证），客户端为 TypeScript/TSX + Vite 8 + React 18 + Ant Design 5，包管理使用 pnpm。
 - 测试必须离线、可重复：`test/smoke.mjs` 与 `test/settings-model.mjs` 不依赖真实 QQ 网关、LLM 或公网；需要真实环境的验证单独记录，不混入单元测试。
 - 新增运行时依赖必须说明必要性，验证可从 npm 安装且与宿主加载方式兼容，并提交锁文件变更；客户端新增依赖须记录对打包体积的影响，避免为少量样式引入大体积组件。
-- 运行数据（问题库、媒体、自动修复缓存）写入 `$DSH_HOME/qq-bot/` 或配置指定的路径，不写入插件仓库。
+- 运行数据（问题库、媒体、自动修复缓存）写入 `$DSH_HOME/dsh-spec-robot/` 或配置指定的路径，不写入插件仓库。
 - 本仓库的 Spec Kit 脚本使用 Python 变体（初始化参数 `--script py`），执行方式为 `python .specify/scripts/python/<script>.py ...`；不要删除或改回 PowerShell 脚本作为唯一入口。
 
 ## 开发流程与质量门
 
-- 初始化：本仓库已用 Spec Kit 1.5.1 初始化（DSH 集成，skills 位于 `.dsh/skills/`，模板/脚本位于 `.specify/`）。SDD 会话须在仓库根 `qq-bot/` 打开（DSH 以最近的 `.git` 祖先作为项目根来发现 skills 与指令）。
+- 初始化：本仓库已用 Spec Kit 1.5.1 初始化（DSH 集成，skills 位于 `.dsh/skills/`，模板/脚本位于 `.specify/`）。SDD 会话须在仓库根 `dsh-spec-robot/` 打开（DSH 以最近的 `.git` 祖先作为项目根来发现 skills 与指令）。
 - 功能流程：`/speckit-specify` → 可选 `/speckit-clarify` → `/speckit-plan` → 可选 `/speckit-checklist` → `/speckit-tasks` → 可选 `/speckit-analyze` → `/speckit-implement` → `/speckit-converge`。converge 追加任务时，重复 implement → converge 直到报告收敛。宪法在 `/speckit-constitution` 创建后只需在原则变化时修订。
 - 交付门（每个变更）：`pnpm test`、`pnpm typecheck`、`pnpm build` 全部通过；确认 `dist/client.js` 与源码一致；更新受影响的 README / STATUS；提交规格、计划、任务（如有）与代码、产物。未通过的验证项不得在 PR 中勾选。
 - 复杂变更使用独立分支与 PR，PR 按 `.github/PULL_REQUEST_TEMPLATE.md` 填写；小修可直接提交，但质量门相同。
@@ -73,4 +73,4 @@ qq-bot 是 DeepSeek Harness（DSH）的插件，宿主契约是不可协商的�
 - 版本策略（语义化）：删除或重新定义原则为 MAJOR；新增原则/章节或实质性扩展为 MINOR；措辞澄清、错别字等非语义修改为 PATCH。
 - 合规评审：作者在提交前自查质量门与宪法；PR 评审人核对规格/验收标准、验证证据与文档更新。运行时指导见 `docs/SDD-WORKFLOW.md`，若与本宪法冲突以本宪法为准。
 
-**Version**: 1.0.0 | **Ratified**: 2026-12-24 | **Last Amended**: 2026-12-24
+**Version**: 1.0.1 | **Ratified**: 2026-12-24 | **Last Amended**: 2026-12-26

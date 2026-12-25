@@ -1,11 +1,11 @@
 # 配置参考
 
-QQ 机器人插件通过 DSH 设置页提供常用配置，也可以在 profile 的 `cordis.patch.yml` 中覆盖字段。完整配置文件是 profile 下的 `cordis.patch.yml`；插件行 id 为 `qq-bot`。
+DSH Spec Robot 通过 DSH 设置页提供常用配置，也可以在 profile 的 `cordis.patch.yml` 中覆盖字段。升级时请按[迁移计划](../specs/005-spec-robot-brand/plan.md)核对插件行、问题库、媒体和 worktree。
 
 ## 在哪里配置
 
-- **推荐：设置页 / 面板设置抽屉**。DSH 设置 → 插件 → QQ 机器人 → 配置，或问题面板右上角的设置图标。界面分三组：**机器人接入 / 问题记录 / 自动修复**。设置修改先保存在草稿中，点击保存后提交。
-- **Profile 覆盖**：在 `$DSH_HOME/profiles/<profile>/cordis.patch.yml` 中配置 `id: qq-bot` 的 `config`。该行的 `config` 是整体替换，写入时需要保留所有需要的字段。
+- **推荐：设置页 / 面板设置抽屉**。DSH 设置 → 插件 → DSH Spec Robot → 配置，或问题面板右上角的设置图标。界面分三组：**机器人接入 / 问题记录 / 自动修复**。设置修改先保存在草稿中，点击保存后提交。
+- **Profile 覆盖**：在 `$DSH_HOME/profiles/<profile>/cordis.patch.yml` 中配置 `id: dsh-spec-robot` 的 `config`。该行的 `config` 是整体替换，写入时需要保留所有需要的字段。
 - 保存后，部分字段即时生效；标注需要重载的字段、以及未在设置页显示的字段，需要重载插件（禁用再启用，或重启 DSH）。修改 `.env` 和进程环境变量后也需要重载插件。
 
 ## 凭据
@@ -19,8 +19,8 @@ QQ 机器人插件通过 DSH 设置页提供常用配置，也可以在 profile 
 `.env` 文件按顺序查找，使用第一个存在的：
 
 1. `QQBOT_DOTENV` 环境变量指定的路径
-2. `qq-bot/.env`（插件目录）
-3. `pm-robot/.env`（插件目录的上一级，即 workspace 根目录）
+2. 插件目录中的 `.env`
+3. 插件目录的上一级目录中的 `.env`
 
 `.env` 支持注释、`export` 前缀、单引号和双引号：
 
@@ -63,8 +63,8 @@ QQBOT_CLIENT_SECRET=你的AppSecret
 | `issueMode` | `true` | 是否把群消息分类并登记为问题；关闭后进入聊天模式 |
 | `issueKinds` | `['bug','optimization']` | 允许登记的问题类型 |
 | `defaultReply` | 内置文案 | 判定为“不是问题”时的回复 |
-| `issueStorePath` | `''` | 问题库路径；留空使用 `$DSH_HOME/pm-bot/issues.json` |
-| `issueRoute` | `/qq-bot/issues` | 问题面板只读 HTTP 路由；改动需重载 |
+| `issueStorePath` | `''` | 问题库路径；留空使用 `$DSH_HOME/dsh-spec-robot/issues.json` |
+| `issueRoute` | `/dsh-spec-robot/issues` | 问题面板只读 HTTP 路由；改动需重载 |
 
 ### 问题模式的行为
 
@@ -72,7 +72,7 @@ QQBOT_CLIENT_SECRET=你的AppSecret
 - 分类器判定为问题时，消息写入问题库并回复登记结果；否则回复 `defaultReply`。
 - 问题类型和优先级沿用分类结果；`bug` 可有高/中/低优先级，非 bug 默认低优先级。
 - 优先级含义：高=阻塞主流程、数据错误或多人受影响；中=功能异常但可绕行；低=体验、文案或小建议。
-- 入站图片（`msg_elements[].attachments`）与引用文本会被记录；图片保存到 `$DSH_HOME/pm-bot/media/<问题编号>/` 并在面板中预览。
+- 入站图片（`msg_elements[].attachments`）与引用文本会被记录；图片保存到 `$DSH_HOME/dsh-spec-robot/media/<问题编号>/` 并在面板中预览。
 - 面板展示编号、类型、状态、标题、摘要、提交者、图片；每 15 秒刷新一次。
 - 不在 `allowedGroups` 中的群消息、以及未开启单聊时的 C2C 消息会被忽略。
 
@@ -101,7 +101,7 @@ QQBOT_CLIENT_SECRET=你的AppSecret
 
 ## 运行数据
 
-默认根目录为 `$DSH_HOME/pm-bot/`（未设置 `DSH_HOME` 时为 `~/.dsh/pm-bot/`）：
+默认根目录为 `$DSH_HOME/dsh-spec-robot/`（未设置 `DSH_HOME` 时为 `~/.dsh/dsh-spec-robot/`）：
 
 - `issues.json`：问题库与每条的流水线状态
 - `media/<问题编号>/`：从 QQ 入站事件保存的图片附件

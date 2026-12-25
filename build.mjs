@@ -15,7 +15,8 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 
 const root = dirname(fileURLToPath(import.meta.url))
-const PACKAGE_ID = '@local/dsh-plugin-qq-bot'
+const { name: PACKAGE_ID } = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'))
+if (!PACKAGE_ID) throw new Error('package.json 缺少客户端注册所需的 name')
 const viteOut = resolve(root, 'dist/vite')
 const outPath = resolve(root, 'dist/client.js')
 

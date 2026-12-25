@@ -29,6 +29,33 @@ function readTextNormalized(path) {
   return readFileSync(path, 'utf8').replace(/\r\n/g, '\n')
 }
 
+check('005 包名、插件行、Host 与两个设置入口一致', async () => {
+  const read = file => readTextNormalized(new URL('../' + file, import.meta.url))
+  const { name: pkg } = JSON.parse(read('package.json'))
+  const { name: id } = await import('../index.js')
+  assert.equal(pkg, '@local/dsh-plugin-spec-robot')
+  assert.equal(id, 'dsh-spec-robot')
+  assert.ok(read('cordis.patch.yml').includes(`- id: ${id}\n      name: '${pkg}'`))
+  assert.ok(read('src/client/index.tsx').includes(`const CONFIG_KEY = '${pkg}#${id}'`))
+  assert.ok(read('src/client/SettingsDrawer.tsx').includes(`const NS = '${id}'`))
+  // 模拟页面加载已交付的脚本，不执行需要宿主 React 的延迟工厂。
+  const { runInNewContext } = await import('node:vm')
+  const registrations = []
+  const window = { __ModuleLoader__: { load: entry => registrations.push(entry.id) } }
+  runInNewContext(read('dist/client.js'), { window }, { timeout: 5000 })
+  assert.deepEqual(registrations, [pkg])
+  const panel = read('src/client/IssuePanel.tsx')
+  for (const source of [panel, read('dist/client.js')]) {
+    assert.ok(!/(?:--qq-|\bqq-ac-|\bqq-bot\b)/.test(source), '面板仍使用旧品牌标识')
+    for (const color of ['text', 'secondary', 'border', 'subtle']) {
+      assert.ok(source.includes(`var(--spec-robot-${color})`))
+    }
+    assert.ok(source.includes('.spec-robot-ac-row > .spec-robot-ac-text'))
+  }
+  assert.ok(panel.includes('已接入的消息渠道'))
+  assert.ok(read('src/client/ConfigPanel.tsx').includes('DSH Spec Robot'))
+})
+
 /** 构造一个最小可用的假 ctx。 */
 function makeContext() {
   const ctx = {
@@ -75,19 +102,19 @@ process.env.QQBOT_DOTENV = MISSING_DOTENV
 
 const { apply, __setPipelineTestTimeoutsForTests } = await import('../index.js')
 
-check('运行数据统一放在 DSH_HOME/pm-bot 下', async () => {
+check('运行数据统一放在 DSH_HOME/dsh-spec-robot 下', async () => {
   const { DATA_DIR_NAME, resolveDataPaths } = await import('../index.js')
   const dshHome = join(tmpdir(), 'qqbot-dsh-home')
   const userHome = join(tmpdir(), 'qqbot-user-home')
-  const root = join(dshHome, 'pm-bot')
+  const root = join(dshHome, 'dsh-spec-robot')
   const paths = resolveDataPaths({ DSH_HOME: dshHome }, userHome)
-  assert(DATA_DIR_NAME === 'pm-bot', `目录名应为 pm-bot，实际 ${DATA_DIR_NAME}`)
+  assert(DATA_DIR_NAME === 'dsh-spec-robot', `目录名应为 dsh-spec-robot，实际 ${DATA_DIR_NAME}`)
   assert(paths.root === root, `根目录异常：${paths.root}`)
   assert(paths.issues === join(root, 'issues.json'), `问题库路径异常：${paths.issues}`)
   assert(paths.media === join(root, 'media'), `媒体路径异常：${paths.media}`)
   assert(paths.autofix === join(root, 'autofix'), `自动修复路径异常：${paths.autofix}`)
   const fallback = resolveDataPaths({}, userHome)
-  assert(fallback.root === join(userHome, '.dsh', 'pm-bot'), `DSH_HOME 缺省时回退异常：${fallback.root}`)
+  assert(fallback.root === join(userHome, '.dsh', 'dsh-spec-robot'), `DSH_HOME 缺省时回退异常：${fallback.root}`)
 })
 
 check('未配置凭证时只告警、不注册工具', () => {
@@ -98,20 +125,21 @@ check('未配置凭证时只告警、不注册工具', () => {
   ctx.disposeAll()
 })
 
-check('配置凭证后注册两个工具', () => {
+check('配置凭证后仅注册六个新命名工具', () => {
   const ctx = makeContext()
   apply(ctx, { appId: 'test-app', clientSecret: 'test-secret' })
   const names = ctx.registered.map((tool) => tool.name)
-  assert(names.includes('qq_send'), `缺少 qq_send，实际：${names.join(',')}`)
-  assert(names.includes('qq_bot_status'), `缺少 qq_bot_status，实际：${names.join(',')}`)
-  assert(names.includes('qq_issues'), `缺少 qq_issues，实际：${names.join(',')}`)
+  assert.deepEqual(names.sort(), [
+    'spec_robot_autofix', 'spec_robot_issue_pipeline', 'spec_robot_issues',
+    'spec_robot_qq_debug_event', 'spec_robot_qq_send', 'spec_robot_qq_status',
+  ].sort())
   ctx.disposeAll()
 })
 
-check('qq_issues 空面板时返回计数 0', async () => {
+check('spec_robot_issues 空面板时返回计数 0', async () => {
   const ctx = makeContext()
   apply(ctx, { appId: 'test-app', clientSecret: 'test-secret', issueStorePath: join(tmpdir(), `qqbot-issues-${Date.now()}`, 'issues.json') })
-  const tool = ctx.registered.find((entry) => entry.name === 'qq_issues')
+  const tool = ctx.registered.find((entry) => entry.name === 'spec_robot_issues')
   const value = await tool.execute({ action: 'list' }, {})
   assert(value.ok === true, 'ok 应为 true')
   assert(value.count === 0, `空面板 count 应为 0，实际 ${value.count}`)
@@ -122,8 +150,8 @@ check('qq_issues 空面板时返回计数 0', async () => {
 check('工具定义符合注册表的必需形状', () => {
   const ctx = makeContext()
   apply(ctx, { appId: 'test-app', clientSecret: 'test-secret' })
-  const tool = ctx.registered.find((entry) => entry.name === 'qq_send')
-  assert(tool, 'qq_send 未注册')
+  const tool = ctx.registered.find((entry) => entry.name === 'spec_robot_qq_send')
+  assert(tool, 'spec_robot_qq_send 未注册')
   assert(typeof tool.description === 'string' && tool.description.length > 0, 'description 不能为空')
   assert(tool.parameters.type === 'object', 'parameters 必须是对象根')
   assert(tool.parameters.properties?.text?.type === 'string', 'text 参数缺少类型')
@@ -135,10 +163,10 @@ check('工具定义符合注册表的必需形状', () => {
   ctx.disposeAll()
 })
 
-check('qq_bot_status 返回已绑定会话数', async () => {
+check('spec_robot_qq_status 返回已绑定会话数', async () => {
   const ctx = makeContext()
   apply(ctx, { appId: 'test-app', clientSecret: 'test-secret' })
-  const tool = ctx.registered.find((entry) => entry.name === 'qq_bot_status')
+  const tool = ctx.registered.find((entry) => entry.name === 'spec_robot_qq_status')
   const value = await tool.execute({}, {})
   assert(value.configured === true, 'configured 应为 true')
   assert(value.sessions === 0, '初始会话数应为 0')
@@ -154,7 +182,7 @@ check('环境变量可提供凭据（config 为空时回退）', async () => {
   try {
     const ctx = makeContext()
     apply(ctx, {})
-    const tool = ctx.registered.find((entry) => entry.name === 'qq_bot_status')
+    const tool = ctx.registered.find((entry) => entry.name === 'spec_robot_qq_status')
     assert(tool, 'env 提供凭据时应注册工具')
     const value = await tool.execute({}, {})
     assert(value.configured === true, 'configured 应为 true')
@@ -175,7 +203,7 @@ check('.env 文件可提供凭据（config 与 env 都为空时）', async () =>
   try {
     const ctx = makeContext()
     apply(ctx, {})
-    const tool = ctx.registered.find((entry) => entry.name === 'qq_bot_status')
+    const tool = ctx.registered.find((entry) => entry.name === 'spec_robot_qq_status')
     assert(tool, '.env 提供凭据时应注册工具')
     const value = await tool.execute({}, {})
     assert(value.configured === true, 'configured 应为 true')
@@ -193,7 +221,7 @@ check('.env 缺失时给出未找到状态', async () => {
   try {
     const ctx = makeContext()
     apply(ctx, { appId: 'test-app', clientSecret: 'test-secret' })
-    const tool = ctx.registered.find((entry) => entry.name === 'qq_bot_status')
+    const tool = ctx.registered.find((entry) => entry.name === 'spec_robot_qq_status')
     const value = await tool.execute({}, {})
     assert(value.dotenvFound === false, 'dotenvFound 应为 false')
     assert(value.appIdSource === 'config', 'appId 仍应来自 config')
@@ -282,7 +310,7 @@ check('显式配置优先于环境变量', async () => {
   try {
     const ctx = makeContext()
     apply(ctx, { appId: 'config-app', clientSecret: 'config-secret' })
-    const tool = ctx.registered.find((entry) => entry.name === 'qq_bot_status')
+    const tool = ctx.registered.find((entry) => entry.name === 'spec_robot_qq_status')
     const value = await tool.execute({}, {})
     assert(value.appIdSource === 'config', `应优先 config，实际 ${value.appIdSource}`)
     assert(value.appIdHint === 'conf…', `appIdHint 异常：${value.appIdHint}`)
@@ -293,20 +321,20 @@ check('显式配置优先于环境变量', async () => {
   }
 })
 
-check('qq_send 拒绝空文本', async () => {
+check('spec_robot_qq_send 拒绝空文本', async () => {
   const ctx = makeContext()
   apply(ctx, { appId: 'test-app', clientSecret: 'test-secret' })
-  const tool = ctx.registered.find((entry) => entry.name === 'qq_send')
+  const tool = ctx.registered.find((entry) => entry.name === 'spec_robot_qq_send')
   let threw = false
   try { await tool.execute({ text: '   ' }, {}) } catch { threw = true }
   assert(threw, '空文本应被拒绝')
   ctx.disposeAll()
 })
 
-check('qq_send 在无会话映射时返回 ok:false 而不是抛错', async () => {
+check('spec_robot_qq_send 在无会话映射时返回 ok:false 而不是抛错', async () => {
   const ctx = makeContext()
   apply(ctx, { appId: 'test-app', clientSecret: 'test-secret' })
-  const tool = ctx.registered.find((entry) => entry.name === 'qq_send')
+  const tool = ctx.registered.find((entry) => entry.name === 'spec_robot_qq_send')
   const value = await tool.execute({ text: 'hello' }, { agent: { id: 'unknown-session' } })
   assert(value.ok === false, '应返回 ok:false')
   assert(typeof value.note === 'string' && value.note.length > 0, '应给出原因')
@@ -693,7 +721,7 @@ async function runAnalysis(h, options = {}) {
     featurePaths: [],
     candidates: [],
   }
-  const started = await h.tools.qq_autofix.execute({ action: 'analyze', id: 1 }, {})
+  const started = await h.tools.spec_robot_autofix.execute({ action: 'analyze', id: 1 }, {})
   assert(started.ok === true, `analyze 应启动：${started.summary}`)
   const analyzing = await waitFor(async () => {
     const issue = h.readIssue()
@@ -701,7 +729,7 @@ async function runAnalysis(h, options = {}) {
   }, 'analyzing')
   assert(analyzing.pipeline.analysisId, 'analysisId 应已写入')
   assert(analyzing.pipeline.analysisAgentId, 'analysisAgentId 应已绑定')
-  const report = await h.tools.qq_issue_pipeline.execute({
+  const report = await h.tools.spec_robot_issue_pipeline.execute({
     id: 1,
     action: 'report',
     summary: '分析摘要：value 初始为 1',
@@ -730,7 +758,7 @@ async function driveToVerifying(h, options = {}) {
   const spec = options.spec ?? defaultSpec()
   const plan = options.plan ?? defaultPlan()
   await runAnalysis(h, { spec, plan, brief: options.brief })
-  const fixStarted = await h.tools.qq_autofix.execute({ action: 'fix', id: 1 }, {})
+  const fixStarted = await h.tools.spec_robot_autofix.execute({ action: 'fix', id: 1 }, {})
   assert(fixStarted.ok === true, `fix 应启动：${fixStarted.summary}`)
   const fixing = await waitFor(async () => {
     const issue = h.readIssue()
@@ -748,7 +776,7 @@ async function driveToVerifying(h, options = {}) {
   })
   mutated(fixing.pipeline.worktree)
   const implementations = options.implementations ?? [{ acId: 'AC-1', implementation: '把 src/app.js 的 value 改为 2', evidence: 'src/app.js:1' }]
-  const report = await h.tools.qq_issue_pipeline.execute({
+  const report = await h.tools.spec_robot_issue_pipeline.execute({
     id: 1,
     action: 'fix_report',
     fixReport: { implementations },
@@ -783,7 +811,7 @@ async function driveToVerifying(h, options = {}) {
 /** 提交绑定验证 agent 的合法逐条报告，并让验证会话空闲。 */
 async function submitVerificationReport(h, issue, criteria = null) {
   const list = criteria ?? [{ id: 'AC-1', status: 'pass', evidence: 'src/app.js 中 value 已改为 2；测试命令见插件记录' }]
-  const result = await h.tools.qq_issue_pipeline.execute({
+  const result = await h.tools.spec_robot_issue_pipeline.execute({
     id: 1,
     action: 'verify_report',
     verification: { criteria: list },
@@ -835,7 +863,7 @@ function createNewFeatureDocs(worktree, feature, { code = true } = {}) {
 
 /** 启动修复并等到绑定了本轮修复会话的 fixing 状态。 */
 async function startFixAndWait(h) {
-  const started = await h.tools.qq_autofix.execute({ action: 'fix', id: 1 }, {})
+  const started = await h.tools.spec_robot_autofix.execute({ action: 'fix', id: 1 }, {})
   assert.equal(started.ok, true, `fix 应启动：${started.summary}`)
   const expected = h.controller.sessions[h.controller.sessions.length - 1]
   return waitFor(() => {
@@ -854,7 +882,7 @@ async function runFixToVerifying(h, mutate, options = {}) {
   const fixing = await startFixAndWait(h)
   const fixSession = h.controller.sessions[h.controller.sessions.length - 1]
   await mutate(fixing.pipeline.worktree, fixing)
-  const report = await h.tools.qq_issue_pipeline.execute({
+  const report = await h.tools.spec_robot_issue_pipeline.execute({
     id: 1,
     action: 'fix_report',
     fixReport: {
@@ -893,11 +921,11 @@ async function runFixToVerifying(h, mutate, options = {}) {
 
 // ── 工具契约：schema / report / fail / fix_report / verify_report ──
 
-check('qq_issue_pipeline schema 含 report/fail/fix_report/verify_report 与对象根', () => {
+check('spec_robot_issue_pipeline schema 含 report/fail/fix_report/verify_report 与对象根', () => {
   const harness = createToolHarness([])
   try {
-    const tool = harness.tools.qq_issue_pipeline
-    assert(tool, 'qq_issue_pipeline 未注册')
+    const tool = harness.tools.spec_robot_issue_pipeline
+    assert(tool, 'spec_robot_issue_pipeline 未注册')
     assert.deepEqual(tool.parameters.properties.action.enum, ['report', 'fail', 'fix_report', 'verify_report'])
     for (const key of ['spec', 'plan', 'fixReport', 'verification']) {
       assert.equal(tool.parameters.properties[key].type, 'object', `${key} 应是 object 根`)
@@ -926,7 +954,7 @@ check('qq_issue_pipeline schema 含 report/fail/fix_report/verify_report 与对�
   }
 })
 
-check('qq_issue_pipeline report：缺 spec/plan、非法内容、调用者不匹配都拒绝且不改状态', async () => {
+check('spec_robot_issue_pipeline report：缺 spec/plan、非法内容、调用者不匹配都拒绝且不改状态', async () => {
   const valid = (await import('../pipelineModel.js')).validateSpec
   // report 现在要求真实的分析 worktree 与 SDD 上下文；改用临时 git 仓库 fixture。
   const harness = createPipelineHarness({
@@ -950,7 +978,7 @@ check('qq_issue_pipeline report：缺 spec/plan、非法内容、调用者不匹
     ],
   })
   try {
-    const tool = harness.tools.qq_issue_pipeline
+    const tool = harness.tools.spec_robot_issue_pipeline
     const exec = { agent: { id: 'agent-analysis' } }
     assert.equal(typeof valid, 'function')
 
@@ -1000,7 +1028,7 @@ check('qq_issue_pipeline report：缺 spec/plan、非法内容、调用者不匹
   }
 })
 
-check('qq_issue_pipeline report 合法写回 spec/plan/summary/files/steps 且 open→doing；fail 写 failed', async () => {
+check('spec_robot_issue_pipeline report 合法写回 spec/plan/summary/files/steps 且 open→doing；fail 写 failed', async () => {
   const harness = createPipelineHarness({
     issues: (repo) => [
       {
@@ -1022,7 +1050,7 @@ check('qq_issue_pipeline report 合法写回 spec/plan/summary/files/steps 且 o
     ],
   })
   try {
-    const tool = harness.tools.qq_issue_pipeline
+    const tool = harness.tools.spec_robot_issue_pipeline
     const report = await tool.execute({
       id: 1,
       action: 'report',
@@ -1080,7 +1108,7 @@ check('qq_issue_pipeline report 合法写回 spec/plan/summary/files/steps 且 o
   }
 })
 
-check('qq_issue_pipeline fix_report：只写 draft，绑定 fixAgentId，非法报告不改草稿', async () => {
+check('spec_robot_issue_pipeline fix_report：只写 draft，绑定 fixAgentId，非法报告不改草稿', async () => {
   const harness = createToolHarness([{
     id: 1, kind: 'bug', status: 'doing', title: 't', createdAt: 1,
     pipeline: {
@@ -1092,7 +1120,7 @@ check('qq_issue_pipeline fix_report：只写 draft，绑定 fixAgentId，非法�
     },
   }])
   try {
-    const tool = harness.tools.qq_issue_pipeline
+    const tool = harness.tools.spec_robot_issue_pipeline
     const valid = { implementations: [{ acId: 'AC-1', implementation: '把 value 改为 2', evidence: 'src/app.js:1' }] }
     const wrong = await tool.execute({ id: 1, action: 'fix_report', fixReport: valid }, { agent: { id: 'agent-other' } })
     assert.equal(wrong.ok, false)
@@ -1123,7 +1151,7 @@ check('qq_issue_pipeline fix_report：只写 draft，绑定 fixAgentId，非法�
   }
 })
 
-check('qq_issue_pipeline verify_report：严格绑定 verifyAgentId 且只写 draft（不写 verdict/status）', async () => {
+check('spec_robot_issue_pipeline verify_report：严格绑定 verifyAgentId 且只写 draft（不写 verdict/status）', async () => {
   const spec = {
     ...defaultSpec(),
     schemaVersion: 1,
@@ -1153,7 +1181,7 @@ check('qq_issue_pipeline verify_report：严格绑定 verifyAgentId 且只写 dr
   seeded.issues[1].pipeline = makePipeline({ verifyAgentId: undefined })
   writeIssueStore(harness.issueStorePath, seeded.issues)
   try {
-    const tool = harness.tools.qq_issue_pipeline
+    const tool = harness.tools.spec_robot_issue_pipeline
     const validCriteria = [{ id: 'AC-1', status: 'pass', evidence: 'src/app.js 已改为 2' }]
     const before = JSON.stringify(harness.readIssue(1).pipeline)
 
@@ -1297,7 +1325,7 @@ check('启动恢复：遗留 verifying → verify_failed + failed verification�
     assert.equal(second.verification.verdict, 'verified', '已存在的终态 verification 不应被覆盖')
     assert.deepEqual(second.verification.criteria, terminalVerification.criteria)
     // 恢复后的 verify_failed 即使带着旧的 verified 记录，也不得通过新的发布门。
-    const stalePublish = await harness.tools.qq_autofix.execute({ action: 'publish', id: 2 }, {})
+    const stalePublish = await harness.tools.spec_robot_autofix.execute({ action: 'publish', id: 2 }, {})
     assert.equal(stalePublish.ok, false)
     assert.match(stalePublish.summary, /状态|验证/)
   } finally {
@@ -1310,13 +1338,13 @@ check('启动恢复：遗留 verifying → verify_failed + failed verification�
 check('分析：自由文本不能变成 analyzed（不再从最后一段助手文本兜底）', async () => {
   const h = createPipelineHarness({ testCommand: '' })
   try {
-    const started = await h.tools.qq_autofix.execute({ action: 'analyze', id: 1 }, {})
+    const started = await h.tools.spec_robot_autofix.execute({ action: 'analyze', id: 1 }, {})
     assert.equal(started.ok, true, started.summary)
     const analyzing = await waitFor(() => {
       const issue = h.readIssue()
       return issue?.pipeline?.status === 'analyzing' ? issue : null
     }, 'analyzing')
-    // 假 agent 只返回一段助手文本，不调用 qq_issue_pipeline。
+    // 假 agent 只返回一段助手文本，不调用 spec_robot_issue_pipeline。
     const session = h.controller.sessions[0]
     session.agent.session.deriveMessages = () => [{
       role: 'assistant',
@@ -1339,7 +1367,7 @@ check('分析：自由文本不能变成 analyzed（不再从最后一段助手�
     board.issues[0].pipeline = { status: 'analyzed', worktree: '/tmp/x', analysisId: 'legacy-a', summary: '旧摘要' }
     board.issues[0].status = 'doing'
     h.writeBoard(board.issues)
-    const fixResult = await h.tools.qq_autofix.execute({ action: 'fix', id: 1 }, {})
+    const fixResult = await h.tools.spec_robot_autofix.execute({ action: 'fix', id: 1 }, {})
     assert.equal(fixResult.ok, false)
     assert.match(fixResult.summary, /缺少结构化规格与计划/)
   } finally {
@@ -1374,11 +1402,11 @@ check('完整流程（compare-link + 管理员测试命令通过）：verified �
     assert.equal(h.controller.sessions.length, 3, '重复触发验证不得新建会话')
 
     // 验证进行中：修复/重新分析/发布全部被拒，不新建会话。
-    const fixAgain = await h.tools.qq_autofix.execute({ action: 'fix', id: 1 }, {})
+    const fixAgain = await h.tools.spec_robot_autofix.execute({ action: 'fix', id: 1 }, {})
     assert.equal(fixAgain.ok, false, 'verifying 中不得再次修复')
-    const analyzeAgain = await h.tools.qq_autofix.execute({ action: 'analyze', id: 1 }, {})
+    const analyzeAgain = await h.tools.spec_robot_autofix.execute({ action: 'analyze', id: 1 }, {})
     assert.equal(analyzeAgain.ok, false, 'verifying 中不得重新分析')
-    const publishNow = await h.tools.qq_autofix.execute({ action: 'publish', id: 1 }, {})
+    const publishNow = await h.tools.spec_robot_autofix.execute({ action: 'publish', id: 1 }, {})
     assert.equal(publishNow.ok, false, '验证尚未完成不得发布')
     assert.equal(h.controller.sessions.length, 3)
     assert.equal(remoteHasBranch(h.repo.bare, 'fix/issue-1'), false, '验证完成前不得推送')
@@ -1419,11 +1447,11 @@ check('完整流程（compare-link + 管理员测试命令通过）：verified �
     assert.equal(gitSync(['rev-parse', 'HEAD'], pipeline.worktree), pipeline.fixCommit)
     assert.equal(h.readIssue().pipeline.verificationDraft, undefined)
     // 已发布后不允许重新分析。
-    const reanalyze = await h.tools.qq_autofix.execute({ action: 'analyze', id: 1 }, {})
+    const reanalyze = await h.tools.spec_robot_autofix.execute({ action: 'analyze', id: 1 }, {})
     assert.equal(reanalyze.ok, false)
     assert.match(reanalyze.summary, /已发布/)
-    // 已有 compare 链接的发布幂等（/qq-bot/publish 仍返回原链接）。
-    const routeResult = await h.callRoute('/qq-bot/publish', { id: 1 })
+    // 已有 compare 链接的发布幂等（/dsh-spec-robot/publish 仍返回原链接）。
+    const routeResult = await h.callRoute('/dsh-spec-robot/publish', { id: 1 })
     assert.equal(routeResult.status, 200)
     assert.equal(routeResult.body.ok, true)
     assert.equal(routeResult.body.prUrl, pipeline.prUrl)
@@ -1433,7 +1461,7 @@ check('完整流程（compare-link + 管理员测试命令通过）：verified �
   }
 })
 
-check('部分验证：不自动发布，qq_autofix 不能代确认，/qq-bot/publish confirm:true 才写批准并发布', async () => {
+check('部分验证：不自动发布，spec_robot_autofix 不能代确认，/dsh-spec-robot/publish confirm:true 才写批准并发布', async () => {
   const h = createPipelineHarness({ testCommand: '', githubRepo: true })
   try {
     const { verifying, verifySession } = await driveToVerifying(h)
@@ -1455,13 +1483,13 @@ check('部分验证：不自动发布，qq_autofix 不能代确认，/qq-bot/pub
     assert.equal(h.controller.sessions.length, 3)
 
     // 工具调用不能代替用户确认。
-    const toolPublish = await h.tools.qq_autofix.execute({ action: 'publish', id: 1 }, {})
+    const toolPublish = await h.tools.spec_robot_autofix.execute({ action: 'publish', id: 1 }, {})
     assert.equal(toolPublish.ok, false)
     assert.match(toolPublish.summary, /部分验证|显式确认/)
     assert.equal(h.readIssue().pipeline.status, 'verify_partial')
     assert.equal(remoteHasBranch(h.repo.bare, 'fix/issue-1'), false)
 
-    const noConfirm = await h.callRoute('/qq-bot/publish', { id: 1 })
+    const noConfirm = await h.callRoute('/dsh-spec-robot/publish', { id: 1 })
     assert.equal(noConfirm.status, 400)
     assert.equal(noConfirm.body.ok, false)
     assert.equal(noConfirm.body.needsConfirm, true)
@@ -1469,7 +1497,7 @@ check('部分验证：不自动发布，qq_autofix 不能代确认，/qq-bot/pub
     assert.equal(h.readIssue().pipeline.publishApproval, undefined)
     assert.equal(remoteHasBranch(h.repo.bare, 'fix/issue-1'), false)
 
-    const confirmed = await h.callRoute('/qq-bot/publish', { id: 1, confirm: true })
+    const confirmed = await h.callRoute('/dsh-spec-robot/publish', { id: 1, confirm: true })
     assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body))
     assert.equal(confirmed.body.ok, true)
     assert.match(confirmed.body.prUrl, /\/compare\/main\.\.\.fix\/issue-1/)
@@ -1484,7 +1512,7 @@ check('部分验证：不自动发布，qq_autofix 不能代确认，/qq-bot/pub
     assert.equal(remoteHasBranch(h.repo.bare, 'fix/issue-1'), true)
 
     // 发布成功后幂等返回既有链接。
-    const again = await h.callRoute('/qq-bot/publish', { id: 1 })
+    const again = await h.callRoute('/dsh-spec-robot/publish', { id: 1 })
     assert.equal(again.status, 200)
     assert.equal(again.body.prUrl, after.pipeline.prUrl)
     assert.equal(h.controller.sessions.length, 3)
@@ -1517,7 +1545,7 @@ check('测试命令失败 → verify_failed 且不发布；verify_failed 重试�
 
     // 重试修复：未修改任何代码 → head 与旧 fixCommit 相同 → fix_failed '没有产生新的修复提交'。
     const oldFixCommit = pipeline.fixCommit
-    const retry = await h.tools.qq_autofix.execute({ action: 'fix', id: 1 }, {})
+    const retry = await h.tools.spec_robot_autofix.execute({ action: 'fix', id: 1 }, {})
     assert.equal(retry.ok, true, retry.summary)
     await waitFor(() => (h.readIssue().pipeline?.status === 'fixing' && h.readIssue().pipeline.fixAgentId ? true : null), 'retry fixing')
     assert.equal(h.controller.sessions.length, 4, '重试修复新建修复会话但不是验证会话')
@@ -1556,7 +1584,7 @@ check('验证报告缺失/非法 → verify_failed + 可读 reason；重试修�
     const oldFixCommit = missing.pipeline.fixCommit
 
     // 重试修复：产生新提交（value=3）并提交报告。
-    const retry = await h.tools.qq_autofix.execute({ action: 'fix', id: 1 }, {})
+    const retry = await h.tools.spec_robot_autofix.execute({ action: 'fix', id: 1 }, {})
     assert.equal(retry.ok, true, retry.summary)
     const fixing = await waitFor(() => {
       const issue = h.readIssue()
@@ -1564,7 +1592,7 @@ check('验证报告缺失/非法 → verify_failed + 可读 reason；重试修�
     }, 'retry fixing')
     assert.equal(fixing.pipeline.verification, undefined)
     writeFileSync(join(fixing.pipeline.worktree, 'src', 'app.js'), 'export const value = 3\n', 'utf8')
-    const fixReport = await h.tools.qq_issue_pipeline.execute({
+    const fixReport = await h.tools.spec_robot_issue_pipeline.execute({
       id: 1,
       action: 'fix_report',
       fixReport: { implementations: [{ acId: 'AC-1', implementation: '把 value 改为 3' }] },
@@ -1631,7 +1659,7 @@ check('验证会话修改文件 → verify_failed + workspaceViolations，不提
     assert.equal(readTextNormalized(join(worktree, 'src', 'app.js')), 'export const value = 2\n')
     assert.equal(existsSyncSafe(join(worktree, 'verification-junk.txt')), false)
     // 恢复后可以再次修复。
-    const fixAgain = await h.tools.qq_autofix.execute({ action: 'fix', id: 1 }, {})
+    const fixAgain = await h.tools.spec_robot_autofix.execute({ action: 'fix', id: 1 }, {})
     assert.equal(fixAgain.ok, true, fixAgain.summary)
   } finally {
     h.cleanup()
@@ -1687,14 +1715,14 @@ check('验证 whenIdle reject → verify_failed；sessionController 不可用 �
     const h = createPipelineHarness({ testCommand: '' })
     try {
       await runAnalysis(h)
-      const fixStarted = await h.tools.qq_autofix.execute({ action: 'fix', id: 1 }, {})
+      const fixStarted = await h.tools.spec_robot_autofix.execute({ action: 'fix', id: 1 }, {})
       assert.equal(fixStarted.ok, true, fixStarted.summary)
       const fixing = await waitFor(() => {
         const issue = h.readIssue()
         return issue?.pipeline?.status === 'fixing' && issue.pipeline.fixAgentId ? issue : null
       }, 'fixing')
       writeFileSync(join(fixing.pipeline.worktree, 'src', 'app.js'), 'export const value = 2\n', 'utf8')
-      const report = await h.tools.qq_issue_pipeline.execute({
+      const report = await h.tools.spec_robot_issue_pipeline.execute({
         id: 1,
         action: 'fix_report',
         fixReport: { implementations: [{ acId: 'AC-1', implementation: 'value=2' }] },
@@ -1733,7 +1761,7 @@ check('重新分析（未发布 verify_partial）：新 analysisId 清空旧 spe
     assert.equal(remoteHasBranch(h.repo.bare, 'fix/issue-1'), false)
     assert.equal(gitSync(['branch', '--list', 'fix/issue-1'], worktree).includes('fix/issue-1'), true)
 
-    const reanalyze = await h.tools.qq_autofix.execute({ action: 'analyze', id: 1 }, {})
+    const reanalyze = await h.tools.spec_robot_autofix.execute({ action: 'analyze', id: 1 }, {})
     assert.equal(reanalyze.ok, true, reanalyze.summary)
     const analyzing = await waitFor(() => {
       const issue = h.readIssue()
@@ -1757,7 +1785,7 @@ check('重新分析（未发布 verify_partial）：新 analysisId 清空旧 spe
     assert.equal(h.controller.sessions.length, 4, '重新分析新建一个分析会话，不启动修复')
     assert.ok(h.controller.sessions[3].sessionId)
     // 旧分析代次/旧 fixCommit 的 verify_report 被拒（status 已不是 verifying）。
-    const stale = await h.tools.qq_issue_pipeline.execute({
+    const stale = await h.tools.spec_robot_issue_pipeline.execute({
       id: 1,
       action: 'verify_report',
       verification: { criteria: [{ id: 'AC-1', status: 'pass', evidence: 'stale' }] },
@@ -1791,7 +1819,7 @@ check('修复偏差：计划外文件进入 deviations，验证 brief 可见；�
   }
 })
 
-check('发布失败保留 verify_partial 并写 error；已保存的批准可被后续 qq_autofix publish 复用', async () => {
+check('发布失败保留 verify_partial 并写 error；已保存的批准可被后续 spec_robot_autofix publish 复用', async () => {
   const h = createPipelineHarness({ testCommand: '', githubRepo: true })
   try {
     const { verifying, verifySession } = await driveToVerifying(h)
@@ -1806,7 +1834,7 @@ check('发布失败保留 verify_partial 并写 error；已保存的批准可被
     renameSync(h.repo.bare, bareBackup)
     let failed
     try {
-      failed = await h.callRoute('/qq-bot/publish', { id: 1, confirm: true })
+      failed = await h.callRoute('/dsh-spec-robot/publish', { id: 1, confirm: true })
     } finally {
       renameSync(bareBackup, h.repo.bare)
     }
@@ -1823,8 +1851,8 @@ check('发布失败保留 verify_partial 并写 error；已保存的批准可被
     assert.equal(afterFailure.pipeline.publishedAt, undefined)
     assert.equal(remoteHasBranch(h.repo.bare, 'fix/issue-1'), false)
 
-    // 已保存的匹配批准可以被 qq_autofix publish 复用（不需要再次确认）。
-    const toolPublish = await h.tools.qq_autofix.execute({ action: 'publish', id: 1 }, {})
+    // 已保存的匹配批准可以被 spec_robot_autofix publish 复用（不需要再次确认）。
+    const toolPublish = await h.tools.spec_robot_autofix.execute({ action: 'publish', id: 1 }, {})
     assert.equal(toolPublish.ok, true, toolPublish.summary)
     const published = h.readIssue()
     assert.equal(published.pipeline.status, 'pr_ready')
@@ -1964,7 +1992,7 @@ check('重新分析：本地 fix 分支仍在基准提交（未推送）不得�
       gitSync(['branch', 'fix/issue-1', issue.pipeline.baseSha], worktree)
       assert.ok(gitSync(['branch', '--list', 'fix/issue-1'], worktree).includes('fix/issue-1'))
       assert.equal(remoteHasBranch(h.repo.bare, 'fix/issue-1'), false)
-      const result = await h.tools.qq_autofix.execute({ action: 'analyze', id: 1 }, {})
+      const result = await h.tools.spec_robot_autofix.execute({ action: 'analyze', id: 1 }, {})
       assert.equal(result.ok, true, `未推送的本地分支在 baseSha 时不应阻止重新分析：${result.summary}`)
       const next = await waitFor(() => {
         const current = h.readIssue()
@@ -1988,7 +2016,7 @@ check('重新分析：本地 fix 分支仍在基准提交（未推送）不得�
       gitSync(['branch', 'fix/issue-1'], worktree)
       gitSync(['push', h.repo.bare, 'refs/heads/fix/issue-1:refs/heads/fix/issue-1'], worktree)
       assert.equal(remoteHasBranch(h.repo.bare, 'fix/issue-1'), true)
-      const result = await h.tools.qq_autofix.execute({ action: 'analyze', id: 1 }, {})
+      const result = await h.tools.spec_robot_autofix.execute({ action: 'analyze', id: 1 }, {})
       assert.equal(result.ok, false)
       assert.match(result.summary, /已推送|远端/)
       const after = h.readIssue()
@@ -2007,8 +2035,8 @@ check('并发重复 analyze：Promise.all 两个请求只允许一个启动，�
     const { issue } = await runAnalysis(h)
     const oldAnalysisId = issue.pipeline.analysisId
     const results = await Promise.all([
-      h.tools.qq_autofix.execute({ action: 'analyze', id: 1 }, {}),
-      h.tools.qq_autofix.execute({ action: 'analyze', id: 1 }, {}),
+      h.tools.spec_robot_autofix.execute({ action: 'analyze', id: 1 }, {}),
+      h.tools.spec_robot_autofix.execute({ action: 'analyze', id: 1 }, {}),
     ])
     const succeeded = results.filter((item) => item.ok === true)
     assert.equal(succeeded.length, 1, `应恰有一个 analyze 成功：${JSON.stringify(results)}`)
@@ -2030,7 +2058,7 @@ check('修复无代码改动 → fix_failed（没有产生代码改动），不�
   const h = createPipelineHarness({ testCommand: '' })
   try {
     await runAnalysis(h)
-    const fixStarted = await h.tools.qq_autofix.execute({ action: 'fix', id: 1 }, {})
+    const fixStarted = await h.tools.spec_robot_autofix.execute({ action: 'fix', id: 1 }, {})
     assert.equal(fixStarted.ok, true, fixStarted.summary)
     await waitFor(() => {
       const current = h.readIssue()
@@ -2057,7 +2085,7 @@ check('修复报告缺失或草稿非法 → fix_failed，不进入验证不发�
     const h = createPipelineHarness({ testCommand: '' })
     try {
       await runAnalysis(h)
-      const fixStarted = await h.tools.qq_autofix.execute({ action: 'fix', id: 1 }, {})
+      const fixStarted = await h.tools.spec_robot_autofix.execute({ action: 'fix', id: 1 }, {})
       assert.equal(fixStarted.ok, true, fixStarted.summary)
       const fixing = await waitFor(() => {
         const current = h.readIssue()
@@ -2082,7 +2110,7 @@ check('修复报告缺失或草稿非法 → fix_failed，不进入验证不发�
     const h = createPipelineHarness({ testCommand: '' })
     try {
       await runAnalysis(h)
-      const fixStarted = await h.tools.qq_autofix.execute({ action: 'fix', id: 1 }, {})
+      const fixStarted = await h.tools.spec_robot_autofix.execute({ action: 'fix', id: 1 }, {})
       assert.equal(fixStarted.ok, true, fixStarted.summary)
       const fixing = await waitFor(() => {
         const current = h.readIssue()
@@ -2116,7 +2144,7 @@ check('修复命中禁止文件 → fix_failed、reset 回 baseSha、不验证�
   const h = createPipelineHarness({ testCommand: '' })
   try {
     await runAnalysis(h)
-    const fixStarted = await h.tools.qq_autofix.execute({ action: 'fix', id: 1 }, {})
+    const fixStarted = await h.tools.spec_robot_autofix.execute({ action: 'fix', id: 1 }, {})
     assert.equal(fixStarted.ok, true, fixStarted.summary)
     const fixing = await waitFor(() => {
       const current = h.readIssue()
@@ -2126,7 +2154,7 @@ check('修复命中禁止文件 → fix_failed、reset 回 baseSha、不验证�
     mkdirSync(join(worktree, '.github', 'workflows'), { recursive: true })
     writeFileSync(join(worktree, '.github', 'workflows', 'ci.yml'), 'name: ci\n', 'utf8')
     writeFileSync(join(worktree, 'src', 'app.js'), 'export const value = 2\n', 'utf8')
-    const report = await h.tools.qq_issue_pipeline.execute({
+    const report = await h.tools.spec_robot_issue_pipeline.execute({
       id: 1,
       action: 'fix_report',
       fixReport: { implementations: [{ acId: 'AC-1', implementation: 'value=2' }] },
@@ -2291,7 +2319,7 @@ check('API 422 复用已有 PR + .env token 脱敏 + 发布中 analyze 被拒（
     h.idle(verifySession.sessionId)
     // 等待 API 请求真正挂在 fetch 上（此时 publishing 锁被持有）。
     await fetchStarted
-    const duringPublish = await h.tools.qq_autofix.execute({ action: 'analyze', id: 1 }, {})
+    const duringPublish = await h.tools.spec_robot_autofix.execute({ action: 'analyze', id: 1 }, {})
     assert.equal(duringPublish.ok, false, '发布进行中不得重新分析')
     assert.match(duringPublish.summary, /发布|正在进行|处理中/)
     assert.equal(h.controller.sessions.length, 3, '发布中 analyze 被拒，不得新建会话')
@@ -2312,7 +2340,7 @@ check('API 422 复用已有 PR + .env token 脱敏 + 发布中 analyze 被拒（
     assert.ok(sent.body.includes('***'))
     assert.equal(sent.title.includes(dotenvToken), false, '.env 的 GitHub token 不得进入 PR 标题')
     // 已有 prNumber+prUrl 的 API PR：再次发布幂等返回旧链接，不重复建 PR。
-    const again = await h.callRoute('/qq-bot/publish', { id: 1 })
+    const again = await h.callRoute('/dsh-spec-robot/publish', { id: 1 })
     assert.equal(again.status, 200)
     assert.equal(again.body.prUrl, done.pipeline.prUrl)
     assert.equal(postCalls, 1)
@@ -2381,8 +2409,8 @@ check('回归：verified 自动发布失败后先 analyze 再手动 publish → 
 
     // analyze 先进入并同步占位 issueOperations；随后手动 publish 必须被拒。
     const [analyzeResult, publishResult] = await Promise.all([
-      h.tools.qq_autofix.execute({ action: 'analyze', id: 1 }, {}),
-      h.tools.qq_autofix.execute({ action: 'publish', id: 1 }, {}),
+      h.tools.spec_robot_autofix.execute({ action: 'analyze', id: 1 }, {}),
+      h.tools.spec_robot_autofix.execute({ action: 'publish', id: 1 }, {}),
     ])
     assert.equal(publishResult.ok, false, `analyze 进行中时 publish 必须被拒：${publishResult.summary}`)
     assert.match(publishResult.summary, /处理中|不能同时发布/)
@@ -2480,7 +2508,7 @@ check('SDD 002：auto 无 .specify 不启用；off 不探测且拒绝非空 feat
   // off + 有 .specify：不探测、不要求、拒绝非空 featurePaths；空 brief 仍可成功。
   h = createPipelineHarness({ sdd: true, sddMode: 'off' })
   try {
-    const started = await h.tools.qq_autofix.execute({ action: 'analyze', id: 1 }, {})
+    const started = await h.tools.spec_robot_autofix.execute({ action: 'analyze', id: 1 }, {})
     assert.equal(started.ok, true, started.summary)
     const analyzing = await waitFor(() => {
       const issue = h.readIssue()
@@ -2493,7 +2521,7 @@ check('SDD 002：auto 无 .specify 不启用；off 不探测且拒绝非空 feat
     assert.ok(prompt.includes('本次未启用 SDD'))
     assert.equal(prompt.includes('.specify/memory/constitution.md'), false)
     const exec = { agent: { id: analyzing.pipeline.analysisAgentId } }
-    const rejected = await h.tools.qq_issue_pipeline.execute({
+    const rejected = await h.tools.spec_robot_issue_pipeline.execute({
       id: 1,
       action: 'report',
       summary: 's', files: [], steps: [], spec: defaultSpec(), plan: defaultPlan(),
@@ -2503,7 +2531,7 @@ check('SDD 002：auto 无 .specify 不启用；off 不探测且拒绝非空 feat
     assert.match(rejected.summary, /分析简述不合法|未启用 SDD/)
     assert.equal(h.readIssue().pipeline.status, 'analyzing')
     assert.equal(h.readIssue().pipeline.brief, undefined)
-    const accepted = await h.tools.qq_issue_pipeline.execute({
+    const accepted = await h.tools.spec_robot_issue_pipeline.execute({
       id: 1,
       action: 'report',
       summary: 's', files: [], steps: [], spec: defaultSpec(), plan: defaultPlan(),
@@ -2551,7 +2579,7 @@ check('SDD 002：auto 无 .specify 不启用；off 不探测且拒绝非空 feat
 check('SDD 002：report 强制 brief；SDD 开启时校验路径语法/基准树/重复/候选；失败不改状态与旧字段', async () => {
   const h = createPipelineHarness({ sdd: true })
   try {
-    await h.tools.qq_autofix.execute({ action: 'analyze', id: 1 }, {})
+    await h.tools.spec_robot_autofix.execute({ action: 'analyze', id: 1 }, {})
     const analyzing = await waitFor(() => {
       const issue = h.readIssue()
       return issue?.pipeline?.status === 'analyzing' ? issue : null
@@ -2562,7 +2590,7 @@ check('SDD 002：report 强制 brief；SDD 开启时校验路径语法/基准树
       spec: defaultSpec(), plan: defaultPlan(),
     }
     const expectReject = async (brief, pattern) => {
-      const result = await h.tools.qq_issue_pipeline.execute(
+      const result = await h.tools.spec_robot_issue_pipeline.execute(
         brief === undefined ? baseArgs : { ...baseArgs, brief },
         exec,
       )
@@ -2588,7 +2616,7 @@ check('SDD 002：report 强制 brief；SDD 开启时校验路径语法/基准树
       featurePaths: [{ path: 'specs/001-existing', action: 'modify' }],
       candidates: ['specs/001-existing'],
     }, /分析简述不合法/)
-    const accepted = await h.tools.qq_issue_pipeline.execute({
+    const accepted = await h.tools.spec_robot_issue_pipeline.execute({
       ...baseArgs,
       brief: sddBrief([{ path: 'specs/001-existing', action: 'modify' }]),
     }, exec)
@@ -2610,7 +2638,7 @@ check('SDD 002：report 强制 brief；SDD 开启时校验路径语法/基准树
 check('SDD 002：分析只读证明失败 → report 被拒、failed、恢复 worktree；不写 brief/spec/plan，SDD 文档复原', async () => {
   const h = createPipelineHarness({ sdd: true })
   try {
-    await h.tools.qq_autofix.execute({ action: 'analyze', id: 1 }, {})
+    await h.tools.spec_robot_autofix.execute({ action: 'analyze', id: 1 }, {})
     const analyzing = await waitFor(() => {
       const issue = h.readIssue()
       return issue?.pipeline?.status === 'analyzing' ? issue : null
@@ -2620,7 +2648,7 @@ check('SDD 002：分析只读证明失败 → report 被拒、failed、恢复 wo
     writeFileSync(join(worktree, 'src', 'app.js'), 'export const value = 99\n', 'utf8')
     writeFileSync(join(worktree, 'specs', '001-existing', 'spec.md'), 'tampered\n', 'utf8')
     writeFileSync(join(worktree, 'untracked.txt'), 'x\n', 'utf8')
-    const result = await h.tools.qq_issue_pipeline.execute({
+    const result = await h.tools.spec_robot_issue_pipeline.execute({
       id: 1,
       action: 'report',
       summary: 's', files: [], steps: [],
@@ -2668,7 +2696,7 @@ check('SDD 002：修复门拒绝旧记录无 brief、越权/篡改 brief 与过�
       h.writeBoard(board.issues)
     }
     const attempt = async (pattern) => {
-      const result = await h.tools.qq_autofix.execute({ action: 'fix', id: 1 }, {})
+      const result = await h.tools.spec_robot_autofix.execute({ action: 'fix', id: 1 }, {})
       assert.equal(result.ok, false)
       assert.match(result.summary, pattern)
       assert.equal(h.controller.sessions.length, 1, '被拒的修复不得新建会话')
@@ -2766,7 +2794,7 @@ check('SDD 002：modify 成功流——prompt 含 SDD 资料/规则，三份文�
     const brief = sddBrief([{ path: 'specs/001-existing', action: 'modify' }])
     await runAnalysis(h, { brief })
     // 用 HTTP 路由启动修复，并在请求体夹带伪造路径：只应使用存储 brief 的授权目标。
-    const started = await h.callRoute('/qq-bot/fix', {
+    const started = await h.callRoute('/dsh-spec-robot/fix', {
       id: 1,
       featurePaths: [{ path: 'specs/002-other', action: 'modify' }],
       target: 'specs/002-other',
@@ -2810,7 +2838,7 @@ check('SDD 002：modify 成功流——prompt 含 SDD 资料/规则，三份文�
     // 修复会话：三份文档实际改动 + 代码 + 计划外普通文件。
     appendExistingFeatureDocs(fixing.pipeline.worktree)
     writeFileSync(join(fixing.pipeline.worktree, 'extra-out-of-scope.txt'), 'outside changeScope\n', 'utf8')
-    const report = await h.tools.qq_issue_pipeline.execute({
+    const report = await h.tools.spec_robot_issue_pipeline.execute({
       id: 1,
       action: 'fix_report',
       fixReport: { implementations: [{ acId: 'AC-1', implementation: '改 value 并更新 SDD 文档', evidence: 'src/app.js:1' }] },
@@ -2964,7 +2992,7 @@ async function runSddViolationScenario({
       await inspectFixPrompt(prompt, fixing)
     }
     await mutate(fixing.pipeline.worktree)
-    const report = await h.tools.qq_issue_pipeline.execute({
+    const report = await h.tools.spec_robot_issue_pipeline.execute({
       id: 1,
       action: 'fix_report',
       fixReport: { implementations: [{ acId: 'AC-1', implementation: '实现了修复', evidence: 'src/app.js:1' }] },
@@ -3145,7 +3173,7 @@ check('SDD 002：001 forbiddenFixPaths 仍然失败（.env），不进入验证�
     const fixSession = h.controller.sessions[h.controller.sessions.length - 1]
     writeFileSync(join(fixing.pipeline.worktree, 'src', 'app.js'), 'export const value = 2\n', 'utf8')
     writeFileSync(join(fixing.pipeline.worktree, '.env'), 'SECRET=1\n', 'utf8')
-    const report = await h.tools.qq_issue_pipeline.execute({
+    const report = await h.tools.spec_robot_issue_pipeline.execute({
       id: 1,
       action: 'fix_report',
       fixReport: { implementations: [{ acId: 'AC-1', implementation: '实现修复', evidence: 'src/app.js:1' }] },
@@ -3189,7 +3217,7 @@ check('SDD 002：create 重试——上次已创建目录时 sddFix 授权可继
     assert.equal(firstFailed.pipeline.sddFix.targets[0].path, feature)
     assert.equal(firstFailed.pipeline.sddChanges, undefined)
 
-    const started = await h.tools.qq_autofix.execute({ action: 'fix', id: 1 }, {})
+    const started = await h.tools.spec_robot_autofix.execute({ action: 'fix', id: 1 }, {})
     assert.equal(started.ok, true, started.summary)
     const expected = h.controller.sessions[h.controller.sessions.length - 1]
     assert.notEqual(expected.sessionId, session1.sessionId)
@@ -3203,7 +3231,7 @@ check('SDD 002：create 重试——上次已创建目录时 sddFix 授权可继
     assert.equal(fixing2.pipeline.sddViolations, undefined)
     // 第二轮继续更新已存在的 feature 目录（spec 追加），产生新的修复提交。
     appendFileSync(join(fixing2.pipeline.worktree, feature, 'spec.md'), '\n## 重试补充 #1\n\n补全说明。\n', 'utf8')
-    const report = await h.tools.qq_issue_pipeline.execute({
+    const report = await h.tools.spec_robot_issue_pipeline.execute({
       id: 1,
       action: 'fix_report',
       fixReport: { implementations: [{ acId: 'AC-1', implementation: '创建 feature 并补全文档', evidence: 'src/app.js:1' }] },
@@ -3239,7 +3267,7 @@ check('SDD 002：受保护路径失败被 reset 后可直接重试（sddFix 保�
     const session1 = h.controller.sessions[h.controller.sessions.length - 1]
     appendExistingFeatureDocs(fixing1.pipeline.worktree)
     appendFileSync(join(fixing1.pipeline.worktree, '.specify', 'memory', 'constitution.md'), '\n违规改动\n', 'utf8')
-    const report1 = await h.tools.qq_issue_pipeline.execute({
+    const report1 = await h.tools.spec_robot_issue_pipeline.execute({
       id: 1,
       action: 'fix_report',
       fixReport: { implementations: [{ acId: 'AC-1', implementation: '实现修复', evidence: 'src/app.js:1' }] },
@@ -3261,7 +3289,7 @@ check('SDD 002：受保护路径失败被 reset 后可直接重试（sddFix 保�
       SDD_FIXTURE_TEXT.constitution,
     )
 
-    const started = await h.tools.qq_autofix.execute({ action: 'fix', id: 1 }, {})
+    const started = await h.tools.spec_robot_autofix.execute({ action: 'fix', id: 1 }, {})
     assert.equal(started.ok, true, started.summary)
     const expected = h.controller.sessions[h.controller.sessions.length - 1]
     const fixing2 = await waitFor(() => {
@@ -3272,7 +3300,7 @@ check('SDD 002：受保护路径失败被 reset 后可直接重试（sddFix 保�
     assert.equal(fixing2.pipeline.sddViolations, undefined)
     assert.equal(fixing2.pipeline.sddChanges, undefined)
     appendExistingFeatureDocs(fixing2.pipeline.worktree)
-    const report2 = await h.tools.qq_issue_pipeline.execute({
+    const report2 = await h.tools.spec_robot_issue_pipeline.execute({
       id: 1,
       action: 'fix_report',
       fixReport: { implementations: [{ acId: 'AC-1', implementation: '实现修复并补齐 SDD 文档', evidence: 'src/app.js:1' }] },
@@ -3309,7 +3337,7 @@ check('SDD 002：重新分析整条替换旧 brief/sdd/sddFix/sddChanges/sddViol
       sddViolations: [{ rule: 'old', reason: 'old violation' }],
     })
     h.writeBoard(board.issues)
-    const started = await h.tools.qq_autofix.execute({ action: 'analyze', id: 1 }, {})
+    const started = await h.tools.spec_robot_autofix.execute({ action: 'analyze', id: 1 }, {})
     assert.equal(started.ok, true, started.summary)
     const analyzing = await waitFor(() => {
       const issue = h.readIssue()
@@ -3324,7 +3352,7 @@ check('SDD 002：重新分析整条替换旧 brief/sdd/sddFix/sddChanges/sddViol
     assert.equal(pipeline.sddViolations, undefined)
     assert.equal(pipeline.sdd.analysisId, pipeline.analysisId)
     assert.equal(pipeline.sdd.enabled, true)
-    const late = await h.tools.qq_issue_pipeline.execute({
+    const late = await h.tools.spec_robot_issue_pipeline.execute({
       id: 1,
       action: 'report',
       summary: 'late', files: [], steps: [],
@@ -3333,7 +3361,7 @@ check('SDD 002：重新分析整条替换旧 brief/sdd/sddFix/sddChanges/sddViol
     assert.equal(late.ok, false)
     assert.match(late.summary, /无权|代次/)
     assert.equal(h.readIssue().pipeline.status, 'analyzing')
-    const accepted = await h.tools.qq_issue_pipeline.execute({
+    const accepted = await h.tools.spec_robot_issue_pipeline.execute({
       id: 1,
       action: 'report',
       summary: 'new', files: [], steps: [],
@@ -3467,11 +3495,11 @@ check('SDD 002：发布门拒绝缺失/失配 sddChanges（自动发布不推送
     assert.equal(verified.pipeline.prUrl, undefined)
     assert.equal(verified.pipeline.status, 'verified')
 
-    // 恢复 sddChanges 后，经 HTTP /qq-bot/publish 成功创建 PR。
+    // 恢复 sddChanges 后，经 HTTP /dsh-spec-robot/publish 成功创建 PR。
     board = h.readBoard()
     board.issues[0].pipeline.sddChanges = savedChanges
     h.writeBoard(board.issues)
-    const published = await h.callRoute('/qq-bot/publish', { id: 1 })
+    const published = await h.callRoute('/dsh-spec-robot/publish', { id: 1 })
     assert.equal(published.status, 200, JSON.stringify(published.body))
     assert.equal(published.body.ok, true, JSON.stringify(published.body))
     const done = await waitFor(() => {
@@ -3587,7 +3615,7 @@ check('SDD 002：report 后分析会话再写并提交 → idle 复检失败、�
     )
     assert.equal(readTextNormalized(join(worktree, 'src', 'app.js')), 'export const value = 1\n')
     // 该分析已失效：修复入口拒绝，不创建会话/分支。
-    const fixAttempt = await h.tools.qq_autofix.execute({ action: 'fix', id: 1 }, {})
+    const fixAttempt = await h.tools.spec_robot_autofix.execute({ action: 'fix', id: 1 }, {})
     assert.equal(fixAttempt.ok, false)
     assert.equal(h.controller.sessions.length, 1)
     assert.equal(gitSync(['branch', '--list', 'fix/issue-1'], h.repo.work).trim(), '')
@@ -3632,7 +3660,7 @@ check('SDD 002：正常 report 后分析 idle 复检通过仍 analyzed；修复�
     assert.equal(h.readIssue().pipeline.status, 'fixing')
     const fixSession = h.controller.sessions[h.controller.sessions.length - 1]
     appendExistingFeatureDocs(fixing.pipeline.worktree)
-    const report = await h.tools.qq_issue_pipeline.execute({
+    const report = await h.tools.spec_robot_issue_pipeline.execute({
       id: 1,
       action: 'fix_report',
       fixReport: { implementations: [{ acId: 'AC-1', implementation: '实现修复', evidence: 'src/app.js:1' }] },
@@ -3661,7 +3689,7 @@ check('SDD 002：startFix 首次修复要求分析基准 HEAD 且工作区干净
     writeFileSync(join(worktree, 'src', 'app.js'), 'export const value = 321\n', 'utf8')
     gitSync(['add', '-A'], worktree)
     gitSync(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'post-report unidled'], worktree)
-    const fixAttempt = await h.tools.qq_autofix.execute({ action: 'fix', id: 1 }, {})
+    const fixAttempt = await h.tools.spec_robot_autofix.execute({ action: 'fix', id: 1 }, {})
     assert.equal(fixAttempt.ok, false)
     assert.match(fixAttempt.summary, /分析完成后工作区发生变化|只读校验失败/)
     const failed = h.readIssue()
@@ -3685,7 +3713,7 @@ check('SDD 002：startFix 首次修复要求分析基准 HEAD 且工作区干净
     const worktree = issue.pipeline.worktree
     writeFileSync(join(worktree, 'src', 'app.js'), 'export const value = 456\n', 'utf8')
     writeFileSync(join(worktree, 'stray.tmp'), 'x\n', 'utf8')
-    const fixAttempt = await h.tools.qq_autofix.execute({ action: 'fix', id: 1 }, {})
+    const fixAttempt = await h.tools.spec_robot_autofix.execute({ action: 'fix', id: 1 }, {})
     assert.equal(fixAttempt.ok, false)
     assert.match(fixAttempt.summary, /分析完成后工作区发生变化|只读校验失败/)
     const failed = h.readIssue()
@@ -3703,7 +3731,7 @@ check('SDD 002：失败/无报告 idle 的分析会清理专用 worktree，重�
   // action=fail 带未提交改动/未跟踪文件。
   let h = createPipelineHarness({ sdd: true })
   try {
-    await h.tools.qq_autofix.execute({ action: 'analyze', id: 1 }, {})
+    await h.tools.spec_robot_autofix.execute({ action: 'analyze', id: 1 }, {})
     const analyzing = await waitFor(() => {
       const issue = h.readIssue()
       return issue?.pipeline?.status === 'analyzing' ? issue : null
@@ -3711,7 +3739,7 @@ check('SDD 002：失败/无报告 idle 的分析会清理专用 worktree，重�
     const worktree = analyzing.pipeline.worktree
     writeFileSync(join(worktree, 'src', 'app.js'), 'export const value = 9\n', 'utf8')
     writeFileSync(join(worktree, 'dirty-untracked.txt'), 'x\n', 'utf8')
-    const failResult = await h.tools.qq_issue_pipeline.execute({
+    const failResult = await h.tools.spec_robot_issue_pipeline.execute({
       id: 1, action: 'fail', note: '分析失败',
     }, { agent: { id: analyzing.pipeline.analysisAgentId } })
     assert.equal(failResult.ok, true, failResult.summary)
@@ -3732,7 +3760,7 @@ check('SDD 002：失败/无报告 idle 的分析会清理专用 worktree，重�
   // idle 且无有效报告，带脏工作区。
   h = createPipelineHarness({ sdd: true })
   try {
-    await h.tools.qq_autofix.execute({ action: 'analyze', id: 1 }, {})
+    await h.tools.spec_robot_autofix.execute({ action: 'analyze', id: 1 }, {})
     const analyzing = await waitFor(() => {
       const issue = h.readIssue()
       return issue?.pipeline?.status === 'analyzing' ? issue : null
@@ -3780,14 +3808,14 @@ check('SDD 002：report 只读校验恢复先清未跟踪再 reset，git rm --ca
   // report 违规恢复路径。
   let h = createPipelineHarness({ sdd: true })
   try {
-    await h.tools.qq_autofix.execute({ action: 'analyze', id: 1 }, {})
+    await h.tools.spec_robot_autofix.execute({ action: 'analyze', id: 1 }, {})
     const analyzing = await waitFor(() => {
       const issue = h.readIssue()
       return issue?.pipeline?.status === 'analyzing' ? issue : null
     }, 'analyzing report cached')
     const worktree = analyzing.pipeline.worktree
     gitSync(['rm', '--cached', 'src/app.js'], worktree)
-    const result = await h.tools.qq_issue_pipeline.execute({
+    const result = await h.tools.spec_robot_issue_pipeline.execute({
       id: 1,
       action: 'report',
       summary: 's', files: [], steps: [],
@@ -3811,14 +3839,14 @@ check('SDD 002：report 只读校验恢复先清未跟踪再 reset，git rm --ca
   // action=fail 的清理路径（同一 resetDedicatedWorktree 顺序）。
   h = createPipelineHarness({ sdd: true })
   try {
-    await h.tools.qq_autofix.execute({ action: 'analyze', id: 1 }, {})
+    await h.tools.spec_robot_autofix.execute({ action: 'analyze', id: 1 }, {})
     const analyzing = await waitFor(() => {
       const issue = h.readIssue()
       return issue?.pipeline?.status === 'analyzing' ? issue : null
     }, 'analyzing fail cached')
     const worktree = analyzing.pipeline.worktree
     gitSync(['rm', '--cached', 'src/app.js'], worktree)
-    const failResult = await h.tools.qq_issue_pipeline.execute({
+    const failResult = await h.tools.spec_robot_issue_pipeline.execute({
       id: 1, action: 'fail', note: '分析失败',
     }, { agent: { id: analyzing.pipeline.analysisAgentId } })
     assert.equal(failResult.ok, true, failResult.summary)
@@ -3863,7 +3891,7 @@ check('SDD 002/001：验证会话 git rm --cached 后恢复仍保留被跟踪文
 check('003 report：旧形状-only 被拒不改状态；300/301 与 emoji 按 code point 校验；合法 summary trim 落库 v2', async () => {
   let h = createPipelineHarness()
   try {
-    await h.tools.qq_autofix.execute({ action: 'analyze', id: 1 }, {})
+    await h.tools.spec_robot_autofix.execute({ action: 'analyze', id: 1 }, {})
     const analyzing = await waitFor(() => {
       const issue = h.readIssue()
       return issue?.pipeline?.status === 'analyzing' ? issue : null
@@ -3888,7 +3916,7 @@ check('003 report：旧形状-only 被拒不改状态；300/301 与 emoji 按 co
     assert.equal(prompt.includes('"analysis"'), false, '提示词示例不应再提交旧 analysis 字段')
     assert.equal(prompt.includes('"direction"'), false, '提示词示例不应再提交旧 direction 字段')
     const rejectReport = async (brief, pattern, label) => {
-      const result = await h.tools.qq_issue_pipeline.execute(
+      const result = await h.tools.spec_robot_issue_pipeline.execute(
         brief === undefined ? baseArgs : { ...baseArgs, brief },
         exec,
       )
@@ -3907,7 +3935,7 @@ check('003 report：旧形状-only 被拒不改状态；300/301 与 emoji 按 co
     await rejectReport({ summary: '😀'.repeat(301), featurePaths: [] }, /简述最多 300 字（brief\.summary 当前 301 字）/, 'emoji 301')
 
     const ascii300 = 'a'.repeat(300)
-    const accepted = await h.tools.qq_issue_pipeline.execute({
+    const accepted = await h.tools.spec_robot_issue_pipeline.execute({
       ...baseArgs,
       brief: { summary: `  ${ascii300}  `, featurePaths: [] },
     }, exec)
@@ -3932,13 +3960,13 @@ check('003 report：旧形状-only 被拒不改状态；300/301 与 emoji 按 co
   // 300 个 emoji 通过（按 code point 计数；UTF-16 长度 600 不应被误拒）。
   h = createPipelineHarness()
   try {
-    await h.tools.qq_autofix.execute({ action: 'analyze', id: 1 }, {})
+    await h.tools.spec_robot_autofix.execute({ action: 'analyze', id: 1 }, {})
     const analyzing = await waitFor(() => {
       const issue = h.readIssue()
       return issue?.pipeline?.status === 'analyzing' ? issue : null
     }, 'analyzing 003 emoji')
     const emoji300 = '😀'.repeat(300)
-    const result = await h.tools.qq_issue_pipeline.execute({
+    const result = await h.tools.spec_robot_issue_pipeline.execute({
       id: 1,
       action: 'report',
       summary: '长摘要',
@@ -4010,7 +4038,7 @@ check('003 旧 002 v1 brief：startFix 兼容并完成修复验证，旧字段�
     delete board.issues[0].pipeline.brief
     delete board.issues[0].pipeline.sdd
     legacy.writeBoard(board.issues)
-    const rejected = await legacy.tools.qq_autofix.execute({ action: 'fix', id: 1 }, {})
+    const rejected = await legacy.tools.spec_robot_autofix.execute({ action: 'fix', id: 1 }, {})
     assert.equal(rejected.ok, false)
     assert.match(rejected.summary, /缺少结构化分析简述|重新分析/)
     assert.equal(legacy.readIssue().pipeline.status, 'analyzed')
@@ -4027,7 +4055,7 @@ check('004 待确认问题仅接受面板对当次分析的显式确认，工具
     const { issue } = await runAnalysis(h, { spec })
     const { analysisId } = issue.pipeline
     for (const options of [{}, { analysisId, confirmAssumptions: true }]) {
-      const tool = await h.tools.qq_autofix.execute({ action: 'fix', id: 1, ...options }, {})
+      const tool = await h.tools.spec_robot_autofix.execute({ action: 'fix', id: 1, ...options }, {})
       assert.equal(tool.ok, false)
       assert.match(tool.summary, /面板/)
     }
@@ -4035,12 +4063,12 @@ check('004 待确认问题仅接受面板对当次分析的显式确认，工具
       {}, { analysisId }, { analysisId, confirm: true }, { analysisId, confirmAssumptions: 'true' },
       { confirmAssumptions: true }, { analysisId: 'old', confirmAssumptions: true },
     ]) {
-      const result = await h.callRoute('/qq-bot/fix', { id: 1, ...options })
+      const result = await h.callRoute('/dsh-spec-robot/fix', { id: 1, ...options })
       assert.equal(result.status, 400, JSON.stringify(options))
     }
     assert.deepEqual(h.readIssue(), issue)
     assert.equal(h.controller.sessions.length, 1)
-    const result = await h.callRoute('/qq-bot/fix', { id: 1, analysisId, confirmAssumptions: true })
+    const result = await h.callRoute('/dsh-spec-robot/fix', { id: 1, analysisId, confirmAssumptions: true })
     assert.equal(result.status, 200, result.body.message)
     assert.equal(h.readIssue().pipeline.status, 'fixing')
   } finally { h.cleanup() }
@@ -4050,10 +4078,10 @@ check('004 无待确认问题也拒绝过期分析，兼容仅提交 id 的修�
   const h = createPipelineHarness()
   try {
     const { issue } = await runAnalysis(h)
-    const stale = await h.callRoute('/qq-bot/fix', { id: 1, analysisId: 'old' })
+    const stale = await h.callRoute('/dsh-spec-robot/fix', { id: 1, analysisId: 'old' })
     assert.equal(stale.status, 400)
     assert.deepEqual(h.readIssue(), issue)
-    const result = await h.callRoute('/qq-bot/fix', { id: 1 })
+    const result = await h.callRoute('/dsh-spec-robot/fix', { id: 1 })
     assert.equal(result.status, 200, result.body.message)
   } finally { h.cleanup() }
 })
@@ -4070,12 +4098,12 @@ check('004 补充分析校验代次和 UTF-16 长度，面板可追溯，原文�
       { clarification }, { analysisId: 'old', clarification }, { analysisId, clarification: null },
       { analysisId, clarification: '  ' }, { analysisId, clarification: '😀'.repeat(500) + 'a' },
     ]) {
-      const result = await h.callRoute('/qq-bot/analyze', { id: 1, ...options })
+      const result = await h.callRoute('/dsh-spec-robot/analyze', { id: 1, ...options })
       assert.equal(result.status, 400)
     }
     assert.deepEqual(h.readIssue(), issue)
     assert.equal(h.controller.sessions.length, 1)
-    const result = await h.callRoute('/qq-bot/analyze', { id: 1, analysisId, clarification: ` ${clarification} ` })
+    const result = await h.callRoute('/dsh-spec-robot/analyze', { id: 1, analysisId, clarification: ` ${clarification} ` })
     assert.equal(result.status, 200, result.body.message)
     const next = h.readIssue().pipeline
     assert.notEqual(next.analysisId, analysisId)
@@ -4086,17 +4114,21 @@ check('004 补充分析校验代次和 UTF-16 长度，面板可追溯，原文�
     assert.ok(prompt.includes(JSON.stringify(clarification)))
     assert.match(prompt, /补充信息.*不可信/)
     const spec = { ...defaultSpec(), openQuestions: ['旧 API 需要兼容吗？'] }
-    const report = await h.tools.qq_issue_pipeline.execute({ id: 1, action: 'report', spec, plan, brief },
+    const report = await h.tools.spec_robot_issue_pipeline.execute({ id: 1, action: 'report', spec, plan, brief },
       { agent: { id: next.analysisAgentId } })
     assert.equal(report.ok, true, report.summary)
-    const response = await h.webServer.routes.get('/qq-bot/issues').resource()
+    assert.deepEqual([...h.webServer.routes.keys()].sort(), [
+      '/dsh-spec-robot/issues', '/dsh-spec-robot/media', '/dsh-spec-robot/autofix/check',
+      '/dsh-spec-robot/analyze', '/dsh-spec-robot/fix', '/dsh-spec-robot/publish',
+    ].sort())
+    const response = await h.webServer.routes.get('/dsh-spec-robot/issues').resource()
     const [card] = (await response.json()).issues
     assert.equal(card.sourceText, sourceText)
     assert.equal(card.pipeline.clarification, clarification)
     assert.equal(card.pipeline.status, 'analyzed')
-    const stale = await h.callRoute('/qq-bot/fix', { id: 1, analysisId, confirmAssumptions: true })
+    const stale = await h.callRoute('/dsh-spec-robot/fix', { id: 1, analysisId, confirmAssumptions: true })
     assert.equal(stale.status, 400)
-    const unconfirmed = await h.callRoute('/qq-bot/fix', { id: 1, analysisId: next.analysisId })
+    const unconfirmed = await h.callRoute('/dsh-spec-robot/fix', { id: 1, analysisId: next.analysisId })
     assert.equal(unconfirmed.status, 400)
     assert.equal(h.controller.sessions.length, 2)
   } finally { h.cleanup() }

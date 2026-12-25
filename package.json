@@ -1,9 +1,9 @@
 {
-  "name": "@local/dsh-plugin-qq-bot",
+  "name": "@local/dsh-plugin-spec-robot",
   "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "QQ official bot bridge for DeepSeek Harness: outbound WebSocket gateway, issue triage into a panel, per-conversation Agent sessions, and an antd-based sidebar issue panel.",
+  "description": "DSH Spec Robot: spec-driven issue triage, code fixes, independent verification and draft PRs in DeepSeek Harness. Currently supports QQ.",
   "exports": {
     ".": "./index.js",
     "./client": "./dist/client.js",

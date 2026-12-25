@@ -328,7 +328,7 @@ export interface IssuePipeline {
   worktree?: string
   /** 分析会话 id。 */
   sessionId?: string
-  /** 分析结论摘要（由 qq_issue_pipeline 写回）。 */
+  /** 分析结论摘要（由 spec_robot_issue_pipeline 写回）。 */
   summary?: string
   files?: string[]
   steps?: string[]

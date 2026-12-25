@@ -12,7 +12,7 @@
 
 ## 用户流程
 
-1. **登记问题**：在 QQ 群 @ 机器人，问题会进入问题面板；也可以在测试或开发时直接向问题库写入一条问题记录并调用 `qq_autofix`。
+1. **登记问题**：在 QQ 群 @ 机器人，问题会进入问题面板；也可以在隔离测试库中准备一条问题记录并调用 `spec_robot_autofix`。
 2. **分析**：`autoAnalyze` 为 `all` 时新问题会自动分析；也可以点击面板上的「分析」。分析只读，产出：
    - 规格：期望行为、验收标准（每条标记 `automated` 或 `manual`）、非目标、假设、待确认问题；
    - 计划：根因、代码依据、计划改动范围、逐条验证计划、风险。
@@ -20,7 +20,7 @@
    - 分析失败或缺少可验收的规格/计划/分析简述时，问题标为 `failed`，修复入口不可用。分析结束时插件会复检 worktree `HEAD` 与工作区快照；有改动或未跟踪文件则拒绝报告、标 `failed` 并由插件恢复该专用 worktree。
 3. **审阅并修复**：先在卡片核对原反馈、简述及 SDD 状态，按需展开文件、步骤、规格、计划和 Spec 改动。无待确认问题时点击「修复」。有待确认问题时点击「确认方案」只打开弹窗；可取消、明确继续修复，或补充后重新分析。
    - 修复请求携带 `analysisId`。有待确认问题时还必须显式发送 `confirmAssumptions:true`，仅对当前分析生效，不接受发布的 `confirm` 代替；工具不可代确认。无待确认问题仍兼容 `{id}`。
-   - 补充并重新分析向 `/qq-bot/analyze` 提交 `{id,analysisId,clarification}`。补充去首尾空白后为 1–1000 UTF-16 单元，保存到本轮 `pipeline.clarification`，作为不可信背景传给分析会话。不会修改原反馈，不自动修复；重分析会替换旧流水线，后续普通重分析不继承补充。
+   - 补充并重新分析向 `/dsh-spec-robot/analyze` 提交 `{id,analysisId,clarification}`。补充去首尾空白后为 1–1000 UTF-16 单元，保存到本轮 `pipeline.clarification`，作为不可信背景传给分析会话。不会修改原反馈，不自动修复；重分析会替换旧流水线，后续普通重分析不继承补充。
    - 修复会话按规格和计划改动代码/测试，结束时提交逐条实现说明。插件用 git 计算实际改动文件与计划外偏差，并拒绝修改 CI 配置、依赖锁文件、密钥类文件的修复。
 4. **独立验证**：修复提交后插件先在 worktree 执行 `testCommand`（若配置），再新建一个只读验证会话逐条核对验收标准。验证结论由插件计算，不采信修复或验证会话自行声明的总体结果。
 5. **发布**：按验证结果处理：
@@ -41,7 +41,7 @@
 
 面板中的流水线状态包括：分析/修复进行中、`analyzed`、`fixing`、`verifying`、`verified`、`verify_partial`、`verify_failed`、`fix_failed`、`pr_ready`。旧版本记录没有结构化规格/验证字段时仍可显示，但旧的 `analyzed` 需要重新分析后才能修复，旧 `fixed` 不能直接发布。
 
-进度、规格、计划、修复说明、偏差文件、验证逐条结果、测试命令输出摘要和 PR 链接都保存在问题库 `$DSH_HOME/pm-bot/issues.json` 中；每个问题的 worktree 位于 `$DSH_HOME/pm-bot/autofix/worktrees/`。
+进度、规格、计划、修复说明、偏差文件、验证逐条结果、测试命令输出摘要和 PR 链接都保存在问题库（默认 `$DSH_HOME/dsh-spec-robot/issues.json`）中；每个问题的 worktree 位于 `$DSH_HOME/dsh-spec-robot/autofix/worktrees/`。
 
 ## 目标仓库 Spec Kit SDD 文档兼容（002）
 

@@ -63,7 +63,7 @@ const CONFIG_PROVIDER_PROPS = {
 } as const
 
 function fieldId(path: string): string {
-  return `qq-bot-config-${path.replace(/\./g, '-')}`
+  return `dsh-spec-robot-config-${path.replace(/\./g, '-')}`
 }
 
 /**
@@ -247,7 +247,7 @@ export default function ConfigPanel(props: RowConfigProps) {
   }, [saving, onSavingChange])
 
   if (view === 'summary') {
-    return <span>QQ 官方机器人：群内问题记录与面板，以及自动修复流水线的配置入口。</span>
+    return <span>在 DSH Spec Robot 中配置 QQ 机器人接入、问题登记和自动修复。</span>
   }
   if (!form) {
     return <span style={hintStyle}>此插件的配置暂时不可编辑（Host 未暴露可写字段）。</span>
@@ -380,7 +380,7 @@ export default function ConfigPanel(props: RowConfigProps) {
     const request = ++probeRequest.current
     setProbe({ state: 'running', text: '正在测试…' })
     try {
-      const response = await fetch('/qq-bot/autofix/check', {
+      const response = await fetch('/dsh-spec-robot/autofix/check', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({

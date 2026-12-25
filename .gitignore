@@ -1,4 +1,8 @@
 .env
+.env.*
+!.env.example
+*.log
+build/
 node_modules/
 dist/vite/
 dist/client.bundle.cjs

@@ -496,7 +496,7 @@ export function validatePlan(raw, spec) {
 
 /**
  * 校验修复会话提交的逐条实现说明（草稿）。必须恰好覆盖每条 AC 一次。
- * @param {unknown} raw qq_issue_pipeline 的 fixReport 参数。
+ * @param {unknown} raw spec_robot_issue_pipeline 的 fixReport 参数。
  * @param {object | undefined} spec 当前规格。
  * @returns {{ ok: boolean, value?: object, errors: string[] }}
  */
@@ -543,7 +543,7 @@ export function validateFixReportDraft(raw, spec) {
  *
  * 人工检查项只能报 `unverified` 或 `fail`：自动验证会话不得把 `manual` 的 AC 判为通过。
  * 任何 verdict/overall 之类总体字段一律忽略。
- * @param {unknown} raw qq_issue_pipeline 的 verification 参数。
+ * @param {unknown} raw spec_robot_issue_pipeline 的 verification 参数。
  * @param {object | undefined} spec 当前规格。
  * @returns {{ ok: boolean, value?: object, errors: string[] }}
  */

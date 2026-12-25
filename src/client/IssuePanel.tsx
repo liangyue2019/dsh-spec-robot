@@ -29,13 +29,13 @@ import type {
   VerificationResult,
 } from './types'
 
-const ISSUE_ROUTE = '/qq-bot/issues'
+const ISSUE_ROUTE = '/dsh-spec-robot/issues'
 const REFRESH_MS = 15_000
 
-const INK = 'var(--qq-text)'
-const INK_SECONDARY = 'var(--qq-secondary)'
+const INK = 'var(--spec-robot-text)'
+const INK_SECONDARY = 'var(--spec-robot-secondary)'
 const INK_TERTIARY = INK_SECONDARY
-const BORDER = 'var(--qq-border)'
+const BORDER = 'var(--spec-robot-border)'
 
 const KIND_META: Record<IssueKind, { label: string; color: string }> = {
   bug: { label: 'BUG', color: 'red' },
@@ -103,9 +103,9 @@ function SpecBlock({ spec, verification }: { spec: AnalysisSpec; verification?: 
       <div style={{ containerType: 'inline-size' }}>
         {acceptance.map(ac => {
           const status = CRITERION_STATUS_META[results.get(ac.id) ?? '']
-          return <div className="qq-ac-row" key={ac.id} style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 4.6em) minmax(0, 1fr) max-content', gap: '4px 10px', alignItems: 'start', fontSize: 13, margin: '8px 0' }}>
+          return <div className="spec-robot-ac-row" key={ac.id} style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 4.6em) minmax(0, 1fr) max-content', gap: '4px 10px', alignItems: 'start', fontSize: 13, margin: '8px 0' }}>
             <Tag color="blue" style={{ margin: 0, whiteSpace: 'normal', justifySelf: 'start' }}>{ac.id}</Tag>
-            <span className="qq-ac-text">{ac.text}</span>
+            <span className="spec-robot-ac-text">{ac.text}</span>
             <div style={{ display: 'grid', gridColumn: 3, gridRow: 1, gap: 3 }}>
               <Tag color={ac.verifyBy === 'manual' ? 'gold' : 'default'} style={{ margin: 0 }}>
                 {ac.verifyBy === 'manual' ? '人工检查' : '自动测试'}
@@ -292,7 +292,7 @@ function PipelineBlock({ pipeline, children }: { pipeline: IssuePipeline; childr
     if (!hasFixDetails) setFixOpen(false)
   }, [hasFixDetails])
   return (
-    <div style={{ border: `1px solid ${BORDER}`, borderRadius: 6, padding: '10px 12px', background: 'var(--qq-subtle)', fontSize: 13 }}>
+    <div style={{ border: `1px solid ${BORDER}`, borderRadius: 6, padding: '10px 12px', background: 'var(--spec-robot-subtle)', fontSize: 13 }}>
       <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
         {meta ? <Tag color={meta.color} style={{ marginInlineEnd: 0 }}>{meta.label}</Tag> : null}
         {pipeline.ref ? <Muted size={11}>版本 {pipeline.ref}</Muted> : null}
@@ -566,7 +566,12 @@ function IssueCard({ issue, autofixReady, busyKind, onAnalyze, onReview, onPubli
 /** 面板正文。 */
 export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
   const { token } = theme.useToken()
-  const colors = { '--qq-text': token.colorText, '--qq-secondary': token.colorTextSecondary, '--qq-subtle': token.colorFillAlter, '--qq-border': token.colorBorderSecondary }
+  const colors = {
+    '--spec-robot-text': token.colorText,
+    '--spec-robot-secondary': token.colorTextSecondary,
+    '--spec-robot-subtle': token.colorFillAlter,
+    '--spec-robot-border': token.colorBorderSecondary,
+  }
   const [board, setBoard] = useState<Board | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
@@ -621,7 +626,7 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
     setBusy({ id, kind })
     let actionError = ''
     try {
-      const route = kind === 'analyze' ? '/qq-bot/analyze' : kind === 'fix' ? '/qq-bot/fix' : '/qq-bot/publish'
+      const route = kind === 'analyze' ? '/dsh-spec-robot/analyze' : kind === 'fix' ? '/dsh-spec-robot/fix' : '/dsh-spec-robot/publish'
       const response = await fetch(route, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -649,7 +654,7 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
 
   return (
     <div style={{ ...colors, height: '100%', display: 'flex', flexDirection: 'column', padding: '14px 20px 0' }}>
-      <style>{'@container (max-width: 400px) { .qq-ac-row > .qq-ac-text { grid-column: 1 / -1; grid-row: 2 } }'}</style>
+      <style>{'@container (max-width: 400px) { .spec-robot-ac-row > .spec-robot-ac-text { grid-column: 1 / -1; grid-row: 2 } }'}</style>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
         <span style={{ fontSize: 15, fontWeight: 600, color: INK }}>问题面板</span>
         <Muted>共 {counts.all} 条</Muted>
@@ -684,7 +689,7 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
               <span>
                 还没有登记的问题。
                 <br />
-                在群里 @ 机器人，描述一下现象或建议，就会出现在这里。
+                通过已接入的消息渠道提交问题或建议，即可在这里查看和管理。
               </span>
             }
           />

@@ -1,6 +1,8 @@
-# qq-bot：QQ 机器人 ↔ DeepSeek Harness
+# DSH Spec Robot
 
-把 QQ 官方机器人接入 DeepSeek Harness（DSH）的插件：接收 QQ 群聊消息、映射到 DSH Agent 会话并回复；默认开启问题模式，把群里的缺陷和优化建议登记到问题面板，并可从面板触发自动分析、修复、独立验证和发布。
+`dsh-spec-robot` 是 DeepSeek Harness（DSH）的规格驱动研发插件。当前支持 QQ 官方机器人：收集群内反馈、登记问题，供管理员审阅分析和规格，再按需启动修复、独立验证与草稿 PR 创建。
+
+原「QQ 机器人」插件现更名为 **DSH Spec Robot**。升级涉及插件身份、工具名、HTTP 路由和默认数据目录。已有安装请先阅读[迁移计划](specs/005-spec-robot-brand/plan.md)，不要直接覆盖旧版。
 
 ## 功能
 
@@ -25,7 +27,7 @@
 ```
 
 - 问题分为缺陷（`bug`）与优化建议（`optimization`），缺陷带高/中/低优先级。
-- 入站图片与引用文本会作为问题证据保存；图片保存到 `$DSH_HOME/pm-bot/media/<问题编号>/`，可在面板中预览。
+- 入站图片与引用文本会作为问题证据保存；图片保存到 `$DSH_HOME/dsh-spec-robot/media/<问题编号>/`，可在面板中预览。
 - 分类解析失败或没有可用 LLM 时回退关键词规则。
 - 关闭「记录问题」（`issueMode=false`）后，群消息直接进入聊天模式，由 DSH Agent 回复。
 
@@ -38,7 +40,7 @@
 - 可直接在卡片上执行「分析」「修复」「提交 PR」或「确认并发布」等操作。
 - 分析完成后的卡片分块展示：默认可见的「简述」（新报告取 `brief.summary`；旧 002 由 `analysis`/`direction` 拼接；旧 001 无 `brief` 时取旧 `pipeline.summary` 在显示层派生，均 ≤300 字，不改写存储；没有旧 summary 的旧记录不伪造简述）；默认折叠的「分析详情」（完整分析摘要、相关文件、步骤、规格、计划，以及末尾的「Spec 文档改动」）；默认折叠的「修复与验证详情」（`fixSummary`、修复实现说明、验证结果）；有确定目标或实际文档改动时出现的「Spec 改动」只读抽屉（区分计划与实际；候选只在已有该入口时以「未确定、非授权目标」展示，只有候选时不显示入口，也不计入数量）。`sddViolations` 红色告警与 `pipeline.error` 始终可见；旧 001 记录也使用同一紧凑布局。
 - 面板右上角的设置图标打开设置抽屉；插件管理页也提供同一份配置表单。
-- 面板中的问题数据由 Host 的只读路由提供，保存于 `$DSH_HOME/pm-bot/issues.json`。
+- 面板中的问题数据由 Host 的只读路由 `/dsh-spec-robot/issues` 提供，默认保存于 `$DSH_HOME/dsh-spec-robot/issues.json`。
 
 ### 自动修复流水线（可选）
 
@@ -74,9 +76,9 @@
 
 ### 安装
 
-把本目录作为 DSH 插件包（bundle `@local/dsh-plugin-qq-bot`）安装到 profile。安装成功后：
+把本目录作为 DSH 插件包（bundle `@local/dsh-plugin-spec-robot`，行 ID `dsh-spec-robot`）安装到 profile。升级前请等待正在运行的流水线结束，备份配置和数据，再停用旧实例。检查自定义问题库路径、路由、历史附件地址及 Git worktree；即使已更换包名，也要核对数据目录。勿同时运行两个网关。安装成功后：
 
-- 插件管理页出现「QQ 机器人」；
+- 插件管理页出现「DSH Spec Robot」；
 - 侧栏出现「问题」面板入口；
 - DSH Agent 可以使用本插件注册的工具。
 
@@ -84,13 +86,13 @@
 
 ### 配置凭据
 
-在 DSH 的 **插件 → QQ 机器人 → 配置** 中，或问题面板右上角的设置抽屉里填写 AppID / AppSecret。也可以使用环境变量 `QQBOT_APP_ID` / `QQBOT_CLIENT_SECRET`，或 `.env` 文件（插件目录 `qq-bot/.env` 或工作区根 `.env`）。
+在 DSH 的 **插件 → DSH Spec Robot → 配置** 中，或问题面板右上角的设置抽屉里填写 AppID / AppSecret。也可以使用环境变量 `QQBOT_APP_ID` / `QQBOT_CLIENT_SECRET`，或 `.env` 文件（插件目录或其上一级目录下的 `.env`）。
 
 凭据优先级为：**配置 > 进程环境变量 > `.env`**，逐字段判定。未配置凭据时插件只记录告警，不连接 QQ、不注册工具。凭据的详细查找顺序和安全注意事项见 [配置参考](docs/CONFIGURATION.md)。
 
 ### 首次验证
 
-1. 保存凭据并重载插件，确认日志出现「机器人已就绪」，或用 `qq_bot_status` 确认网关状态为 ready。
+1. 保存凭据并重载插件，确认日志出现「机器人已就绪」，或用 `spec_robot_qq_status` 确认网关状态为 ready。
 2. 在群里 @ 机器人发一条消息，确认能收到回复；默认问题模式下，被判定为问题的消息会登记到面板。
 3. 打开侧栏「问题」面板，检查卡片、筛选、图片预览和设置入口。
 4. 需要自动修复时，在「自动修复」中填写仓库地址、测试命令和版本来源等配置，保存并重载插件。
@@ -104,7 +106,7 @@
 1. 群成员 @ 机器人描述问题或建议。
 2. 分类器判断是否为需要登记的问题，并给出类型和优先级。
 3. 问题出现在「问题」面板，状态从 `open` 开始；可以筛选并查看截图、摘要和流水线详情。
-4. 可手动把状态改为 `doing` / `review` / `done`（也可通过 `qq_issues` 工具操作）。
+4. 可手动把状态改为 `doing` / `review` / `done`（也可通过 `spec_robot_issues` 工具操作）。
 5. 自动修复完成发布后，问题状态会自动进入 `review`；PR 合并/批准后按现有同步逻辑更新状态。
 
 ### 自动修复一条问题
@@ -124,25 +126,25 @@
 
 - 聊天使用 Agent preset、工作目录和模型路由配置；
 - 群会话同一时间串行执行，空闲或超出上限后回收；
-- 开启工具后，Agent 可在长任务中通过 `qq_send` 发送进展；
+- 开启工具后，Agent 可在长任务中通过 `spec_robot_qq_send` 发送进展；
 - 单聊（C2C）默认关闭，需要在 profile 配置中显式开启。
 
 ## Agent 工具
 
 | 工具 | 用途 |
 | --- | --- |
-| `qq_send` | 在当前 QQ 会话中主动发送一条消息；有最近入站消息 ID 时按被动回复发送 |
-| `qq_issues` | 查看问题列表，或把问题状态改为 open / doing / review / done |
-| `qq_issue_pipeline` | 流水线阶段回写：分析提交 spec/plan/`brief.summary`（简述 ≤300 个 Unicode code point）、失败原因、修复说明、验收结论 |
-| `qq_autofix` | 触发/重试一条问题的分析、修复或发布（不能代替用户确认待决假设或部分验证） |
-| `qq_bot_status` | 查看网关状态、会话数、模型路由、凭据来源、收发计数和最近错误 |
-| `qq_debug_event` | 查看最近一条 QQ 入站事件的原始字段（用于确认图片、引用等结构） |
+| `spec_robot_qq_send` | 在当前 QQ 会话中主动发送一条消息；有最近入站消息 ID 时按被动回复发送 |
+| `spec_robot_issues` | 查看问题列表，或把问题状态改为 open / doing / review / done |
+| `spec_robot_issue_pipeline` | 流水线阶段回写：分析提交 spec/plan/`brief.summary`（简述 ≤300 个 Unicode code point）、失败原因、修复说明、验收结论 |
+| `spec_robot_autofix` | 触发/重试一条问题的分析、修复或发布（不能代替用户确认待决假设或部分验证） |
+| `spec_robot_qq_status` | 查看网关状态、会话数、模型路由、凭据来源、收发计数和最近错误 |
+| `spec_robot_qq_debug_event` | 查看最近一条 QQ 入站事件的原始字段（用于确认图片、引用等结构） |
 
 工具仅在凭据配置完整且启用工具时注册。
 
 ## 数据与安全
 
-- 运行数据默认保存在 `$DSH_HOME/pm-bot/`：`issues.json`（问题与流水线）、`media/`（图片证据）、`autofix/`（目标仓库缓存和 worktree）。
+- 运行数据默认保存在 `$DSH_HOME/dsh-spec-robot/`：`issues.json`（问题与流水线）、`media/`（图片证据）、`autofix/`（目标仓库缓存和 worktree）。
 - 凭据不会写入日志、issue、PR 正文或提示词；`.env` 必须保持被忽略。填写在 profile 配置中的 AppSecret 会以明文保存，推荐使用 `.env` 或环境变量。
 - 自动修复的目标仓库测试命令由管理员配置，只在对应的 worktree 中执行。
 - 来自 QQ 的消息、引用、图片和仓库内容都应视为不可信输入；助手/Agent 的具体行为受 DSH 权限与审批设置约束。

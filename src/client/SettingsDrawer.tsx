@@ -1,5 +1,5 @@
 /**
- * 「QQ 机器人设置」右侧抽屉：从问题面板右上角的齿轮按钮打开。
+ * 「DSH Spec Robot 设置」右侧抽屉：从问题面板右上角的齿轮按钮打开。
  *
  * 数据来自客户端 `configForms` 服务（Host settings 文档的投影），与插件管理页里
  * `plugins.row.config` 用的是同一份表单和同一个写入通道，只是入口不同。
@@ -14,7 +14,7 @@ import ConfigPanel from './ConfigPanel'
 import type { ClientContext, ConfigFormSnapshot, ConfigPageForm } from './types'
 
 /** Host 侧插件行的设置命名空间：Loader entry 的 `options.id`，即 patch 里的行 id。 */
-const NS = 'qq-bot'
+const NS = 'dsh-spec-robot'
 
 /** 客户端 configForms 服务里用到的那部分。 */
 interface ConfigFormLike {
@@ -131,7 +131,7 @@ export default function SettingsDrawer(props: { ctx?: ClientContext; open: boole
       styles={{ body: { padding: '4px 18px 0' } }}
       title={(
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ flex: 1, fontSize: 14, fontWeight: 600 }}>QQ 机器人设置</span>
+          <span style={{ flex: 1, fontSize: 14, fontWeight: 600 }}>DSH Spec Robot 设置</span>
           <Button
             type="text"
             size="small"
@@ -153,7 +153,7 @@ export default function SettingsDrawer(props: { ctx?: ClientContext; open: boole
         <p style={{ ...mutedStyle, margin: '0 0 24px' }}>正在等待设置服务…（依赖插件管理页提供的 configForms 服务）</p>
       ) : form === undefined ? (
         <p style={{ ...mutedStyle, margin: '0 0 24px' }}>
-          读不到 `qq-bot` 的设置命名空间。通常意味着 Host 侧的 Config 尚未声明 volatile 字段，或插件刚改完还没重载。
+          读不到 `dsh-spec-robot` 的设置命名空间。通常意味着 Host 侧的 Config 尚未声明 volatile 字段，或插件刚改完还没重载。
         </p>
       ) : (
         <ConfigPanel
