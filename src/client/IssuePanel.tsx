@@ -17,8 +17,6 @@ import {
   pipelineStatusLabel,
   specChangesForDisplay,
   verificationVerdictLabel,
-  channelStatuses,
-  diagnosticCards,
 } from './pipelineView'
 import type {
   AnalysisPlan,
@@ -651,7 +649,6 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
   }, [load])
 
   const autofixReady = board?.autofix?.ready === true
-  const diagnostics = diagnosticCards(board?.channelDiagnostics)
 
   return (
     <div style={{ ...colors, height: '100%', display: 'flex', flexDirection: 'column', padding: '14px 20px 0' }}>
@@ -659,11 +656,6 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
         <span style={{ fontSize: 15, fontWeight: 600, color: INK }}>问题面板</span>
         <Muted>共 {counts.all} 条</Muted>
-        {channelStatuses(board).map(row => (
-          <Tag key={row.label} role="status" style={{ maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }} color={row.ready ? 'success' : 'disabled' in row && row.disabled ? 'default' : 'warning'}>
-            {row.label}
-          </Tag>
-        ))}
         <Select
           size="small"
           aria-label="筛选问题来源"
@@ -697,22 +689,6 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
 
       <div style={{ flex: 1, overflowY: 'auto', paddingBottom: 12 }}>
         {error && <Alert type="error" showIcon message="操作或加载失败" description={error} />}
-        {diagnostics.length > 0 && (
-          <details style={{ color: INK, marginBottom: 12, fontSize: 13 }}>
-            <summary style={{ cursor: 'pointer' }}>机器人诊断（{diagnostics.length}）</summary>
-            <p style={{ color: INK_SECONDARY, margin: '6px 0' }}>
-              统计起点见各机器人，重载后清零。收件为零仅表示插件未收到消息回调，不能判断平台是否已发送。
-            </p>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: 8 }}>
-              {diagnostics.map(({ title, lines }) => (
-                <section key={title} style={{ border: `1px solid ${BORDER}`, borderRadius: 6, padding: 10, lineHeight: 1.7, overflowWrap: 'anywhere' }}>
-                  <strong>{title}</strong>
-                  {lines.map(line => <div key={line} style={{ color: INK_SECONDARY }}>{line}</div>)}
-                </section>
-              ))}
-            </div>
-          </details>
-        )}
         {board === null && error ? null : board === null ? (
           <div style={{ padding: 24, textAlign: 'center' }}><Spin /></div>
         ) : !board.issues?.length && !source ? (

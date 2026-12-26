@@ -24,3 +24,4 @@
 ## Phase 7: 来源筛选回归
 - [X] T012 [US3] test/pipeline-view.mjs 覆盖空来源、改名、删除和状态联动；src/client/pipelineView.ts、src/client/IssuePanel.tsx 修正筛选和编号样式，重建验证。
 - [X] T013 [US3] 按更新后的 FR-005 在 src/client/IssuePanel.tsx、src/client/pipelineView.ts 简化为三平台，更新 test/pipeline-view.mjs 并重建。
+- [X] T014 [US2] test/smoke.mjs、test/pipeline-view.mjs 验证同平台各自诊断、摘要与去重；bots.js、index.js 提供诊断；src/client/BotManager.tsx 接管 src/client/IssuePanel.tsx 监控展示。

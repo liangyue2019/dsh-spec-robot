@@ -31,7 +31,9 @@ export function botStatusLabel(status: string) {
 }
 
 export function sourceLabel(source: { platform?: string; botName?: string }) {
-  return platformLabel(source.platform) + (source.botName ? ` · ${source.botName}` : '')
+  const platform = platformLabel(source.platform)
+  const name = source.botName?.trim()
+  return name && name.toLowerCase() !== platform.toLowerCase() ? `${platform} · ${name}` : platform
 }
 
 export function channelStatuses(board: Board | null) {
@@ -56,8 +58,13 @@ export function diagnosticCards(rows?: ChannelDiagnostic[]) {
   if (!Array.isArray(rows)) return []
   return rows.map(row => {
     const status = botStatusLabel(row.status)
-    const type = ['text', 'image', 'post', 'mixed', 'group', 'c2c', 'other'].includes(row.lastType) ? row.lastType : '未知'
+    const type = ['text', 'image', 'post', 'mixed', 'group', 'c2c', 'voice', 'file', 'video', 'audio', 'other'].includes(row.lastType) ? row.lastType : '未知'
     const code = /^-?\d+$/.test(row.lastCode) ? `（错误码 ${row.lastCode}）` : ''
+    const error = row.lastError ? `最近错误：${row.lastError}${code} · ${diagnosticTime(row.lastErrorAt)}` : ''
+    const metrics = [
+      { label: '收件', value: row.received }, { label: '处理', value: row.processed },
+      { label: '回复成功', value: row.replied }, { label: '回复失败', value: row.replyFailed },
+    ]
     const lines = [
       `统计起点：${diagnosticTime(row.startedAt)}`,
       row.received ? `收件 ${row.received} · 最近 ${diagnosticTime(row.lastReceivedAt)} · 类型 ${type}` : '收件 0 · 尚未收到消息回调',
@@ -65,9 +72,10 @@ export function diagnosticCards(rows?: ChannelDiagnostic[]) {
       `过滤 ${row.filtered}` + (row.lastFilter ? ` · 最近：${row.lastFilter} · ${diagnosticTime(row.lastFilterAt)}` : ''),
       `处理 ${row.processed} · 最近分类：${row.lastVerdict || '暂无'}`,
       `回复成功 ${row.replied} · 失败 ${row.replyFailed}` + (row.lastReplyAt ? ` · 最近回复 ${diagnosticTime(row.lastReplyAt)}` : ''),
-      row.lastError ? `最近错误：${row.lastError}${code} · ${diagnosticTime(row.lastErrorAt)}` : '最近错误：暂无',
+      error || '最近错误：暂无',
     ]
-    return { title: `${sourceLabel(row)} · ${status}`, lines }
+    return { title: `${sourceLabel(row)} · ${status}`, lines, metrics, error,
+      lastReceived: diagnosticTime(row.lastReceivedAt), lastReply: diagnosticTime(row.lastReplyAt) }
   })
 }
 

@@ -89,7 +89,7 @@ async function readBody(req) {
 }
 
 /** 由宿主 webServer 以 auth: 'required' 注册。仅在写入成功后协调运行中的连接。 */
-export function createBotStore({ credentials, legacy, apply, status, onLoadError }) {
+export function createBotStore({ credentials, legacy, apply, status, diagnostic, onLoadError }) {
   let bots
   let managed = false
   let queue
@@ -148,7 +148,7 @@ export function createBotStore({ credentials, legacy, apply, status, onLoadError
       const rows = bots.map(bot => ({
         id: bot.id, name: bot.name, platform: bot.platform, accountId: bot.accountId,
         enabled: bot.enabled, respondToC2C: bot.respondToC2C, allowedGroups: bot.allowedGroups,
-        configured: configured(bot), status: status(bot.id),
+        configured: configured(bot), status: status(bot.id), diagnostic: diagnostic?.(bot.id),
       }))
       send(200, { bots: rows, managed })
     } catch (error) {

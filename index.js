@@ -1549,10 +1549,11 @@ export function apply(ctx, rawConfig) {
   }
 
   const channelDiagnostics = new WeakMap()
-  const readChannels = () => [...instances.values()].map(item => ({
+  const readChannel = item => ({
     ...item.metrics.snapshot({ [item.bot.platform]: status(item) })[0],
     botId: item.bot.id, botName: item.bot.name,
-  }))
+  })
+  const readChannels = () => [...instances.values()].map(readChannel)
   const report = (adapter, stage, detail) => adapter.record?.(stage, detail)
   async function sendAnswer(adapter, message, text) {
     try {
@@ -4265,6 +4266,7 @@ export function apply(ctx, rawConfig) {
     credentials: ctx.get?.('credentials') ?? ctx.credentials, legacy,
     onLoadError: () => log(ctx, 'error', '机器人凭据读取失败，请检查凭据服务和记录后重载插件'),
     apply: reconcileBots, status: id => status(instances.get(id)),
+    diagnostic: id => instances.has(id) ? readChannel(instances.get(id)) : undefined,
   })
   const registerWebRoutes = (webCtx) => {
     const webServer = webCtx?.webServer ?? (typeof webCtx?.get === 'function' ? webCtx.get('webServer') : undefined)

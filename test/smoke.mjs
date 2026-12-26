@@ -273,6 +273,7 @@ check('010 企微双实例收发、去重、问题来源与诊断独立', () => 
     assert.equal(client.replies[0][0], 'same')
     assert.ok(client.replies[0][1].includes(`#${issue.id}（`))
     const row = channelDiagnostics.find(r => r.botId === bot.id)
+    assert.deepEqual((await f.bots()).bots.find(b => b.id === bot.id).diagnostic, row)
     assert.deepEqual([row.botName, row.status, row.received, row.processed, row.replied], [bot.name, 'ready', count, 1, 1])
     assert.ok(row.lastReceivedAt)
   }

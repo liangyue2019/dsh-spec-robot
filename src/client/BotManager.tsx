@@ -1,13 +1,51 @@
 import React, { useEffect, useState } from 'react'
-import { Button, Input, Select, Switch, Tag } from 'antd'
+import { Button, Input, Select, Switch, Tag, theme } from 'antd'
 import { botDraft, botSave } from './configModel'
 import type { Bot } from './configModel'
-import { botStatusLabel, platformLabel } from './pipelineView'
+import type { ChannelDiagnostic } from './types'
+import { botStatusLabel, diagnosticCards, platformLabel } from './pipelineView'
 
 const route = '/dsh-spec-robot/bots'
 const groupIds = { qq: 'group_openid', wecom: 'chatid', feishu: 'chat_id' }
-type List = { bots: Bot[]; managed: boolean }
+type ManagedBot = Bot & { diagnostic?: ChannelDiagnostic }
+type List = { bots: ManagedBot[]; managed: boolean }
 type Action = ReturnType<typeof botSave> | { action: 'delete' | 'reconnect' | 'toggle'; id: string; enabled?: boolean }
+
+function BotActivity({ bot }: { bot: ManagedBot }) {
+  const { token } = theme.useToken()
+  const data = bot.diagnostic
+  if (!data || data.botId !== bot.id || data.platform !== bot.platform) {
+    return <p role="status">运行数据不可用，请重载插件后刷新。</p>
+  }
+  const [card] = diagnosticCards([data])
+  const abnormal = ['error', 'disconnected', 'closed', 'stopped', 'unsupported'].includes(bot.status)
+  return (
+    <div style={{ fontSize: 12, lineHeight: 1.7, marginBottom: 10 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', textAlign: 'center',
+        background: token.colorFillAlter, padding: '6px 0', borderRadius: token.borderRadius, marginBottom: 6 }}>
+        {card.metrics.map(({ label, value }) => (
+          <div key={label}>
+            <div style={{ color: token.colorTextSecondary }}>{label}</div>
+            <strong style={{ fontSize: 16, fontVariantNumeric: 'tabular-nums',
+              color: label === '回复失败' && value > 0 ? token.colorErrorText : token.colorText }}>{value}</strong>
+          </div>
+        ))}
+      </div>
+      <div style={{ display: 'flex', columnGap: 16, flexWrap: 'wrap', color: token.colorTextSecondary }}>
+        <span>最近收件：{card.lastReceived}</span>
+        <span>最近回复：{card.lastReply}</span>
+      </div>
+      {(abnormal || card.error) && <div role="status" style={{ color: abnormal ? token.colorErrorText : token.colorWarningText }}>
+        {card.error || '未收到具体错误信息，请检查网络和账号配置。'}
+      </div>}
+      <details style={{ marginTop: 4 }}>
+        <summary style={{ cursor: 'pointer', color: token.colorLink }}>运行诊断</summary>
+        {card.lines.map(line => <div key={line}>{line}</div>)}
+        <div style={{ color: token.colorTextSecondary }}>手动重连或重载后重新计数。收件为零只表示未收到消息回调。</div>
+      </details>
+    </div>
+  )
+}
 
 export default function BotManager({ active, disabled, onEditing, onSaving }: {
   active: boolean; disabled: boolean; onEditing: (value: boolean) => void; onSaving: (value: boolean) => void
@@ -116,16 +154,18 @@ export default function BotManager({ active, disabled, onEditing, onSaving }: {
         </div>
       </> : list && <>
         <div style={row}>
-          <strong style={{ flex: 1 }}>机器人（{list.bots.length}）</strong>
+          <strong style={{ flex: 1 }}>机器人管理（{list.bots.length}）</strong>
           <Button size="small" type="primary" disabled={locked} onClick={() => edit(botDraft())}>＋ 添加机器人</Button>
         </div>
         {list.bots.map(bot => (
           <section key={bot.id} style={{ padding: 10, border: '1px solid var(--dsw-alias-color-border-default, #8885)', borderRadius: 6, overflowWrap: 'anywhere' }}>
             <div style={row}>
               <strong style={{ flex: 1 }}>{bot.name}</strong>
+              {bot.name.trim().toLowerCase() !== platformLabel(bot.platform).toLowerCase() && <Tag>{platformLabel(bot.platform)}</Tag>}
               <Tag color={bot.status === 'ready' ? 'success' : bot.enabled ? 'warning' : 'default'}>{botStatusLabel(bot.status)}</Tag>
             </div>
-            <div style={{ margin: '4px 0 8px', fontSize: 12 }}>{platformLabel(bot.platform)} · {bot.accountId || '未填写账号'} · {bot.enabled ? '已启用' : '已停用'}</div>
+            <div style={{ margin: '4px 0 8px', fontSize: 12 }}>{bot.platform === 'wecom' ? 'Bot ID' : 'App ID'}：{bot.accountId ? `${bot.accountId.slice(0, 4)}••••` : '未填写账号'}</div>
+            <BotActivity bot={bot} />
             <div style={row}>
               <Button size="small" disabled={locked} onClick={() => edit(botDraft(bot))}>编辑</Button>
               <Button size="small" disabled={locked} onClick={() => void submit({ action: 'toggle', id: bot.id, enabled: !bot.enabled })}>{bot.enabled ? '停用' : '启用'}</Button>

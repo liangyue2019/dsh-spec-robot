@@ -37,6 +37,21 @@ const emptyStats = {
   replied: 0, replyFailed: 0, lastReplyAt: 0, lastError: '', lastErrorAt: 0, lastCode: '',
 }
 
+check('010 运行摘要按实例展示，不在问题面板重复显示', () => {
+  const row = { ...emptyStats, platform: 'qq', botId: 'a', status: 'ready', received: 4, processed: 3, replied: 2, replyFailed: 1,
+    lastError: '回复失败', lastCode: '42', lastErrorAt: since, lastReceivedAt: since, lastReplyAt: since + 1000 }
+  const [card] = diagnosticCards([row])
+  assert.deepEqual(card.metrics.map(m => m.value), [4, 3, 2, 1])
+  assert.match(card.lastReceived, /13:30:20/)
+  assert.match(card.lastReply, /13:30:21/)
+  assert.match(card.error, /回复失败.*42/)
+  for (const [platform, botName] of [['qq', 'QQ'], ['feishu', '飞书'], ['wecom', '企业微信']]) {
+    assert.equal(view.sourceLabel({ platform, botName }), botName)
+  }
+  const panel = readFileSync(new URL('../src/client/IssuePanel.tsx', import.meta.url), 'utf8')
+  assert.doesNotMatch(panel, /channelStatuses|diagnosticCards|机器人诊断/)
+})
+
 check('010 同平台逐台展示状态和诊断，不叠加旧渠道状态', () => {
   const rows = [
     { ...emptyStats, botId: 'a', botName: '客服', platform: 'qq', status: 'ready', received: 2 },
