@@ -138,6 +138,7 @@ async function withChannelFixture(run) {
       const fixture = {
         ctx, dir, replies: [],
         board: async () => (await routes.get('/dsh-spec-robot/issues')()).json(),
+        credentialState: async () => (await routes.get('/dsh-spec-robot/credential-state')()).json(),
         media: url => routes.get('/dsh-spec-robot/media')(new Request(`http://localhost${url}`)),
       }
       ctx.__qqbotTestHooks = {
@@ -188,6 +189,12 @@ async function withChannelFixture(run) {
     removeTempDir(dir)
   }
 }
+
+check('设置页仅接收三个密钥是否存在的布尔值，含环境回退', () => withChannelFixture(async start => {
+  process.env.WECOM_SECRET = 'offline-test'
+  const f = start({ clientSecret: 'offline-test' })
+  assert.deepEqual(await f.credentialState(), { clientSecret: true, wecomSecret: true, feishuAppSecret: false })
+}))
 
 check('008 飞书独立启停、缺凭据待配置，配置与环境逐字段覆盖文件', () => withChannelFixture(async start => {
   assert.equal((await start().board()).feishuStatus, 'disabled')
@@ -4359,9 +4366,11 @@ check('004 补充分析校验代次和 UTF-16 长度，面板可追溯，原文�
       { agent: { id: next.analysisAgentId } })
     assert.equal(report.ok, true, report.summary)
     assert.deepEqual([...h.webServer.routes.keys()].sort(), [
+      '/dsh-spec-robot/credential-state',
       '/dsh-spec-robot/issues', '/dsh-spec-robot/media', '/dsh-spec-robot/autofix/check',
       '/dsh-spec-robot/analyze', '/dsh-spec-robot/fix', '/dsh-spec-robot/publish',
     ].sort())
+    assert.equal(h.webServer.routes.get('/dsh-spec-robot/credential-state').auth, 'required')
     const response = await h.webServer.routes.get('/dsh-spec-robot/issues').resource()
     const [card] = (await response.json()).issues
     assert.equal(card.sourceText, sourceText)

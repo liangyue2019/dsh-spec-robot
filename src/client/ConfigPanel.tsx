@@ -9,13 +9,15 @@ import React, { useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { Button, ConfigProvider, Input, InputNumber, Select, Switch, Tabs } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
-import type { RowConfigProps, SettingsPathOp } from './types'
+import type { RowConfigProps } from './types'
 import {
   asLines,
   CONFIG_GROUPS,
   isFieldVisible,
   parseLines,
   readPath,
+  settingsOps,
+  settingsValues,
   SETTINGS_TABS,
   summarizeSettingsTabs,
   validateSettings,
@@ -186,6 +188,8 @@ function Field(props: {
       control = (
         <Input.Password
           id={id}
+          autoComplete="new-password"
+          visibilityToggle={false}
           size="small"
           value={typeof value === 'string' ? value : ''}
           disabled={disabled}
@@ -229,6 +233,17 @@ function Field(props: {
 export default function ConfigPanel(props: RowConfigProps) {
   const { view, form, onDirtyChange, onSavingChange } = props
   const [draft, setDraft] = useState<Record<string, unknown>>({})
+  const [configured, setConfigured] = useState<Record<string, boolean>>({})
+  const ready = view === 'page' && form?.state.status === 'ready'
+  useEffect(() => {
+    if (!ready) return
+    const controller = new AbortController()
+    void fetch('/dsh-spec-robot/credential-state', { cache: 'no-store', signal: controller.signal })
+      .then(response => response.ok ? response.json() : {})
+      .then(state => { if (!controller.signal.aborted) setConfigured(state ?? {}) })
+      .catch(() => { if (!controller.signal.aborted) setConfigured({}) })
+    return () => controller.abort()
+  }, [ready, form?.state.revision])
   const [activeTab, setActiveTab] = useState<SettingsTabKey>('bot')
   const [status, setStatus] = useState<'idle' | 'saving' | 'ok' | 'error'>('idle')
   const [detail, setDetail] = useState('')
@@ -261,15 +276,14 @@ export default function ConfigPanel(props: RowConfigProps) {
     return <span style={hintStyle}>当前客户端无法访问该配置命名空间。</span>
   }
 
-  const values = snapshot.value ?? {}
+  const values = settingsValues(snapshot.value ?? {})
   const disabled = !snapshot.writable
 
   /** 未改动时读宿主值，改动后读草稿。 */
   const valueOf = (path: string): unknown =>
     Object.prototype.hasOwnProperty.call(draft, path) ? draft[path] : readPath(values, path)
 
-  // Host 只投影「volatile」字段，表单里出现的就是能在线改的那些；
-  // 没出现在快照里的字段（如 apiBase / intents / issueRoute）不渲染，避免写回空值。
+  // 除配对的只写密钥槽位外，未投影字段不渲染、不写回。
   // visibleWhen 只是条件展示，按草稿值实时判断（改了「版本来源」后 Tag 正则立即出现/隐藏）。
   const sections = CONFIG_GROUPS
     .map((group) => ({
@@ -284,7 +298,8 @@ export default function ConfigPanel(props: RowConfigProps) {
 
   const visiblePaths = new Set(sections.flatMap((group) => group.fields.map((field) => field.path)))
 
-  const edit = (path: string, value: unknown) => {
+  const edit = (field: FieldSpec, value: unknown) => {
+    const { path } = field
     setStatus('idle')
     setDetail('')
     // 地址或版本配置变了，旧的「测试连接」结果就不再对应当前输入。
@@ -296,7 +311,7 @@ export default function ConfigPanel(props: RowConfigProps) {
     setDraft((previous) => {
       const next = { ...previous }
       // 改回与宿主相同的值就撤销该字段的未保存状态。
-      if (valuesEqual(value, hostValue)) delete next[path]
+      if (valuesEqual(value, hostValue) || (field.type === 'secret' && !String(value).trim())) delete next[path]
       else next[path] = value
       return next
     })
@@ -343,11 +358,12 @@ export default function ConfigPanel(props: RowConfigProps) {
       }
       return
     }
-    const ops: SettingsPathOp[] = dirtyPaths.map((path) => ({
-      op: 'set',
-      path: path.split('.'),
-      value: draft[path],
-    }))
+    const ops = settingsOps(values, draft)
+    if (!ops.length || ops.length !== dirtyPaths.length) {
+      setStatus('error')
+      setDetail('可编辑字段已变化，请重新打开设置。')
+      return
+    }
     setStatus('saving')
     try {
       const accepted = await form.mutate(ops, snapshot.revision)
@@ -355,14 +371,17 @@ export default function ConfigPanel(props: RowConfigProps) {
         // 保存成功后清掉草稿，让 tab 上的未保存提示和保存按钮一起复位。
         setDraft({})
         setStatus('ok')
-        setDetail(`已保存 ${ops.length} 项`)
+        const reload = CONFIG_GROUPS.some(group => group.fields.some(f => f.reloadRequired && dirtyPaths.includes(f.path)))
+        setDetail(`已保存 ${ops.length} 项${reload ? '，请重载插件生效' : ''}`)
       } else {
         setStatus('error')
         setDetail('Host 拒绝了这次写入，请检查取值')
       }
     } catch (error) {
       setStatus('error')
-      setDetail(error instanceof Error ? error.message : String(error))
+      setDetail(CONFIG_GROUPS.some(group => group.fields.some(f => f.type === 'secret' && dirtyPaths.includes(f.path)))
+        ? '密钥保存请求失败，请检查连接后重新打开设置确认。'
+        : error instanceof Error ? error.message : String(error))
     }
   }
 
@@ -445,11 +464,15 @@ export default function ConfigPanel(props: RowConfigProps) {
               {group.fields.map((field) => (
                 <React.Fragment key={field.path}>
                   <Field
-                    field={field}
+                    field={field.type === 'secret' ? {
+                      ...field,
+                      placeholder: configured[field.path] === true ? '已配置 · 输入新密钥可替换' : field.placeholder,
+                      hint: `留空保留现有密钥。${field.hint ?? ''}`,
+                    } : field}
                     value={valueOf(field.path)}
                     disabled={disabled || status === 'saving'}
                     error={fieldErrors[field.path]}
-                    onChange={(value) => edit(field.path, value)}
+                    onChange={(value) => edit(field, value)}
                   />
                   {field.path === 'autoFix.repoUrl' && repoUrlFilled ? (
                     <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, margin: '-6px 0 14px' }}>

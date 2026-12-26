@@ -3,6 +3,7 @@
  * 运行：node test/settings-model.mjs
  */
 import assert from 'node:assert/strict'
+import * as model from '../src/client/configModel.ts'
 import {
   asLines,
   CONFIG_GROUPS,
@@ -19,6 +20,25 @@ import {
 const checks = []
 function check(name, fn) { checks.push([name, fn]) }
 const valueOf = (values) => (path) => values[path]
+
+check('脱敏快照仍为三个已投影的账号提供只写密码框，不暴露宿主值', () => {
+  const source = { appId: '', wecomBotId: '', feishuAppId: '', clientSecret: 'not-for-display' }
+  const values = model.settingsValues(source)
+  for (const key of ['clientSecret', 'wecomSecret', 'feishuAppSecret']) assert.equal(values[key], '')
+  assert.equal(source.clientSecret, 'not-for-display')
+  assert.deepEqual(model.settingsValues({ appId: '' }), { appId: '', clientSecret: '' })
+  assert.deepEqual(model.settingsValues({}), {})
+})
+
+check('改 ID、空白、清空新输入不写密钥，替换只提交对应一项', () => {
+  const values = model.settingsValues({ appId: '', wecomBotId: '', feishuAppId: '' })
+  assert.deepEqual(model.settingsOps(values, { appId: 'id', clientSecret: '', wecomSecret: '   ', issueRoute: '/' }),
+    [{ op: 'set', path: ['appId'], value: 'id' }])
+  for (const key of ['clientSecret', 'wecomSecret', 'feishuAppSecret']) {
+    assert.deepEqual(model.settingsOps(values, { [key]: ' replacement ' }), [{ op: 'set', path: [key], value: 'replacement' }])
+    assert.deepEqual(model.settingsOps({}, { [key]: 'replacement' }), [])
+  }
+})
 
 check('三个设置 tab 的顺序与名称固定', () => {
   assert.deepEqual(

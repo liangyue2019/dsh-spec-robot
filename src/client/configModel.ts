@@ -261,6 +261,30 @@ const TAB_BY_PATH = new Map<string, SettingsTabKey>(
   CONFIG_GROUPS.flatMap((group) => group.fields.map((field) => [field.path, group.tab] as const)),
 )
 
+// DSH 从 value 中移除 role=secret。仅为与已投影 ID 配对的三个已声明字段建立只写槽位。
+const SECRET_IDS = new Map([
+  ['clientSecret', 'appId'], ['wecomSecret', 'wecomBotId'], ['feishuAppSecret', 'feishuAppId'],
+])
+
+export function settingsValues(source: Record<string, unknown>) {
+  const values = { ...source }
+  for (const [key, id] of SECRET_IDS) {
+    if (typeof source[id] === 'string') values[key] = ''
+    else delete values[key]
+  }
+  return values
+}
+
+export function settingsOps(values: Record<string, unknown>, draft: Record<string, unknown>) {
+  return Object.entries(draft).flatMap(([key, input]) => {
+    if (!TAB_BY_PATH.has(key) || readPath(values, key) === undefined) return []
+    const secret = SECRET_IDS.has(key)
+    const value = secret && typeof input === 'string' ? input.trim() : input
+    if (secret && (typeof value !== 'string' || !value)) return []
+    return [{ op: 'set' as const, path: key.split('.'), value }]
+  })
+}
+
 /** 某个配置字段属于哪个 tab；未知路径返回 undefined。 */
 export function tabForPath(path: string): SettingsTabKey | undefined {
   return TAB_BY_PATH.get(path)

@@ -4231,6 +4231,15 @@ export function apply(ctx, rawConfig) {
   const registerWebRoutes = (webCtx) => {
     const webServer = webCtx?.webServer ?? (typeof webCtx?.get === 'function' ? webCtx.get('webServer') : undefined)
     if (!webServer || typeof webServer.register !== 'function') return
+    // 当前客户端的 ConfigFormSnapshot 没有密钥标记；仅暴露是否有值，包含环境回退。
+    webCtx.effect(() => webServer.register({
+      kind: 'exact', path: '/dsh-spec-robot/credential-state', auth: 'required',
+      resource: async () => Response.json({
+        clientSecret: Boolean(config.clientSecret),
+        wecomSecret: Boolean(config.wecomSecret),
+        feishuAppSecret: Boolean(config.feishuAppSecret),
+      }, { headers: { 'cache-control': 'no-store' } }),
+    }))
     webCtx.effect(() => webServer.register({
       kind: 'exact',
       path: config.issueRoute,
