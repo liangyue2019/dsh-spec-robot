@@ -42,7 +42,7 @@ export const SETTINGS_TABS: SettingsTabSpec[] = [
   {
     key: 'bot',
     label: '机器人接入',
-    description: '连接 QQ 与群聊的基础设置。凭据保存后需要重载插件才会生效。',
+    description: '配置 QQ 机器人和群聊。修改开关或凭据后，请保存并重载插件。',
   },
   {
     key: 'issues',
@@ -59,8 +59,15 @@ export const SETTINGS_TABS: SettingsTabSpec[] = [
 export const CONFIG_GROUPS: GroupSpec[] = [
   {
     tab: 'bot',
-    title: '凭据',
+    title: 'QQ 机器人',
     fields: [
+      {
+        path: 'qqEnabled',
+        label: '启用 QQ 机器人',
+        type: 'switch',
+        hint: '默认启用。关闭并重载后停止收发 QQ 消息，仍可查看历史问题。',
+        reloadRequired: true,
+      },
       {
         path: 'appId',
         label: 'AppID',

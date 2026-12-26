@@ -31,12 +31,13 @@ QQBOT_CLIENT_SECRET=你的AppSecret
 
 `.env` 必须保持在 `.gitignore` 中。不要把 `!!js process.env.X` 写进 patch，取值不可靠；不要在文档、日志或 issue 中记录凭据。桌面版修改进程环境变量后需要完全退出并重启 DSH。
 
-未配置凭据时，插件只记录一条告警：不连接 QQ、不注册工具。设置页里填写 `clientSecret` 会以明文写入 profile 的 `cordis.patch.yml`，因此更推荐用 `.env` 或环境变量；长期方案是迁移到 `ctx.credentials`。
+未配置凭据时不连接 QQ，仍保留公共问题服务和已启用的工具；`spec_robot_qq_status` 报告 `unconfigured`，主动停用则报告 `disabled`。两种情况下 QQ 发送均被拒绝。设置页里填写 `clientSecret` 会以明文写入 profile 的 `cordis.patch.yml`，因此更推荐用 `.env` 或环境变量；长期方案是迁移到 `ctx.credentials`。
 
 ## 机器人接入
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
+| `qqEnabled` | `true` | 启用 QQ 收发；重载插件后生效，不影响问题面板 |
 | `appId` | `''` | QQ 机器人 AppID；留空回退环境变量和 `.env` |
 | `clientSecret` | `''` | QQ 机器人 AppSecret；留空回退环境变量和 `.env` |
 | `allowedGroups` | `[]` | 群 openid 白名单；留空表示不限制 |

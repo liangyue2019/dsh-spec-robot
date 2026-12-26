@@ -27,7 +27,18 @@ check('三个设置 tab 的顺序与名称固定', () => {
   )
 })
 
-check('每个字段只属于一个 tab，三块分别有 4 / 7 / 12 个字段', () => {
+check('006 QQ 开关独立可见，说明默认启用及重载生效', () => {
+  const field = CONFIG_GROUPS.flatMap(group => group.fields).find(entry => entry.path === 'qqEnabled')
+  assert.ok(field)
+  assert.equal(tabForPath(field.path), 'bot')
+  assert.equal(field.type, 'switch')
+  assert.equal(field.reloadRequired, true)
+  assert.match(field.label, /QQ/)
+  assert.match(field.hint, /默认启用.*重载/)
+  assert.equal(isFieldVisible(field, valueOf({ qqEnabled: false })), true)
+})
+
+check('每个字段只属于一个 tab，三块分别有 5 / 7 / 12 个字段', () => {
   const paths = []
   const counts = { bot: 0, issues: 0, autofix: 0 }
   for (const group of CONFIG_GROUPS) {
@@ -38,7 +49,7 @@ check('每个字段只属于一个 tab，三块分别有 4 / 7 / 12 个字段', 
     }
   }
   assert.equal(new Set(paths).size, paths.length, '字段路径不应重复')
-  assert.deepEqual(counts, { bot: 4, issues: 7, autofix: 12 })
+  assert.deepEqual(counts, { bot: 5, issues: 7, autofix: 12 })
 })
 
 check('autoFix.sddMode 属于 autofix tab，三选项 auto/off/on，提示不自动创建 .specify/', () => {

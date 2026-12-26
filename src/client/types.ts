@@ -93,6 +93,9 @@ export interface Issue {
   title: string
   summary?: string
   sourceText?: string
+  /** 旧记录没有平台字段，按 QQ 展示，不推测账号。 */
+  platform?: string
+  accountId?: string
   conversation?: string
   reporter?: string
   createdAt: number

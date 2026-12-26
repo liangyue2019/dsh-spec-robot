@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { createChannelRouter } from '../channels.js'
+
+function channel(platform, accountId = 'a') {
+  return {
+    platform, accountId, replies: [], stops: 0,
+    start(receive) { this.receive = receive },
+    stop() { this.stops++ },
+    allows() { return true },
+    reply(message, text) { this.replies.push({ message, text }) },
+  }
+}
+
+const inbound = {
+  kind: 'group', target: '1', conversation: 'group:1', eventId: '42', text: '反馈', attachments: [],
+  platform: 'spoof', accountId: 'spoof', routeKey: 'spoof',
+}
+
+function fixture(adapters, processMessage = (message, adapter) => adapter.reply(message, message.text)) {
+  const errors = []
+  const router = createChannelRouter({
+    adapters, processMessage,
+    onError(adapter, phase, error) { errors.push([adapter.platform, phase, error.message]) },
+  })
+  return { router, errors }
+}
+
+test('同号消息按平台、账号、类型和目标隔离，覆盖伪造来源并原路回复', async () => {
+  const adapters = [channel('qq'), channel('other'), channel('qq', 'b')]
+  const { router, errors } = fixture(adapters)
+  await router.start()
+  await Promise.all(adapters.flatMap(a => [a.receive(inbound), a.receive(inbound)]))
+  for (const a of adapters) {
+    assert.deepEqual(a.replies, [{ message: {
+      ...inbound, platform: a.platform, accountId: a.accountId,
+      routeKey: JSON.stringify([a.platform, a.accountId, 'group', '1']),
+    }, text: '反馈' }])
+  }
+  const [a] = adapters
+  await a.receive({ ...inbound, kind: 'c2c', conversation: 'c2c:1' })
+  await a.receive({ ...inbound, target: '2', conversation: 'group:2' })
+  assert.equal(new Set(a.replies.map(r => r.message.routeKey)).size, 3)
+  assert.deepEqual(errors, [])
+  await router.stop()
+})
+
+test('单会话严格串行，其他会话独立推进，失败后可继续', async () => {
+  const a = channel('qq')
+  const blocked = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  const order = []
+  const { router, errors } = fixture([a], async message => {
+    order.push(message.text)
+    if (message.text === 'first') {
+      started.resolve()
+      await blocked.promise
+      throw new Error('failed')
+    }
+  })
+  await router.start()
+  const first = a.receive({ ...inbound, text: 'first' })
+  await started.promise
+  const second = a.receive({ ...inbound, text: 'second', eventId: '43' })
+  await a.receive({ ...inbound, target: '2', conversation: 'group:2', text: 'other' })
+  assert.deepEqual(order, ['first', 'other'])
+  blocked.resolve()
+  await Promise.all([first, second])
+  assert.deepEqual(order, ['first', 'other', 'second'])
+  assert.deepEqual(errors, [['qq', 'process', 'failed']])
+  await router.stop()
+})
+
+test('策略拒绝和故障不占用消息号，不影响其他账号', async () => {
+  const a = channel('qq'), b = channel('other')
+  const { router, errors } = fixture([a, b])
+  await router.start()
+  a.allows = async () => false
+  await Promise.all([a.receive(inbound), b.receive(inbound)])
+  assert.equal(a.replies.length, 0)
+  assert.equal(b.replies.length, 1)
+  a.allows = () => { throw new Error('policy') }
+  await a.receive(inbound)
+  a.allows = message => message.platform === 'qq'
+  await a.receive(inbound)
+  assert.equal(a.replies.length, 1)
+  assert.deepEqual(errors, [['qq', 'allows', 'policy']])
+  await router.stop()
+})
+
+test('启动失败隔离，卸载拒收迟到消息，停止故障不阻断其他渠道', async () => {
+  const a = channel('broken'), b = channel('qq')
+  a.start = async function (receive) { this.receive = receive; throw new Error('init') }
+  a.stop = () => { throw new Error('close') }
+  const { router, errors } = fixture([a, b])
+  await router.start()
+  await Promise.all([a.receive(inbound), b.receive(inbound)])
+  await router.stop()
+  await router.stop()
+  await b.receive({ ...inbound, eventId: 'late' })
+  assert.equal(a.replies.length, 0)
+  assert.equal(b.replies.length, 1)
+  assert.equal(b.stops, 1)
+  assert.deepEqual(errors, [['broken', 'start', 'init'], ['broken', 'stop', 'close']])
+})
+
+test('2048 条有号消息窗口，无号同文不去重或挤占窗口', async () => {
+  const a = channel('qq')
+  const { router } = fixture([a])
+  await router.start()
+  const send = eventId => a.receive({ ...inbound, eventId })
+  for (let i = 0; i < 2048; i++) await send(String(i))
+  await send('')
+  await send(undefined)
+  await send('0')
+  assert.equal(a.replies.length, 2050)
+  await send('2048')
+  await send('0')
+  assert.equal(a.replies.length, 2052)
+  await router.stop()
+})

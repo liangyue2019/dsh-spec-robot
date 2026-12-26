@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { Alert, Button, Input, Modal, Space, theme } from 'antd'
-import { feedbackForDisplay, reviewAction, reviewItems } from './pipelineView'
+import { feedbackForDisplay, platformLabel, reviewAction, reviewItems } from './pipelineView'
 import type { ReviewAction } from './pipelineView'
 import type { Issue, IssuePipeline } from './types'
 
@@ -22,10 +22,11 @@ export function Feedback({ issue }: { issue: Issue }) {
 export function SourceInfo({ issue }: { issue: Issue }) {
   const { token } = theme.useToken()
   const { reporter, conversation, pipeline } = issue
-  if (!reporter && !conversation && !pipeline?.sessionId && !issue.sourceText) return null
+  if (!reporter && !conversation && !issue.accountId && !pipeline?.sessionId && !issue.sourceText) return null
   return (
     <details style={{ fontSize: 12, color: token.colorTextSecondary, overflowWrap: 'anywhere' }}>
-      <summary style={{ cursor: 'pointer' }}>{conversation?.startsWith('group:') ? 'QQ 群聊 · ' : ''}来源与会话</summary>
+      <summary style={{ cursor: 'pointer' }}>{platformLabel(issue.platform)}{conversation?.startsWith('group:') ? ' 群聊' : ''} · 来源与会话</summary>
+      {issue.accountId && <div>机器人账号：{issue.accountId}</div>}
       {reporter && <div>提交者：{reporter}</div>}
       {conversation && <div>来源：{conversation}</div>}
       {pipeline?.sessionId && <div>分析会话：{pipeline.sessionId}</div>}

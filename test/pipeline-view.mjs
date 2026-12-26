@@ -12,6 +12,8 @@ import {
   briefSummary,
   criterionStatusLabel,
   feedbackForDisplay,
+  filterBoard,
+  platformLabel,
   reviewAction,
   reviewItems,
   panelActions,
@@ -24,6 +26,34 @@ import {
 
 const checks = []
 function check(name, fn) { checks.push([name, fn]) }
+
+check('006 旧问题来源回退 QQ，其他来源及异常值不误标', () => {
+  assert.equal(platformLabel(), 'QQ')
+  assert.equal(platformLabel('qq'), 'QQ')
+  assert.equal(platformLabel('wecom'), '企业微信')
+  assert.equal(platformLabel('feishu'), '飞书')
+  assert.equal(platformLabel('test-b'), 'test-b')
+  assert.equal(platformLabel('  '), '未知来源')
+  assert.equal(platformLabel(null), '未知来源')
+})
+
+check('006 来源与状态组合筛选，按来源统计并可恢复完整倒序列表', () => {
+  const all = [
+    { id: 1, status: 'done' },
+    { id: 2, status: 'open', platform: 'qq' },
+    { id: 3, status: 'done', platform: 'wecom' },
+    { id: 4, status: 'open', platform: 'test-b' },
+  ]
+  const qq = filterBoard(all, 'qq', 'done')
+  assert.deepEqual(qq.platforms, ['qq', 'wecom', 'test-b'])
+  assert.deepEqual(qq.issues.map(i => i.id), [1])
+  assert.deepEqual(qq.counts, { all: 2, done: 1, open: 1, doing: 0, review: 0 })
+  assert.deepEqual(filterBoard(all, 'test-b', 'done').issues, [])
+  assert.deepEqual(filterBoard(all, 'test-b', 'all').issues.map(i => i.id), [4])
+  assert.deepEqual(filterBoard(all, '', 'done').issues.map(i => i.id), [3, 1])
+  assert.deepEqual(filterBoard(all, '', 'all').issues.map(i => i.id), [4, 3, 2, 1])
+  assert.deepEqual(all[0], { id: 1, status: 'done' })
+})
 
 const SPEC = {
   schemaVersion: 1,

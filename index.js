@@ -22,6 +22,7 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Schema from '@deepseek-ai/schemastery'
+import { createChannelRouter } from './channels.js'
 import {
   buildPullRequestBody,
   canStartAnalysis,
@@ -106,6 +107,8 @@ export function resolveDataPaths(env = globalThis.process?.env, home = homedir()
  * 凭据优先级仍是 config > 进程环境变量 > .env（见 resolveConfig）。
  */
 export const Config = Schema.object({
+  qqEnabled: Schema.boolean().default(true).volatile()
+    .description('启用 QQ 消息收发。更改后重载插件生效，不影响问题面板。'),
   appId: Schema.string().default('').volatile()
     .description('QQ 机器人 AppID。留空则依次读取环境变量 QQBOT_APP_ID 与 .env 文件。'),
   clientSecret: Schema.string().role('secret').default('').volatile()
@@ -712,6 +715,7 @@ function resolveConfig(raw) {
   const fileAppId = str(dotenv.values.QQBOT_APP_ID)
   const fileSecret = str(dotenv.values.QQBOT_CLIENT_SECRET)
   return {
+    qqEnabled: config.qqEnabled !== false,
     appId: configAppId || envAppId || fileAppId,
     clientSecret: configSecret || envSecret || fileSecret,
     appIdSource: configAppId ? 'config' : envAppId ? 'env' : fileAppId ? 'dotenv' : 'none',
@@ -878,7 +882,7 @@ class QqApi {
     })
     const data = await response.json()
     if (!data || typeof data.access_token !== 'string' || data.access_token.length === 0) {
-      throw new Error(`获取 access_token 失败：${JSON.stringify(data).slice(0, 300)}`)
+      throw new Error(`QQ 令牌响应无效：HTTP ${response.status}`)
     }
     this.token = data.access_token
     // 官方默认 7200 秒，提前 60 秒过期，避免边界失败。
@@ -910,7 +914,7 @@ class QqApi {
       payload = { raw: text }
     }
     if (!response.ok) {
-      throw new Error(`${init.method ?? 'GET'} ${path} 失败：HTTP ${response.status} ${text.slice(0, 300)}`)
+      throw new Error(`${init.method ?? 'GET'} ${path} 失败：HTTP ${response.status}`)
     }
     return payload
   }
@@ -1158,7 +1162,9 @@ class QqGateway {
     if (typeof WebSocketImpl !== 'function') {
       throw new Error('当前运行时不支持 WebSocket（需要 Node 22+ 全局 WebSocket 或 ws 包）')
     }
+    if (this.stopped) return
     const url = await this.api.gatewayUrl()
+    if (this.stopped) return
     this.state = 'connecting'
     const socket = new WebSocketImpl(url)
     this.socket = socket
@@ -1312,24 +1318,19 @@ export function apply(ctx, rawConfig) {
   ctx.on?.('settings/document-updated', (ns) => {
     if (str(ns) !== settingsNs) return
     config = resolveConfig(rawConfig)
-    log(ctx, 'info', '配置已热更新；appId / clientSecret / issueRoute 的改动需要重载插件')
+    log(ctx, 'info', '配置已热更新；qqEnabled / appId / clientSecret / issueRoute 的改动需要重载插件')
     warnAutoFix()
   })
   warnAutoFix()
-  if (config.appId.length === 0 || config.clientSecret.length === 0) {
-    log(ctx, 'warn', '未配置 appId / clientSecret，插件保持待配置状态（不会连接 QQ）')
-    return
-  }
-  if (typeof fetch !== 'function') {
-    log(ctx, 'error', '当前运行时不支持 fetch，无法访问 QQ OpenAPI')
-    return
-  }
-
-  const api = new QqApi(config, ctx)
+  // 连接身份与启停在重载时切换，不能把新账号的身份写到旧连接收到的问题上。
+  const qqConfig = config
+  const configured = Boolean(qqConfig.appId && qqConfig.clientSecret)
+  const qqUnavailable = !qqConfig.qqEnabled ? 'disabled' : !configured ? 'unconfigured'
+    : typeof fetch !== 'function' ? 'unsupported' : ''
+  if (qqUnavailable) log(ctx, qqUnavailable === 'disabled' ? 'info' : 'warn', `QQ 未连接：${qqUnavailable}；问题服务仍可用`)
+  const api = qqUnavailable ? null : new QqApi(qqConfig, ctx)
   /** conversation -> { handle, lastUsedAt } */
   const sessions = new Map()
-  /** conversation -> Promise，保证同一会话串行处理。 */
-  const queues = new Map()
   /** conversation -> 被动回复序号 */
   const replySeq = new Map()
   /** conversation -> 最近一条入站消息的事件 ID，用于把主动发送也走成被动回复 */
@@ -1337,7 +1338,7 @@ export function apply(ctx, rawConfig) {
   /** sessionId -> conversation */
   const sessionIndex = new Map()
   /** 诊断信息：最近一次失败发生在哪个阶段、错误原文、时间。 */
-  const diagnostics = {
+  const newDiagnostics = () => ({
     lastError: undefined,
     lastErrorPhase: '',
     lastErrorAt: 0,
@@ -1352,7 +1353,8 @@ export function apply(ctx, rawConfig) {
     lastEvent: undefined,
     lastClassifyMs: 0,
     lastVerdict: '',
-  }
+  })
+  const diagnostics = newDiagnostics()
 
   /**
    * 解析这个 Agent 会话要用的模型路由。
@@ -1377,10 +1379,11 @@ export function apply(ctx, rawConfig) {
 
   /**
    * 取或创建一个 Agent 会话。
-   * @param {string} conversation 会话键。
+   * @param {object} message 已绑定来源的消息。
    * @returns {Promise<{ handle: object }>}
    */
-  async function ensureSession(conversation) {
+  async function ensureSession(message) {
+    const conversation = message.routeKey
     const existing = sessions.get(conversation)
     if (existing && ctx.agents.get(existing.handle.agent.id)) {
       existing.lastUsedAt = Date.now()
@@ -1395,9 +1398,9 @@ export function apply(ctx, rawConfig) {
     if (config.workspace) meta.cwd = config.workspace
     if (config.agentPreset) meta.agentPreset = config.agentPreset
     const handle = await ctx.agents.create({ sessionId, meta, agentOptions })
-    const entry = { handle, agentOptions, lastUsedAt: Date.now() }
+    const entry = { handle, agentOptions, lastUsedAt: Date.now(), platform: message.platform, conversation: message.conversation }
     sessions.set(conversation, entry)
-    sessionIndex.set(handle.agent.id, conversation)
+    sessionIndex.set(handle.agent.id, entry)
     await enforceSessionLimit()
     log(ctx, 'info', `已为 ${conversation} 创建 Agent 会话 ${sessionId}（${agentOptions.provider}/${agentOptions.model}）`)
     return entry
@@ -1441,7 +1444,7 @@ export function apply(ctx, rawConfig) {
    * @param {string} prompt 用户消息。
    * @returns {Promise<string>}
    */
-  async function runAgent(entry, prompt) {
+  async function runAgent(entry, prompt, diagnostics) {
     const agent = entry.handle.agent
     const session = agent.session
     const before = session.deriveMessages().length
@@ -1464,7 +1467,7 @@ export function apply(ctx, rawConfig) {
     const reason = turnEnd?.data?.reason
     diagnostics.lastTurnKind = typeof reason?.kind === 'string' ? reason.kind : 'none'
     diagnostics.lastTurnError = reason?.error
-      ? String(reason.error.message ?? JSON.stringify(reason.error))
+      ? '模型执行失败'
       : ''
     diagnostics.lastAssistantCount = assistantEvents
 
@@ -1511,60 +1514,36 @@ export function apply(ctx, rawConfig) {
     replySeq.set(key, seq)
   }
 
-  /**
-   * 串行处理一条入站消息。
-   * @param {object} message 入站消息。
-   */
-  function handleMessage(message) {
-    if (message.kind === 'c2c' && !config.respondToC2C) return
-    if (message.kind === 'group' && config.allowedGroups.length > 0
-      && !config.allowedGroups.includes(message.target)) return
-    if (message.text.length === 0 && message.attachments.length === 0) return
-    if (message.eventId) lastInbound.set(message.conversation, message.eventId)
-    diagnostics.lastEvent = message.raw
-
-    const previous = queues.get(message.conversation) ?? Promise.resolve()
-    const current = previous
-      .catch(() => {})
-      .then(async () => {
-        let phase = 'session'
-        diagnostics.lastMessageAt = Date.now()
-        diagnostics.messagesSeen += 1
-        try {
-          if (config.issueMode) {
-            // 问题模式：先分类，再决定“登记”还是“回默认文本”，不跑聊天 Agent。
-            phase = 'triage'
-            const answer = await triage(message)
-            phase = 'reply'
-            await reply(message, answer)
-            diagnostics.lastReplyAt = Date.now()
-            return
-          }
-          const entry = await ensureSession(message.conversation)
-          phase = 'run'
-          const answer = await runAgent(entry, message.text)
-          diagnostics.runsCompleted += 1
-          phase = 'reply'
-          await reply(message, answer)
-          diagnostics.lastReplyAt = Date.now()
-        } catch (error) {
-          const reason = error instanceof Error ? error.message : String(error)
-          diagnostics.lastError = reason
-          diagnostics.lastErrorPhase = phase
-          diagnostics.lastErrorAt = Date.now()
-          diagnostics.lastErrorConversation = message.conversation
-          log(ctx, 'error', `处理 ${message.conversation} 失败（阶段 ${phase}）：${reason}`)
-          try {
-            await reply(message, `处理失败（${phase}）：${reason}`)
-          } catch {
-            // 二次失败只记录，不再抛出。
-          }
-        }
-      })
-    queues.set(message.conversation, current)
-    current.finally(() => {
-      if (queues.get(message.conversation) === current) queues.delete(message.conversation)
-    })
+  const channelDiagnostics = new WeakMap()
+  async function handleMessage(message, adapter) {
+    if (!channelDiagnostics.has(adapter)) channelDiagnostics.set(adapter, newDiagnostics())
+    const stats = channelDiagnostics.get(adapter)
+    stats.lastEvent = message.raw
+    stats.lastMessageAt = Date.now()
+    stats.messagesSeen++
+    let phase = config.issueMode ? 'triage' : 'session'
+    try {
+      let answer
+      if (config.issueMode) {
+        answer = await triage(message, adapter, stats)
+      } else {
+        const entry = await ensureSession(message)
+        phase = 'run'
+        answer = await runAgent(entry, message.text, stats)
+        stats.runsCompleted++
+      }
+      phase = 'reply'
+      await adapter.reply(message, answer)
+      stats.lastReplyAt = Date.now()
+    } catch (error) {
+      // 不把平台 SDK 错误原文（可能含请求头）回传到群或状态工具。
+      stats.lastError = error instanceof TypeError ? '数据或网络异常' : '操作未完成'
+      stats.lastErrorPhase = phase
+      stats.lastErrorAt = Date.now()
+      stats.lastErrorConversation = message.conversation
+      log(ctx, 'error', `${adapter.platform} 处理失败（${phase}）：${stats.lastError}`)
+      if (phase !== 'reply') await adapter.reply(message, `处理失败（${phase}），请联系管理员。`)
+    }
   }
 
   /** 问题库文件路径：默认放在 DSH_HOME/dsh-spec-robot 下，避免污染工作区。 */
@@ -1647,14 +1626,14 @@ export function apply(ctx, rawConfig) {
    * @param {Array<object>} attachments 附件列表。
    * @returns {Promise<Array<object>>}
    */
-  async function saveAttachments(issueId, attachments) {
+  async function saveAttachments(issueId, attachments, adapter) {
     if (!Array.isArray(attachments) || attachments.length === 0) return []
     const dir = join(mediaRoot(), String(issueId))
     mkdirSync(dir, { recursive: true })
     const saved = []
     for (const [index, attachment] of attachments.entries()) {
       try {
-        const { bytes, contentType } = await api.download(attachment.url)
+        const { bytes, contentType } = await adapter.download(attachment.url)
         const name = `${index + 1}${extensionOf(contentType || attachment.contentType, attachment.filename)}`
         writeFileSync(join(dir, name), bytes)
         saved.push({
@@ -1666,8 +1645,7 @@ export function apply(ctx, rawConfig) {
           bytes: bytes.length,
         })
       } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error)
-        log(ctx, 'warn', `保存附件失败（问题 #${issueId} 第 ${index + 1} 个）：${reason}`)
+        log(ctx, 'warn', `${adapter.platform} 附件下载或写入失败（问题 #${issueId} 第 ${index + 1} 个）`)
       }
     }
     return saved
@@ -1722,7 +1700,7 @@ export function apply(ctx, rawConfig) {
     if (!llm || typeof llm.stream !== 'function' || !route) return heuristicVerdict(text)
 
     const prompt = [
-      '判断下面这条来自 QQ 群的消息，是否属于需要登记到问题面板的事项。',
+      '判断下面这条用户消息，是否属于需要登记到问题面板的事项。',
       `可登记的类型：${config.issueKinds.join('、')}。bug=缺陷或异常，optimization=优化建议或需求。`,
       '聊天、问候、道谢、无信息量的内容、单纯咨询用法，都不算需要登记的问题。',
       '若消息强调「问题/异常/失败/报错/不对」或附带截图说明现象，倾向判为 bug，而不是优化建议。',
@@ -1773,7 +1751,7 @@ export function apply(ctx, rawConfig) {
    * @param {object} message 入站消息。
    * @returns {Promise<string>}
    */
-  async function triage(message) {
+  async function triage(message, adapter, diagnostics) {
     // 纯图片消息也要能登记，用占位文本喂给分类器。
     const quoted = message.quote?.text
     const promptText = message.text.length > 0
@@ -1803,15 +1781,18 @@ export function apply(ctx, rawConfig) {
       severity,
       title: str(verdict.title) || promptText.slice(0, 30),
       summary: str(verdict.summary),
+      platform: message.platform,
+      accountId: message.accountId,
       conversation: message.conversation,
       reporter: message.sender,
       sourceText: promptText.slice(0, 2000),
-      qqMsgId: message.eventId || '',
+      messageId: message.eventId || '',
+      ...(message.platform === 'qq' ? { qqMsgId: message.eventId || '' } : {}),
       quote: message.quote ?? null,
       media: [],
     })
     if (message.attachments.length > 0) {
-      const saved = await saveAttachments(issue.id, message.attachments)
+      const saved = await saveAttachments(issue.id, message.attachments, adapter)
       if (saved.length > 0) patchIssue(issue.id, { media: saved })
     }
     enqueueAutoAnalysis(issue)
@@ -4517,7 +4498,33 @@ export function apply(ctx, rawConfig) {
   })
   void syncPrStates()
 
-  const gateway = new QqGateway({ api, config, ctx, onMessage: handleMessage })
+  let gateway
+  const qq = {
+    platform: 'qq', accountId: qqConfig.appId,
+    allows: message => message.kind === 'c2c' ? config.respondToC2C
+      : config.allowedGroups.length === 0 || config.allowedGroups.includes(message.target),
+    start(receive) {
+      gateway = new QqGateway({ api, config: qqConfig, ctx, onMessage: receive })
+      gateway.start()
+    },
+    stop: () => gateway?.stop(),
+    download: url => api.download(url),
+    reply,
+  }
+  channelDiagnostics.set(qq, diagnostics)
+  const adapters = api ? [qq] : []
+  if (Array.isArray(ctx.__qqbotTestHooks?.adapters)) adapters.push(...ctx.__qqbotTestHooks.adapters)
+  const router = createChannelRouter({
+    adapters,
+    processMessage(message, adapter) {
+      if (!message.text && !message.attachments?.length) return
+      if (adapter === qq) lastInbound.set(message.conversation, message.eventId)
+      return handleMessage(message, adapter)
+    },
+    onError(adapter, phase) {
+      log(ctx, 'error', `${adapter.platform} 渠道操作失败：${phase}`)
+    },
+  })
 
   if (config.enableTools) {
     ctx.tools.register({
@@ -4555,12 +4562,16 @@ export function apply(ctx, rawConfig) {
       async execute(args, exec) {
         const text = typeof args?.text === 'string' ? args.text : ''
         if (text.trim().length === 0) throw new Error('text 不能为空')
-        const conversation = str(args?.conversation) || sessionIndex.get(exec?.agent?.id) || ''
+        if (!api) return { ok: false, note: `QQ 渠道不可用：${qqUnavailable}` }
+        const origin = sessionIndex.get(exec?.agent?.id)
+        if (origin && origin.platform !== 'qq') return { ok: false, note: '不能跨渠道发送' }
+        const conversation = str(args?.conversation) || origin?.conversation || ''
         if (conversation.length === 0) {
           return { ok: false, note: '当前会话没有可用的 QQ 目标，请显式传 conversation' }
         }
         const [kind, target] = conversation.split(':')
-        if (!target) return { ok: false, note: `无法解析会话键 ${conversation}` }
+        if (!target || !['group', 'c2c'].includes(kind)) return { ok: false, note: '无法解析 QQ 会话键' }
+        if (origin && origin.conversation !== conversation) return { ok: false, note: '不能跨会话发送' }
         const chunks = splitForQq(text, config.maxReplyChars)
         // 能拿到最近一条入站消息 ID 时按被动回复发，否则是主动消息（受平台配额限制）。
         const msgId = lastInbound.get(conversation)
@@ -4583,7 +4594,7 @@ export function apply(ctx, rawConfig) {
 
     ctx.tools.register({
       name: 'spec_robot_issues',
-      description: '读取 QQ 群问题面板里登记的条目，或把某条问题标为处理中/已完成。',
+      description: '读取问题面板里登记的条目，或把某条问题标为处理中/已完成。',
       parameters: {
         type: 'object',
         properties: {
@@ -5120,18 +5131,18 @@ export function apply(ctx, rawConfig) {
       },
       execute() {
         return Promise.resolve({
-          configured: config.appId.length > 0 && config.clientSecret.length > 0,
-          sessions: sessions.size,
+          configured,
+          sessions: [...sessions.values()].filter(s => s.platform === 'qq').length,
           maxSessions: config.maxSessions,
-          conversations: [...sessions.keys()].join(', '),
-          appIdSource: config.appIdSource,
-          secretSource: config.secretSource,
-          appIdHint: maskId(config.appId),
+          conversations: [...sessions.values()].filter(s => s.platform === 'qq').map(s => s.conversation).join(', '),
+          appIdSource: qqConfig.appIdSource,
+          secretSource: qqConfig.secretSource,
+          appIdHint: maskId(qqConfig.appId),
           envAvailable: config.envAvailable,
           dotenvPath: config.dotenvPath,
           dotenvFound: config.dotenvFound,
-          gateway: gateway.state,
-          bot: gateway.botName,
+          gateway: qqUnavailable || gateway?.state || 'idle',
+          bot: gateway?.botName ?? '',
           lastError: diagnostics.lastError ?? '',
           lastErrorPhase: diagnostics.lastErrorPhase,
           lastErrorAt: diagnostics.lastErrorAt,
@@ -5159,15 +5170,13 @@ export function apply(ctx, rawConfig) {
 
   ctx.effect(() => () => {
     if (reaper !== undefined) clearInterval(reaper)
-    gateway.stop()
+    void router.stop()
     for (const entry of sessions.values()) {
       entry.handle.dispose().catch(() => {})
     }
     sessions.clear()
     sessionIndex.clear()
-    queues.clear()
   })
 
-  gateway.start()
-  log(ctx, 'info', `QQ 机器人已启动（intents=${config.intents}, preset=${config.agentPreset ?? '默认'}）`)
+  void router.start()
 }

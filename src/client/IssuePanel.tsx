@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useState } from 'react'
-import { Alert, Button, Card, Empty, Image, Segmented, Space, Spin, Tag, theme } from 'antd'
+import { Alert, Button, Card, Empty, Image, Segmented, Select, Space, Spin, Tag, theme } from 'antd'
 import { Feedback, ReviewDialog, SourceInfo } from './Review'
 import type { ReviewAction } from './pipelineView'
 import { SettingOutlined } from '@ant-design/icons'
@@ -7,6 +7,8 @@ import SettingsDrawer from './SettingsDrawer'
 import { SpecChangesBlock, SpecChangesDrawer } from './SpecChanges'
 import {
   briefSummary,
+  filterBoard,
+  platformLabel,
   panelActions,
   reviewAction,
   reviewItems,
@@ -477,6 +479,7 @@ function IssueCard({ issue, autofixReady, busyKind, onAnalyze, onReview, onPubli
       title={(
         <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
           <Muted>#{issue.id}</Muted>
+          <Tag style={{ maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{platformLabel(issue.platform)}</Tag>
           <Tag color={kind.color} style={{ marginInlineEnd: 0 }}>{kind.label}</Tag>
           {issue.kind === 'bug' && severity ? (
             <Tag color={severity.color} style={{ marginInlineEnd: 0 }}>{severity.label}</Tag>
@@ -576,6 +579,7 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [filter, setFilter] = useState<Filter>('all')
+  const [platform, setPlatform] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [busy, setBusy] = useState<{ id: number; kind: 'analyze' | 'fix' | 'publish' | 'publish-confirm' } | null>(null)
 
@@ -604,17 +608,9 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
     }
   }, [load])
 
-  const issues = useMemo(() => {
-    const all = Array.isArray(board?.issues) ? [...board.issues].reverse() : []
-    return filter === 'all' ? all : all.filter((issue) => issue.status === filter)
-  }, [board, filter])
-
-  const counts = useMemo(() => {
-    const source = Array.isArray(board?.issues) ? board.issues : []
-    const result: Record<Filter, number> = { all: source.length, open: 0, doing: 0, review: 0, done: 0 }
-    for (const issue of source) result[issue.status] += 1
-    return result
-  }, [board])
+  const { platforms, counts, issues } = useMemo(() => (
+    filterBoard(Array.isArray(board?.issues) ? board.issues : [], platform, filter)
+  ), [board, platform, filter])
 
   const segments = FILTERS.map((value) => ({
     value,
@@ -658,6 +654,17 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
         <span style={{ fontSize: 15, fontWeight: 600, color: INK }}>问题面板</span>
         <Muted>共 {counts.all} 条</Muted>
+        <Select
+          size="small"
+          aria-label="筛选问题来源"
+          style={{ width: 116 }}
+          value={platform}
+          onChange={setPlatform}
+          options={[
+            { value: '', label: '全部来源' },
+            ...platforms.map(value => ({ value, label: platformLabel(value) })),
+          ]}
+        />
         <span style={{ flex: 1 }} />
         <Button size="small" onClick={() => void load()} loading={loading}>刷新</Button>
         <Button
@@ -683,7 +690,7 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
         {error && <Alert type="error" showIcon message="操作或加载失败" description={error} />}
         {board === null && error ? null : board === null ? (
           <div style={{ padding: 24, textAlign: 'center' }}><Spin /></div>
-        ) : counts.all === 0 ? (
+        ) : platforms.length === 0 ? (
           <Empty
             description={
               <span>
@@ -694,7 +701,9 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
             }
           />
         ) : issues.length === 0 ? (
-          <Empty description={`没有「${filter === 'all' ? '全部' : STATUS_META[filter].label}」状态的问题`} />
+          <Empty description="没有符合当前来源和状态的问题">
+            <Button size="small" onClick={() => { setPlatform(''); setFilter('all') }}>清除筛选</Button>
+          </Empty>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {issues.map((issue) => (

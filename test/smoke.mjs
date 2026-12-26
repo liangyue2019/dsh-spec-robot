@@ -117,12 +117,82 @@ check('运行数据统一放在 DSH_HOME/dsh-spec-robot 下', async () => {
   assert(fallback.root === join(userHome, '.dsh', 'dsh-spec-robot'), `DSH_HOME 缺省时回退异常：${fallback.root}`)
 })
 
-check('未配置凭证时只告警、不注册工具', () => {
+check('006 未配置 QQ 时保留问题服务、告警且拒绝发送', async () => {
   const ctx = makeContext()
   apply(ctx, {})
-  assert(ctx.registered.length === 0, `不应注册工具，实际 ${ctx.registered.length} 个`)
+  assert.ok(ctx.registered.some(tool => tool.name === 'spec_robot_issues'))
+  const tool = name => ctx.registered.find(item => item.name === name)
+  assert.equal((await tool('spec_robot_qq_status').execute()).gateway, 'unconfigured')
+  assert.equal((await tool('spec_robot_qq_send').execute({ text: 'test', conversation: 'group:a' })).ok, false)
   assert(ctx.logs.some(([level]) => level === 'warn'), '应有一条告警')
   ctx.disposeAll()
+})
+
+check('006 停用已配置 QQ 仍可读取旧库，双渠道同号各登记回复一次', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'channels-'))
+  const issueStorePath = join(dir, 'issues.json')
+  const ctx = makeContext()
+  const replies = []
+  const adapters = ['first', 'second'].map(platform => ({
+    platform, accountId: 'bot', allows: () => true,
+    start(receive) { this.receive = receive }, stop() {},
+    reply(message, text) { replies.push([platform, message.platform, text]) },
+  }))
+  ctx.__qqbotTestHooks = { adapters }
+  try {
+    const old = { id: 1, title: '旧问题', media: [{ url: '/dsh-spec-robot/media/1/1.png' }] }
+    writeFileSync(issueStorePath, JSON.stringify({ nextId: 2, issues: [old] }))
+    apply(ctx, { qqEnabled: false, appId: 'test', clientSecret: 'fixture', issueStorePath })
+    const tool = name => ctx.registered.find(item => item.name === name)
+    assert.equal((await tool('spec_robot_qq_status').execute()).gateway, 'disabled')
+    assert.equal((await tool('spec_robot_issues').execute({ action: 'list' })).count, 1)
+    const msg = { kind: 'group', target: 'x', conversation: 'group:x', eventId: '123', text: '登录报错，页面崩溃', attachments: [], sender: 'u' }
+    await Promise.all(adapters.flatMap(adapter => [adapter.receive(msg), adapter.receive(msg)]))
+    const { issues } = JSON.parse(readFileSync(issueStorePath, 'utf8'))
+    assert.deepEqual(issues[0], old)
+    assert.deepEqual(issues.slice(1).map(i => i.platform).sort(), ['first', 'second'])
+    assert.ok(issues.slice(1).every(i => i.accountId === 'bot' && i.conversation === 'group:x' && !i.qqMsgId))
+    assert.deepEqual(replies.map(([p]) => p).sort(), ['first', 'second'])
+    assert.ok(replies.every(([p, source, text]) => p === source && text.includes('已登记')))
+    assert.equal((await tool('spec_robot_qq_status').execute()).messagesSeen, 0)
+  } finally { ctx.disposeAll(); removeTempDir(dir) }
+})
+
+check('006 原 QQ 配置经模拟网关收发，遵守群白名单并保留旧消息字段', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qq-routing-'))
+  const issueStorePath = join(dir, 'issues.json')
+  const ctx = makeContext()
+  const { WebSocket, fetch } = globalThis
+  let socket
+  const sent = []
+  try {
+    globalThis.WebSocket = class extends EventTarget {
+      constructor() { super(); socket = this }
+      close() { this.dispatchEvent(new Event('close')) }
+    }
+    globalThis.fetch = async (url, init) => {
+      if (url.endsWith('/gateway/bot')) return Response.json({ url: 'wss://offline.invalid' })
+      if (!url.endsWith('/messages')) return Response.json({ access_token: 'offline' })
+      sent.push([url, JSON.parse(init.body)])
+      return Response.json({})
+    }
+    apply(ctx, { appId: 'old', clientSecret: 'fixture', allowedGroups: ['ok'], issueStorePath })
+    await new Promise(resolve => setImmediate(resolve))
+    for (const group_openid of ['no', 'ok', 'ok']) {
+      const d = { group_openid, content: '登录报错，页面崩溃', id: 'm1' }
+      socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ op: 0, t: 'GROUP_AT_MESSAGE_CREATE', d }) }))
+    }
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(sent.length, 1)
+    assert.ok(sent[0][0].endsWith('/v2/groups/ok/messages'))
+    assert.equal(sent[0][1].msg_id, 'm1')
+    const { issues } = JSON.parse(readFileSync(issueStorePath, 'utf8'))
+    assert.deepEqual(issues.map(i => [i.platform, i.accountId, i.conversation, i.qqMsgId]), [['qq', 'old', 'group:ok', 'm1']])
+  } finally {
+    ctx.disposeAll()
+    Object.assign(globalThis, { WebSocket, fetch })
+    removeTempDir(dir)
+  }
 })
 
 check('配置凭证后仅注册六个新命名工具', () => {

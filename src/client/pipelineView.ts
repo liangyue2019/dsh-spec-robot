@@ -4,7 +4,38 @@
  * `panelActions` 严格对应 `contracts/http-routes.md` §5 的按钮门禁表；
  * Host 端的 `startAnalysis/startFix/publishFix` 仍是最终守门。
  */
-import type { Issue, IssuePipeline } from './types'
+import type { Issue, IssuePipeline, IssueStatus } from './types'
+
+function platformKey(platform?: string): string {
+  if (platform === undefined) return 'qq'
+  return typeof platform === 'string' && platform.trim() ? platform.trim() : '未知来源'
+}
+
+export function platformLabel(platform?: string): string {
+  const key = platformKey(platform)
+  switch (key) {
+    case 'qq': return 'QQ'
+    case 'wecom': return '企业微信'
+    case 'feishu': return '飞书'
+    default: return key
+  }
+}
+
+/** 来源选项取自完整列表，状态计数仅取所选来源；不改写接口返回的记录。 */
+export function filterBoard(all: readonly Issue[], platform: string, status: IssueStatus | 'all') {
+  const platforms = new Set<string>()
+  const counts = { all: 0, open: 0, doing: 0, review: 0, done: 0 }
+  const issues: Issue[] = []
+  for (const issue of all) {
+    const key = platformKey(issue.platform)
+    platforms.add(key)
+    if (platform && key !== platform) continue
+    counts.all++
+    counts[issue.status]++
+    if (status === 'all' || issue.status === status) issues.push(issue)
+  }
+  return { platforms: [...platforms], counts, issues: issues.reverse() }
+}
 
 export function reviewItems(items: unknown): string[] {
   return Array.isArray(items) ? items.flatMap(item => typeof item === 'string' && item.trim() ? [item.trim()] : []) : []
