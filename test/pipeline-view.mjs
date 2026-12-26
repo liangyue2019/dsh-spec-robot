@@ -22,13 +22,24 @@ import {
   specChangesForDisplay,
   verificationIsCurrent,
   verificationVerdictLabel,
-  wecomStatusLabel,
+  channelStatuses,
 } from '../src/client/pipelineView.ts'
 
 const checks = []
 function check(name, fn) { checks.push([name, fn]) }
 
+check('008 企微与飞书状态独立展示，停用不展示，未知状态不回显错误', () => {
+  assert.deepEqual(channelStatuses(null), [])
+  assert.deepEqual(channelStatuses({ wecomStatus: 'disabled', feishuStatus: 'disabled' }), [])
+  assert.deepEqual(channelStatuses({ feishuStatus: 'ready' }), [{ label: '飞书：已连接', ready: true }])
+  assert.deepEqual(channelStatuses({ wecomStatus: 'ready', feishuStatus: 'unconfigured' }), [
+    { label: '企业微信：已连接', ready: true }, { label: '飞书：待配置', ready: false },
+  ])
+  assert.deepEqual(channelStatuses({ feishuStatus: 'unexpected raw error' }), [{ label: '飞书：状态未知', ready: false }])
+})
+
 check('007 仅启用的企微显示受控状态，不展示原始错误内容', () => {
+  const wecomStatusLabel = wecomStatus => channelStatuses({ wecomStatus })[0]?.label.replace('企业微信：', '') ?? ''
   assert.equal(wecomStatusLabel(undefined), '')
   assert.equal(wecomStatusLabel('disabled'), '')
   assert.equal(wecomStatusLabel('unconfigured'), '待配置')

@@ -1,0 +1,93 @@
+import * as Lark from '@larksuiteoapi/node-sdk'
+import { downloadFeishuImage, parseFeishuMessage } from './feishuMessage.js'
+
+const quiet = { error() {}, warn() {}, info() {}, debug() {}, trace() {} }
+const replyContext = Symbol('feishu.reply')
+
+// 留出外层 JSON 和转义的空间；仅发送一条对原消息的回复。
+function replyContent(text) {
+  const body = text?.trim() || '（未生成文本回复）'
+  let bytes = 0
+  let end = 0
+  for (const char of body) {
+    bytes += Buffer.byteLength(JSON.stringify(char)) - 2
+    if (bytes > 28 * 1024) return JSON.stringify({ text: body.slice(0, end) + '…（已截断）' })
+    end += char.length
+  }
+  return JSON.stringify({ text: body })
+}
+
+export function createFeishuAdapter({ appId, appSecret, allowedGroups = [], respondToC2C = false,
+  sdk = Lark, onStatus = () => {} }) {
+  const groups = new Set(allowedGroups)
+  let active
+  return {
+    platform: 'feishu', accountId: appId,
+    allows(message) {
+      if (message.kind === 'c2c') return respondToC2C === true
+      return message.kind === 'group' && (!groups.size || groups.has(message.target))
+    },
+    async start(receive) {
+      if (active) return
+      const run = { id: Symbol('feishu.connection') }
+      active = run
+      const status = state => { if (active === run) onStatus(state) }
+      status('connecting')
+      try {
+        const options = { appId, appSecret, logger: quiet }
+        run.client = new sdk.Client(options)
+        const info = await run.client.request({ method: 'GET', url: '/open-apis/bot/v3/info', timeout: 15000 })
+        if (active !== run) return
+        const openId = info?.bot?.open_id
+        if (info?.code || typeof openId !== 'string' || !openId.trim()) throw new Error()
+        const eventDispatcher = new sdk.EventDispatcher({ logger: quiet })
+        eventDispatcher.register({
+          'im.message.receive_v1': event => {
+            if (active !== run || (event?.app_id && event.app_id !== appId)) return
+            // SDK 等待事件回调再确认收件；分类、排队和媒体下载必须在确认之后执行。
+            setImmediate(async () => {
+              if (active !== run) return
+              try {
+                const message = parseFeishuMessage(event, openId)
+                if (!message) return
+                message[replyContext] = { id: run.id, messageId: message.eventId }
+                await receive(message)
+              } catch { status('error') }
+            })
+          },
+        })
+        run.ws = new sdk.WSClient({ ...options, autoReconnect: true,
+          onReady: () => status('ready'), onReconnecting: () => status('reconnecting'),
+          onReconnected: () => status('ready'), onError: () => status('error'),
+        })
+        await run.ws.start({ eventDispatcher })
+      } catch {
+        if (active !== run) return
+        active = undefined
+        onStatus('error')
+        run.ws?.close({ force: true })
+        throw new Error('飞书身份查询或长连接启动失败')
+      }
+    },
+    stop() {
+      const run = active
+      active = undefined
+      try { run?.ws?.close({ force: true }) } finally { onStatus('stopped') }
+    },
+    async download(attachment) {
+      if (!active) throw new Error('飞书连接已停止')
+      return downloadFeishuImage(active.client, attachment)
+    },
+    async reply(message, text) {
+      const context = message[replyContext]
+      if (!active || context?.id !== active.id) throw new Error('飞书原会话已失效')
+      try {
+        const result = await active.client.im.v1.message.reply({
+          path: { message_id: context.messageId },
+          data: { msg_type: 'text', content: replyContent(text) },
+        })
+        if (result?.code || !result?.data?.message_id) throw new Error()
+      } catch { throw new Error('飞书原消息回复失败') }
+    },
+  }
+}

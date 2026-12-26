@@ -117,17 +117,17 @@ check('运行数据统一放在 DSH_HOME/dsh-spec-robot 下', async () => {
   assert(fallback.root === join(userHome, '.dsh', 'dsh-spec-robot'), `DSH_HOME 缺省时回退异常：${fallback.root}`)
 })
 
-async function withWecomFixture(run) {
-  const dir = mkdtempSync(join(tmpdir(), 'spec-robot-wecom-'))
+async function withChannelFixture(run) {
+  const dir = mkdtempSync(join(tmpdir(), 'spec-robot-channels-'))
   const { EventEmitter } = await import('node:events')
-  const keys = ['DSH_HOME', 'QQBOT_DOTENV', 'WECOM_BOT_ID', 'WECOM_SECRET']
+  const { Readable } = await import('node:stream')
+  const keys = ['DSH_HOME', 'QQBOT_DOTENV', 'WECOM_BOT_ID', 'WECOM_SECRET', 'FEISHU_APP_ID', 'FEISHU_APP_SECRET']
   const previous = keys.map(key => process.env[key])
   const contexts = []
   try {
     process.env.DSH_HOME = dir
     process.env.QQBOT_DOTENV = join(dir, '.env')
-    delete process.env.WECOM_BOT_ID
-    delete process.env.WECOM_SECRET
+    for (const key of keys.slice(2)) delete process.env[key]
     await run((options = {}, download) => {
       const routes = new Map()
       const ctx = makeContext()
@@ -141,6 +141,30 @@ async function withWecomFixture(run) {
         media: url => routes.get('/dsh-spec-robot/media')(new Request(`http://localhost${url}`)),
       }
       ctx.__qqbotTestHooks = {
+        feishuSdk: {
+          Client: class {
+            constructor(config) { fixture.feishuConfig = config }
+            async request() { return { code: 0, bot: { open_id: 'ou_bot' } } }
+            im = { v1: {
+              message: { async reply({ path, data }) {
+                fixture.replies.push([path.message_id, JSON.parse(data.content).text])
+                return { code: 0, data: { message_id: 'om_reply' } }
+              } },
+              messageResource: { async get({ path }) {
+                if (path.file_key !== 'img_valid') throw new Error('img_failed')
+                return { getReadableStream: () => Readable.from([Buffer.from('89504e470d0a1a0a00000000', 'hex')]) }
+              } },
+            } }
+          },
+          EventDispatcher: class {
+            register(handlers) { fixture.receive = handlers['im.message.receive_v1']; return this }
+          },
+          WSClient: class {
+            constructor(config) { this.config = config }
+            async start() { this.config.onReady() }
+            close() { fixture.feishuStopped = true }
+          },
+        },
         wecomDownload: download,
         wecomClient: class extends EventEmitter {
           constructor(config) { super(); this.config = config; fixture.client = this }
@@ -165,7 +189,51 @@ async function withWecomFixture(run) {
   }
 }
 
-check('007 企微默认关闭、缺凭据不连接、配置逐字段回退且状态不泄密', () => withWecomFixture(async start => {
+check('008 飞书独立启停、缺凭据待配置，配置与环境逐字段覆盖文件', () => withChannelFixture(async start => {
+  assert.equal((await start().board()).feishuStatus, 'disabled')
+  assert.equal((await start({ feishuEnabled: true }).board()).feishuStatus, 'unconfigured')
+  writeFileSync(process.env.QQBOT_DOTENV, 'FEISHU_APP_ID=cli_file\nFEISHU_APP_SECRET=file-fixture')
+  const file = start({ feishuEnabled: true })
+  process.env.FEISHU_APP_SECRET = 'env-fixture'
+  const env = start({ feishuEnabled: true, feishuAppId: 'cli_config' })
+  process.env.FEISHU_APP_ID = 'cli_env'
+  const config = start({ feishuEnabled: true, feishuAppSecret: 'config-fixture' })
+  await new Promise(resolve => setImmediate(resolve))
+  for (const [f, id, secret] of [[file, 'cli_file', 'file'], [env, 'cli_config', 'env'], [config, 'cli_env', 'config']]) {
+    assert.equal(f.feishuConfig.appId, id)
+    assert.equal(f.feishuConfig.appSecret, `${secret}-fixture`)
+    const board = await f.board()
+    assert.equal(board.feishuStatus, 'ready')
+    assert.doesNotMatch(JSON.stringify([board, f.ctx.logs]), /-fixture/)
+    f.ctx.disposeAll()
+    assert.ok(f.feishuStopped)
+  }
+}))
+
+check('008 飞书同号重推仅回复一次，富文本截图可读，纯图失败保留反馈', () => withChannelFixture(async start => {
+  const f = start({ feishuEnabled: true, feishuAppId: 'cli_test', feishuAppSecret: 'offline-fixture',
+    feishuAllowedGroups: ['oc_group'], feishuRespondToC2C: true })
+  await new Promise(resolve => setImmediate(resolve))
+  const event = { app_id: 'cli_test', sender: { sender_type: 'user', sender_id: { open_id: 'ou_user' } },
+    message: { message_id: 'om_group', chat_type: 'group', chat_id: 'oc_group', message_type: 'post',
+      mentions: [{ key: '@_user_1', id: { open_id: 'ou_bot' } }],
+      content: JSON.stringify({ title: '登录报错', content: [[{ tag: 'at', user_id: '@_user_1' }, { tag: 'img', image_key: 'img_valid' }]] }) } }
+  for (let i = 0; i < 2; i++) await f.receive(event)
+  await f.receive({ ...event, message: { message_id: 'om_private', chat_type: 'p2p', chat_id: 'oc_private',
+    message_type: 'image', content: JSON.stringify({ image_key: 'img_failed' }) } })
+  await new Promise(resolve => setImmediate(resolve))
+  const { issues } = await f.board()
+  assert.equal(issues.length, 2)
+  assert.ok(issues.every(i => i.platform === 'feishu' && i.accountId === 'cli_test' && i.reporter === 'ou_user'))
+  const media = issues.find(i => i.conversation === 'group:oc_group').media[0]
+  assert.equal((await (await f.media(media.url)).arrayBuffer()).byteLength, 12)
+  assert.deepEqual(f.replies.map(([id]) => id).sort(), ['om_group', 'om_private'])
+  assert.ok(!f.ctx.logs.some(([level]) => level === 'error'))
+  assert.match(f.replies.find(([id]) => id === 'om_private')[1], /图片.*失败/)
+  assert.doesNotMatch(JSON.stringify([issues, f.ctx.logs, f.replies]), /img_valid|img_failed|offline-fixture/)
+}))
+
+check('007 企微默认关闭、缺凭据不连接、配置逐字段回退且状态不泄密', () => withChannelFixture(async start => {
   const off = start()
   assert.equal((await off.board()).wecomStatus, 'disabled')
   const empty = start({ wecomEnabled: true })
@@ -193,7 +261,7 @@ check('007 企微默认关闭、缺凭据不连接、配置逐字段回退且状
   }
 }))
 
-check('007 无 QQ 时群聊与私聊同号各登记一次，图片受控保存，失败回执无敏感材料', () => withWecomFixture(async start => {
+check('007 无 QQ 时群聊与私聊同号各登记一次，图片受控保存，失败回执无敏感材料', () => withChannelFixture(async start => {
   const fixture = start({ wecomEnabled: true, wecomBotId: 'bot', wecomSecret: 'test-secret',
     wecomAllowedGroups: ['g'], wecomRespondToC2C: true }, async ({ aeskey }) => {
     if (aeskey !== 'key-ok') throw new Error('key-failed')

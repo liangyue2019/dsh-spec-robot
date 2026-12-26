@@ -3,7 +3,7 @@
   "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "DSH Spec Robot: spec-driven issue triage, code fixes, independent verification and draft PRs in DeepSeek Harness. Supports QQ and WeCom.",
+  "description": "DSH Spec Robot: spec-driven issue triage, code fixes, independent verification and draft PRs in DeepSeek Harness. Supports QQ, WeCom and Feishu.",
   "exports": {
     ".": "./index.js",
     "./client": "./dist/client.js",
@@ -13,6 +13,8 @@
   "files": [
     "index.js",
     "channels.js",
+    "feishu.js",
+    "feishuMessage.js",
     "wecom.js",
     "wecomMedia.js",
     "pipelineModel.js",
@@ -26,7 +28,7 @@
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node --test test/channels.mjs test/wecom.mjs test/wecom-media.mjs && node test/smoke.mjs && node test/settings-model.mjs && node test/pipeline-model.mjs && node test/pipeline-view.mjs"
+    "test": "node --test test/channels.mjs test/wecom.mjs test/wecom-media.mjs test/feishu.mjs test/feishu-message.mjs && node test/smoke.mjs && node test/settings-model.mjs && node test/pipeline-model.mjs && node test/pipeline-view.mjs"
   },
   "dsh": {
     "bundle": {
@@ -55,6 +57,7 @@
   "dependencies": {
     "@ant-design/icons": "^5.6.1",
     "@deepseek-ai/schemastery": "3.19.0",
+    "@larksuiteoapi/node-sdk": "1.78.0",
     "@wecom/aibot-node-sdk": "1.0.7"
   }
 }

@@ -8,6 +8,22 @@ DSH Spec Robot 通过 DSH 设置页提供常用配置，也可以在 profile 的
 - **Profile 覆盖**：在 `$DSH_HOME/profiles/<profile>/cordis.patch.yml` 中配置 `id: dsh-spec-robot` 的 `config`。该行的 `config` 是整体替换，写入时需要保留所有需要的字段。
 - 保存后，部分字段即时生效；标注需要重载的字段、以及未在设置页显示的字段，需要重载插件（禁用再启用，或重启 DSH）。修改 `.env` 和进程环境变量后也需要重载插件。
 
+## 飞书（008）
+
+使用中国区企业自建应用机器人，保存后重载。配置 > 进程环境 > 下述 `.env`，按字段取值。在表单填写密钥会明文写入 profile，建议用环境变量或受保护的 `.env`。
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `feishuEnabled` | false | 启用飞书，可单独运行 |
+| `feishuAppId` | 空 | App ID，回退 `FEISHU_APP_ID` |
+| `feishuAppSecret` | 空 | App Secret，回退 `FEISHU_APP_SECRET` |
+| `feishuAllowedGroups` | [] | 每行一个 chat_id，留空不限群，群消息仍需提及本机器人 |
+| `feishuRespondToC2C` | false | 允许用户单聊 |
+
+参考[应用配置说明](https://open.feishu.cn/document/develop-an-echo-bot/faq)：开启机器人并申请群聊提及 `im:message.group_at_msg:readonly`、发送回复 `im:message:send_as_bot`；单聊另需 `im:message.p2p_msg:readonly`。如需读取截图，按[消息资源接口](https://open.feishu.cn/document/server-docs/im-v1/message/get-2)申请适用的读取权限（如 `im:message:readonly`），先核对授权范围。无需主动申请全部群聊消息。保持插件运行，订阅长连接 `im.message.receive_v1`，完成发布与可见范围设置。
+
+面板已连接不代表权限或事件订阅已生效。无回复时检查应用版本、群成员、白名单、是否 @本机器人、私聊开关及是否有其他实例分流。支持文本、图片和富文本；按消息读取前 5 张图片，每张上限 10 MiB。下载失败会保留已登记的问题并提示；聊天模式只接收文本。事件先确认再异步处理，队列仅在内存中，停止插件前请等待在途任务结束。
+
 ## 企业微信（007）
 
 智能机器人 API 长连接，群内 @ 或获准私聊；以下项目保存后都需重载。启用后在问题面板查看连接状态。认证失败请核对机器人类型、凭据及是否有其他实例使用同一个 BotID。

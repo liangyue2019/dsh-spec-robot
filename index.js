@@ -25,6 +25,7 @@ import Schema from '@deepseek-ai/schemastery'
 import { createChannelRouter } from './channels.js'
 import { createWecomAdapter } from './wecom.js'
 import { downloadWecomImage } from './wecomMedia.js'
+import { createFeishuAdapter } from './feishu.js'
 import {
   buildPullRequestBody,
   canStartAnalysis,
@@ -109,6 +110,11 @@ export function resolveDataPaths(env = globalThis.process?.env, home = homedir()
  * 凭据优先级仍是 config > 进程环境变量 > .env（见 resolveConfig）。
  */
 export const Config = Schema.object({
+  feishuEnabled: Schema.boolean().default(false).volatile().description('启用飞书自建应用机器人。飞书设置修改后重载生效。'),
+  feishuAppId: Schema.string().default('').volatile().description('飞书 App ID；留空读取 FEISHU_APP_ID。'),
+  feishuAppSecret: Schema.string().role('secret').default('').volatile().description('飞书 App Secret；留空读取 FEISHU_APP_SECRET。'),
+  feishuAllowedGroups: Schema.array(Schema.string()).default([]).volatile().description('飞书群 chat_id 白名单；留空不限。'),
+  feishuRespondToC2C: Schema.boolean().default(false).volatile().description('接收飞书单聊消息。'),
   wecomEnabled: Schema.boolean().default(false).volatile()
     .description('启用企业微信智能机器人长连接。企微设置修改后重载生效。'),
   wecomBotId: Schema.string().default('').volatile().description('企微 BotID；留空读取 WECOM_BOT_ID。'),
@@ -723,6 +729,11 @@ function resolveConfig(raw) {
   const fileAppId = str(dotenv.values.QQBOT_APP_ID)
   const fileSecret = str(dotenv.values.QQBOT_CLIENT_SECRET)
   return {
+    feishuEnabled: config.feishuEnabled === true,
+    feishuAppId: str(config.feishuAppId) || str(env.FEISHU_APP_ID) || str(dotenv.values.FEISHU_APP_ID),
+    feishuAppSecret: str(config.feishuAppSecret) || str(env.FEISHU_APP_SECRET) || str(dotenv.values.FEISHU_APP_SECRET),
+    feishuAllowedGroups: Array.isArray(config.feishuAllowedGroups) ? config.feishuAllowedGroups.map(str).filter(Boolean) : [],
+    feishuRespondToC2C: config.feishuRespondToC2C === true,
     wecomEnabled: config.wecomEnabled === true,
     wecomBotId: str(config.wecomBotId) || str(env.WECOM_BOT_ID) || str(dotenv.values.WECOM_BOT_ID),
     wecomSecret: str(config.wecomSecret) || str(env.WECOM_SECRET) || str(dotenv.values.WECOM_SECRET),
@@ -1331,7 +1342,7 @@ export function apply(ctx, rawConfig) {
   ctx.on?.('settings/document-updated', (ns) => {
     if (str(ns) !== settingsNs) return
     config = resolveConfig(rawConfig)
-    log(ctx, 'info', '配置已热更新；企微设置、qqEnabled / appId / clientSecret / issueRoute 的改动需要重载插件')
+    log(ctx, 'info', '配置已热更新；飞书及企微设置、qqEnabled / appId / clientSecret / issueRoute 的改动需要重载插件')
     warnAutoFix()
   })
   warnAutoFix()
@@ -1345,6 +1356,9 @@ export function apply(ctx, rawConfig) {
   let wecomStatus = !config.wecomEnabled ? 'disabled'
     : config.wecomBotId && config.wecomSecret ? 'connecting' : 'unconfigured'
   if (wecomStatus === 'unconfigured') log(ctx, 'warn', '企业微信未连接：请配置 BotID 和长连接密钥后重载')
+  let feishuStatus = !config.feishuEnabled ? 'disabled'
+    : config.feishuAppId && config.feishuAppSecret ? 'connecting' : 'unconfigured'
+  if (feishuStatus === 'unconfigured') log(ctx, 'warn', '飞书未连接：请配置 App ID 和 App Secret 后重载')
   /** conversation -> { handle, lastUsedAt } */
   const sessions = new Map()
   /** conversation -> 被动回复序号 */
@@ -1777,7 +1791,7 @@ export function apply(ctx, rawConfig) {
     let verdict
     try {
       // 硬超时：即使适配器忽略 abort，也不能让一条消息永远没有回复。
-      verdict = message.platform === 'wecom' && !message.text && !quoted && message.attachments.length
+      verdict = ['wecom', 'feishu'].includes(message.platform) && !message.text && !quoted && message.attachments.length
         ? { isIssue: true, kind: 'other', title: '图片反馈（待补充说明）', severity: 'low' }
         : await withTimeout(classify(promptText), CLASSIFY_TIMEOUT_MS + 5_000, '问题分类')
     } catch (error) {
@@ -3456,6 +3470,9 @@ export function apply(ctx, rawConfig) {
       if (secret.length >= 4) secrets.add(secret)
     }
     add(config.clientSecret)
+    add(config.feishuAppSecret)
+    add(qqConfig.feishuAppSecret)
+    add(globalThis.process?.env?.FEISHU_APP_SECRET)
     add(config.wecomSecret)
     add(qqConfig.wecomSecret)
     add(globalThis.process?.env?.WECOM_SECRET)
@@ -3467,6 +3484,7 @@ export function apply(ctx, rawConfig) {
       add(dotenv.values.GH_TOKEN)
       add(dotenv.values.QQBOT_CLIENT_SECRET)
       add(dotenv.values.WECOM_SECRET)
+      add(dotenv.values.FEISHU_APP_SECRET)
     } catch {
       // .env 不可读不影响其它已知 secret 的擦除。
     }
@@ -4219,6 +4237,7 @@ export function apply(ctx, rawConfig) {
       resource: async () => new Response(JSON.stringify({
         ...loadBoard(),
         wecomStatus,
+        feishuStatus,
         storePath: issueStorePath(),
         // 面板据此决定是否显示「分析」按钮。
         autofix: {
@@ -4539,6 +4558,19 @@ export function apply(ctx, rawConfig) {
   }
   channelDiagnostics.set(qq, diagnostics)
   const adapters = api ? [qq] : []
+  if (feishuStatus === 'connecting') {
+    adapters.push(createFeishuAdapter({
+      appId: config.feishuAppId,
+      appSecret: config.feishuAppSecret,
+      allowedGroups: config.feishuAllowedGroups,
+      respondToC2C: config.feishuRespondToC2C,
+      sdk: ctx.__qqbotTestHooks?.feishuSdk,
+      onStatus(state) {
+        feishuStatus = state
+        log(ctx, state === 'error' ? 'warn' : 'info', `飞书连接状态：${state}`)
+      },
+    }))
+  }
   if (wecomStatus === 'connecting') {
     adapters.push(createWecomAdapter({
       botId: config.wecomBotId,
@@ -4563,6 +4595,7 @@ export function apply(ctx, rawConfig) {
     },
     onError(adapter, phase) {
       if (adapter.platform === 'wecom' && phase === 'start') wecomStatus = 'error'
+      if (adapter.platform === 'feishu' && phase === 'start') feishuStatus = 'error'
       log(ctx, 'error', `${adapter.platform} 渠道操作失败：${phase}`)
     },
   })

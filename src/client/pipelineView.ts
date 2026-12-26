@@ -4,10 +4,10 @@
  * `panelActions` 严格对应 `contracts/http-routes.md` §5 的按钮门禁表；
  * Host 端的 `startAnalysis/startFix/publishFix` 仍是最终守门。
  */
-import type { Issue, IssuePipeline, IssueStatus } from './types'
+import type { Board, Issue, IssuePipeline, IssueStatus } from './types'
 
 /** 旧版 Host 和停用渠道不显示状态，不透传未知错误文本。 */
-export function wecomStatusLabel(status?: string): string {
+function channelStatusLabel(status?: string): string {
   switch (status) {
     case undefined:
     case 'disabled': return ''
@@ -20,6 +20,14 @@ export function wecomStatusLabel(status?: string): string {
     case 'stopped': return '已停止'
     default: return '状态未知'
   }
+}
+
+export function channelStatuses(board: Board | null) {
+  const channels = [['wecom', board?.wecomStatus], ['feishu', board?.feishuStatus]] as const
+  return channels.flatMap(([platform, status]) => {
+    const text = channelStatusLabel(status)
+    return text ? [{ label: `${platformLabel(platform)}：${text}`, ready: status === 'ready' }] : []
+  })
 }
 
 function platformKey(platform?: string): string {
