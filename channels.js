@@ -2,7 +2,7 @@ const WINDOW = 2048
 const nonempty = value => typeof value === 'string' && value.trim() !== ''
 
 // Host 传入已启用、凭据齐全的适配器。每次启动独占一组回调，停用后旧回调永久失效。
-export function createChannelRouter({ adapters, processMessage, onError }) {
+export function createChannelRouter({ adapters, processMessage, onError, report = () => {} }) {
   let running
 
   function start() {
@@ -32,11 +32,13 @@ export function createChannelRouter({ adapters, processMessage, onError }) {
           if (!active || running !== run) return
           let phase = 'allows'
           try {
-            if (!await adapter.allows(message) || !active || running !== run) return
+            const allowed = await adapter.allows(message)
+            if (!active || running !== run) return
+            if (!allowed) return report(platform, 'filtered', kind)
             phase = 'process'
             if (nonempty(eventId)) {
               const key = JSON.stringify([...route, eventId])
-              if (seen.has(key)) return
+              if (seen.has(key)) return report(platform, 'filtered', 'duplicate')
               seen.add(key)
               if (seen.size > WINDOW) seen.delete(seen.values().next().value)
             }

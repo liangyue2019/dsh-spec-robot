@@ -5,24 +5,28 @@ const string = value => typeof value === 'string' ? value : ''
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,512}$/.test(value)
 
 /** SDK EventDispatcher 已将 header 与 event 摊平。只从平台 mentions 判断提及，绝不靠名称猜测。 */
-export function parseFeishuMessage(event, botOpenId) {
+export function parseFeishuMessage(event, botOpenId, report = () => {}) {
+  const filtered = reason => { report('filtered', reason) }
+  const failed = reason => { report('parseFailed', reason) }
   const sender = event?.sender?.sender_id?.open_id
   const message = event?.message
   const target = message?.chat_id
   const eventId = message?.message_id
-  if (event?.sender?.sender_type !== 'user' || !validId(sender) || sender === botOpenId
-    || !validId(target) || !validId(eventId) || typeof message.content !== 'string') return
+  if (!event?.sender || !message) return failed('invalid_event')
+  if (event.sender.sender_type !== 'user' || sender === botOpenId) return filtered('sender')
+  if (!validId(sender) || !validId(target) || !validId(eventId)) return failed('invalid_id')
+  if (typeof message.content !== 'string') return failed('invalid_content')
   const kind = message.chat_type === 'group' ? 'group' : message.chat_type === 'p2p' ? 'c2c' : null
-  if (!kind) return
+  if (!kind) return filtered('unsupported')
   const mentions = Array.isArray(message.mentions) ? message.mentions : []
   const self = mentions.filter(item => validId(botOpenId) && item?.id?.open_id === botOpenId)
-  if (kind === 'group' && !self.length) return
+  if (kind === 'group' && !self.length) return filtered('not_mentioned')
   const keys = new Set(self.map(item => item.key))
   const removeSelf = value => string(value).replace(/@_user_\d+/g, key => keys.has(key) ? '' : key)
 
   let content
-  try { content = JSON.parse(message.content) } catch { return }
-  if (!content || typeof content !== 'object') return
+  try { content = JSON.parse(message.content) } catch { return failed('invalid_content') }
+  if (!content || typeof content !== 'object') return failed('invalid_content')
   const attachments = []
   let attachmentsTruncated = false
   function image(imageKey) {
@@ -32,11 +36,15 @@ export function parseFeishuMessage(event, botOpenId) {
   }
 
   let text = ''
-  if (message.message_type === 'text') text = removeSelf(content.text).trim()
-  else if (message.message_type === 'image') image(content.image_key)
-  else if (message.message_type === 'post') {
+  if (message.message_type === 'text') {
+    if (typeof content.text !== 'string') return failed('invalid_content')
+    text = removeSelf(content.text).trim()
+  } else if (message.message_type === 'image') {
+    if (!validId(content.image_key)) return failed('invalid_id')
+    image(content.image_key)
+  } else if (message.message_type === 'post') {
     const post = content.zh_cn ?? content.en_us ?? content
-    if (!Array.isArray(post.content)) return
+    if (!Array.isArray(post.content)) return failed('invalid_content')
     const lines = [removeSelf(post.title).trim()]
     for (const row of post.content) {
       if (!Array.isArray(row)) continue
@@ -56,8 +64,8 @@ export function parseFeishuMessage(event, botOpenId) {
       lines.push(line.trim())
     }
     text = lines.filter(Boolean).join('\n')
-  }
-  if (!text && !attachments.length) return
+  } else return filtered('unsupported')
+  if (!text && !attachments.length) return filtered('empty')
   return { kind, target, conversation: `${kind}:${target}`, eventId, sender, text, attachments, attachmentsTruncated }
 }
 

@@ -149,7 +149,7 @@ async function withChannelFixture(run) {
             im = { v1: {
               message: { async reply({ path, data }) {
                 fixture.replies.push([path.message_id, JSON.parse(data.content).text])
-                return { code: 0, data: { message_id: 'om_reply' } }
+                return fixture.replyError ?? { code: 0, data: { message_id: 'om_reply' } }
               } },
               messageResource: { async get({ path }) {
                 if (path.file_key !== 'img_valid') throw new Error('img_failed')
@@ -215,6 +215,45 @@ check('008 飞书独立启停、缺凭据待配置，配置与环境逐字段覆
     f.ctx.disposeAll()
     assert.ok(f.feishuStopped)
   }
+}))
+
+check('009 飞书各阶段统计、错误码、隔离、脱敏和重置', () => withChannelFixture(async start => {
+  const f = start({ feishuEnabled: true, feishuAppId: 'cli_test', feishuAppSecret: 'private-marker', feishuAllowedGroups: ['oc_group'] })
+  await new Promise(resolve => setImmediate(resolve))
+  const tool = f.ctx.registered.find(t => t.name === 'spec_robot_channel_status')
+  assert.ok(tool)
+  const read = async () => {
+    const result = await tool.execute({}, {})
+    assert.deepEqual(result.channels, (await f.board()).channelDiagnostics)
+    assert.doesNotMatch(JSON.stringify([result, tool.output.render({}, result)]), /private-marker|oc_group|ou_user|登录报错/)
+    assert.ok(result.channels.filter(r => r.platform !== 'feishu').every(r => r.received === 0))
+    return result.channels.find(r => r.platform === 'feishu')
+  }
+  const send = async changes => {
+    await f.receive({ app_id: 'cli_test', sender: { sender_type: 'user', sender_id: { open_id: 'ou_user' } },
+      message: { message_id: 'om_group', chat_type: 'group', chat_id: 'oc_group', message_type: 'text',
+        mentions: [{ key: '@_user_1', id: { open_id: 'ou_bot' } }], content: JSON.stringify({ text: '登录报错' }), ...changes } })
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  await send({ mentions: [] })
+  assert.match((await read()).lastFilter, /提及/)
+  await send({ content: 'private-marker' })
+  assert.equal((await read()).parseFailed, 1)
+  await send({ chat_id: 'oc_other' })
+  assert.match((await read()).lastFilter, /白名单/)
+  await send({})
+  await send({})
+  const row = await read()
+  assert.deepEqual([row.received, row.parsed, row.filtered, row.processed, row.replied], [5, 3, 3, 1, 1])
+  assert.match(row.lastFilter, /重复/)
+  assert.match(row.lastVerdict, /登记/)
+  f.replyError = { code: 230001, msg: 'private-marker' }
+  await send({ message_id: 'om_failed' })
+  const failed = await read()
+  assert.deepEqual([failed.replyFailed, failed.replied, failed.lastCode], [1, 1, '230001'])
+  assert.match(failed.lastError, /回复/)
+  assert.ok(failed.lastReceivedAt && failed.lastErrorAt)
+  assert.ok((await start().board()).channelDiagnostics.every(r => !r.received))
 }))
 
 check('008 飞书同号重推仅回复一次，富文本截图可读，纯图失败保留反馈', () => withChannelFixture(async start => {
@@ -373,12 +412,12 @@ check('006 原 QQ 配置经模拟网关收发，遵守群白名单并保留旧�
   }
 })
 
-check('配置凭证后仅注册六个新命名工具', () => {
+check('配置凭证后注册七个工具含渠道诊断', () => {
   const ctx = makeContext()
   apply(ctx, { appId: 'test-app', clientSecret: 'test-secret' })
   const names = ctx.registered.map((tool) => tool.name)
   assert.deepEqual(names.sort(), [
-    'spec_robot_autofix', 'spec_robot_issue_pipeline', 'spec_robot_issues',
+    'spec_robot_autofix', 'spec_robot_issue_pipeline', 'spec_robot_issues', 'spec_robot_channel_status',
     'spec_robot_qq_debug_event', 'spec_robot_qq_send', 'spec_robot_qq_status',
   ].sort())
   ctx.disposeAll()

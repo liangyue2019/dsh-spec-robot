@@ -23,6 +23,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Schema from '@deepseek-ai/schemastery'
 import { createChannelRouter } from './channels.js'
+import { createDiagnostics, renderDiagnostics } from './diagnostics.js'
 import { createWecomAdapter } from './wecom.js'
 import { downloadWecomImage } from './wecomMedia.js'
 import { createFeishuAdapter } from './feishu.js'
@@ -906,7 +907,7 @@ class QqApi {
     })
     const data = await response.json()
     if (!data || typeof data.access_token !== 'string' || data.access_token.length === 0) {
-      throw new Error(`QQ 令牌响应无效：HTTP ${response.status}`)
+      throw Object.assign(new Error(`QQ 令牌响应无效：HTTP ${response.status}`), { platformCode: data?.code ?? response.status })
     }
     this.token = data.access_token
     // 官方默认 7200 秒，提前 60 秒过期，避免边界失败。
@@ -938,7 +939,7 @@ class QqApi {
       payload = { raw: text }
     }
     if (!response.ok) {
-      throw new Error(`${init.method ?? 'GET'} ${path} 失败：HTTP ${response.status}`)
+      throw Object.assign(new Error(`${init.method ?? 'GET'} ${path} 失败：HTTP ${response.status}`), { platformCode: payload?.code ?? response.status })
     }
     return payload
   }
@@ -1131,11 +1132,12 @@ class QqGateway {
    * @param {object} deps.ctx 插件上下文。
    * @param {(message: object) => void} deps.onMessage 入站消息回调。
    */
-  constructor({ api, config, ctx, onMessage }) {
+  constructor({ api, config, ctx, onMessage, report }) {
     this.api = api
     this.config = config
     this.ctx = ctx
     this.onMessage = onMessage
+    this.report = report
     this.stopped = false
     this.socket = undefined
     this.heartbeatTimer = undefined
@@ -1172,6 +1174,7 @@ class QqGateway {
         await this.connectOnce()
         attempt = 0
       } catch (error) {
+        this.report('connectionError', error?.platformCode)
         log(this.ctx, 'warn', `网关连接失败：${error instanceof Error ? error.message : String(error)}`)
       }
       if (this.stopped) break
@@ -1263,8 +1266,12 @@ class QqGateway {
           log(this.ctx, 'info', `机器人已就绪：${this.botName || 'unknown'}`)
           return
         }
+        if (!['GROUP_AT_MESSAGE_CREATE', 'C2C_MESSAGE_CREATE'].includes(payload.t)) return
+        this.report('received', payload.t === 'GROUP_AT_MESSAGE_CREATE' ? 'group' : 'c2c')
         const message = parseInbound(str(payload.t), payload.d)
-        if (message) this.onMessage(message)
+        if (!message) return this.report('parseFailed', 'invalid_id')
+        this.report('parsed')
+        this.onMessage(message)
         return
       }
       default:
@@ -1545,7 +1552,19 @@ export function apply(ctx, rawConfig) {
   }
 
   const channelDiagnostics = new WeakMap()
+  const { report, snapshot } = createDiagnostics()
+  const readChannels = () => snapshot({ qq: qqUnavailable || gateway?.state || 'idle', wecom: wecomStatus, feishu: feishuStatus })
+  async function sendAnswer(adapter, message, text) {
+    try {
+      await adapter.reply(message, text)
+      report(adapter.platform, 'replied')
+    } catch (error) {
+      report(adapter.platform, 'reply', error?.platformCode)
+      throw error
+    }
+  }
   async function handleMessage(message, adapter) {
+    report(adapter.platform, 'processed')
     if (!channelDiagnostics.has(adapter)) channelDiagnostics.set(adapter, newDiagnostics())
     const stats = channelDiagnostics.get(adapter)
     stats.lastEvent = message.raw
@@ -1557,13 +1576,14 @@ export function apply(ctx, rawConfig) {
       if (config.issueMode) {
         answer = await triage(message, adapter, stats)
       } else {
+        report(adapter.platform, 'verdict', 'chat')
         const entry = await ensureSession(message)
         phase = 'run'
         answer = await runAgent(entry, message.text || '[图片消息]', stats)
         stats.runsCompleted++
       }
       phase = 'reply'
-      await adapter.reply(message, answer)
+      await sendAnswer(adapter, message, answer)
       stats.lastReplyAt = Date.now()
     } catch (error) {
       // 不把平台 SDK 错误原文（可能含请求头）回传到群或状态工具。
@@ -1572,7 +1592,10 @@ export function apply(ctx, rawConfig) {
       stats.lastErrorAt = Date.now()
       stats.lastErrorConversation = message.conversation
       log(ctx, 'error', `${adapter.platform} 处理失败（${phase}）：${stats.lastError}`)
-      if (phase !== 'reply') await adapter.reply(message, `处理失败（${phase}），请联系管理员。`)
+      if (phase !== 'reply') {
+        report(adapter.platform, phase)
+        await sendAnswer(adapter, message, `处理失败（${phase}），请联系管理员。`)
+      }
     }
   }
 
@@ -1675,6 +1698,7 @@ export function apply(ctx, rawConfig) {
           bytes: bytes.length,
         })
       } catch (error) {
+        report(adapter.platform, 'media', error?.platformCode)
         log(ctx, 'warn', `${adapter.platform} 附件下载或写入失败（问题 #${issueId} 第 ${index + 1} 个）`)
       }
     }
@@ -1724,7 +1748,7 @@ export function apply(ctx, rawConfig) {
    * @param {string} text 消息正文。
    * @returns {Promise<object>}
    */
-  async function classify(text) {
+  async function classify(text, platform) {
     const llm = typeof ctx.get === 'function' ? ctx.get('llm') : undefined
     const route = resolveAgentOptions()
     if (!llm || typeof llm.stream !== 'function' || !route) return heuristicVerdict(text)
@@ -1766,10 +1790,12 @@ export function apply(ctx, rawConfig) {
       if (failure) throw new Error(failure.message)
       const verdict = parseVerdict(answer)
       if (verdict) return verdict
-      log(ctx, 'warn', `分类输出无法解析，回退关键词：${answer.slice(0, 120)}`)
+      report(platform, 'classify')
+      log(ctx, 'warn', '分类输出无法解析，回退关键词')
       return heuristicVerdict(text)
     } catch (error) {
-      log(ctx, 'warn', `LLM 分类失败，回退关键词：${error instanceof Error ? error.message : String(error)}`)
+      report(platform, 'classify')
+      log(ctx, 'warn', 'LLM 分类失败，回退关键词')
       return heuristicVerdict(text)
     } finally {
       clearTimeout(timer)
@@ -1793,10 +1819,11 @@ export function apply(ctx, rawConfig) {
       // 硬超时：即使适配器忽略 abort，也不能让一条消息永远没有回复。
       verdict = ['wecom', 'feishu'].includes(message.platform) && !message.text && !quoted && message.attachments.length
         ? { isIssue: true, kind: 'other', title: '图片反馈（待补充说明）', severity: 'low' }
-        : await withTimeout(classify(promptText), CLASSIFY_TIMEOUT_MS + 5_000, '问题分类')
+        : await withTimeout(classify(promptText, message.platform), CLASSIFY_TIMEOUT_MS + 5_000, '问题分类')
     } catch (error) {
       // 分类失败也要有回应：退回关键词规则，至少不让用户石沉大海。
-      log(ctx, 'warn', `分类超时或失败，回退关键词：${error instanceof Error ? error.message : String(error)}`)
+      report(message.platform, 'classify')
+      log(ctx, 'warn', '分类超时或失败，回退关键词')
       verdict = heuristicVerdict(promptText)
     }
     diagnostics.lastClassifyMs = Date.now() - startedAt
@@ -1805,7 +1832,10 @@ export function apply(ctx, rawConfig) {
     diagnostics.lastVerdict = verdict?.isIssue === true
       ? `${str(verdict.kind) || 'other'}/${normalizeSeverity(verdict.severity)}`
       : 'not-issue'
-    if (!verdict || verdict.isIssue !== true) return config.defaultReply
+    if (!verdict || verdict.isIssue !== true) {
+      report(message.platform, 'verdict', 'none')
+      return config.defaultReply
+    }
     const kind = config.issueKinds.includes(verdict.kind) ? verdict.kind : 'other'
     const severity = kind === 'bug' ? normalizeSeverity(verdict.severity) : 'low'
     const issue = addIssue({
@@ -1823,6 +1853,7 @@ export function apply(ctx, rawConfig) {
       quote: message.quote ?? null,
       media: [],
     })
+    report(message.platform, 'verdict', kind)
     let mediaNote = ''
     if (message.attachments.length > 0) {
       const saved = await saveAttachments(issue.id, message.attachments, adapter)
@@ -4245,6 +4276,7 @@ export function apply(ctx, rawConfig) {
       path: config.issueRoute,
       resource: async () => new Response(JSON.stringify({
         ...loadBoard(),
+        channelDiagnostics: readChannels(),
         wecomStatus,
         feishuStatus,
         storePath: issueStorePath(),
@@ -4558,7 +4590,7 @@ export function apply(ctx, rawConfig) {
     allows: message => message.kind === 'c2c' ? config.respondToC2C
       : config.allowedGroups.length === 0 || config.allowedGroups.includes(message.target),
     start(receive) {
-      gateway = new QqGateway({ api, config: qqConfig, ctx, onMessage: receive })
+      gateway = new QqGateway({ api, config: qqConfig, ctx, onMessage: receive, report: report.bind(null, 'qq') })
       gateway.start()
     },
     stop: () => gateway?.stop(),
@@ -4569,6 +4601,7 @@ export function apply(ctx, rawConfig) {
   const adapters = api ? [qq] : []
   if (feishuStatus === 'connecting') {
     adapters.push(createFeishuAdapter({
+      report: report.bind(null, 'feishu'),
       appId: config.feishuAppId,
       appSecret: config.feishuAppSecret,
       allowedGroups: config.feishuAllowedGroups,
@@ -4582,6 +4615,7 @@ export function apply(ctx, rawConfig) {
   }
   if (wecomStatus === 'connecting') {
     adapters.push(createWecomAdapter({
+      report: report.bind(null, 'wecom'),
       botId: config.wecomBotId,
       secret: config.wecomSecret,
       allowedGroups: config.wecomAllowedGroups,
@@ -4596,13 +4630,14 @@ export function apply(ctx, rawConfig) {
   }
   if (Array.isArray(ctx.__qqbotTestHooks?.adapters)) adapters.push(...ctx.__qqbotTestHooks.adapters)
   const router = createChannelRouter({
-    adapters,
+    adapters, report,
     processMessage(message, adapter) {
-      if (!message.text && !message.attachments?.length) return
+      if (!message.text && !message.attachments?.length) return report(adapter.platform, 'filtered', 'empty')
       if (adapter === qq) lastInbound.set(message.conversation, message.eventId)
       return handleMessage(message, adapter)
     },
-    onError(adapter, phase) {
+    onError(adapter, phase, error) {
+      if (phase === 'start' || phase === 'allows') report(adapter.platform, phase, error?.platformCode)
       if (adapter.platform === 'wecom' && phase === 'start') wecomStatus = 'error'
       if (adapter.platform === 'feishu' && phase === 'start') feishuStatus = 'error'
       log(ctx, 'error', `${adapter.platform} 渠道操作失败：${phase}`)
@@ -4610,6 +4645,20 @@ export function apply(ctx, rawConfig) {
   })
 
   if (config.enableTools) {
+    const rowSchema = Object.fromEntries(Object.entries(readChannels()[0]).map(([key, value]) =>
+      [key, { type: typeof value === 'number' ? 'integer' : 'string' }]))
+    ctx.tools.register({
+      name: 'spec_robot_channel_status',
+      description: '只读查询 QQ、企业微信、飞书自插件启动以来的收件、解析、过滤、分类、回复和错误码。',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      output: {
+        schema: { type: 'object', additionalProperties: false, required: ['channels'], properties: {
+          channels: { type: 'array', items: { type: 'object', additionalProperties: false, properties: rowSchema, required: Object.keys(rowSchema) } },
+        } },
+        render(_args, value) { return [{ type: 'text', text: renderDiagnostics(value.channels) }] },
+      },
+      async execute() { return { channels: readChannels() } },
+    })
     ctx.tools.register({
       name: 'spec_robot_qq_send',
       description: '向当前对话所在的 QQ 会话主动发送一条文本消息。通常用于在长任务中先回一句进展；本轮结束时助手回复仍会自动发送。',

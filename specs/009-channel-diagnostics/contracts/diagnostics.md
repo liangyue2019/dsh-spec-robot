@@ -1,0 +1,2 @@
+# 契约
+面板 board.channelDiagnostics 和 spec_robot_channel_status 工具共用数组，行字段 platform,status,startedAt,received,lastReceivedAt,lastType,parsed,parseFailed,filtered,lastFilter,lastFilterAt,processed,lastVerdict,replied,replyFailed,lastReplyAt,lastError,lastErrorAt,lastCode。时间和计数 number，其余 string；lastFilter、lastVerdict、lastError 为中文。适配器 report(stage,detail) 上报 received/parsed/parseFailed/filtered，错误以 platformCode 数字传递。

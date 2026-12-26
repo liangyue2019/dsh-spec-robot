@@ -4,7 +4,7 @@
  * `panelActions` 严格对应 `contracts/http-routes.md` §5 的按钮门禁表；
  * Host 端的 `startAnalysis/startFix/publishFix` 仍是最终守门。
  */
-import type { Board, Issue, IssuePipeline, IssueStatus } from './types'
+import type { Board, ChannelDiagnostic, Issue, IssuePipeline, IssueStatus } from './types'
 
 /** 旧版 Host 和停用渠道不显示状态，不透传未知错误文本。 */
 function channelStatusLabel(status?: string): string {
@@ -18,6 +18,10 @@ function channelStatusLabel(status?: string): string {
     case 'disconnected': return '已断开'
     case 'error': return '连接异常'
     case 'stopped': return '已停止'
+    case 'idle': return '空闲'
+    case 'open': return '连接已打开'
+    case 'closed': return '连接已关闭'
+    case 'unsupported': return '不支持'
     default: return '状态未知'
   }
 }
@@ -27,6 +31,31 @@ export function channelStatuses(board: Board | null) {
   return channels.flatMap(([platform, status]) => {
     const text = channelStatusLabel(status)
     return text ? [{ label: `${platformLabel(platform)}：${text}`, ready: status === 'ready' }] : []
+  })
+}
+
+function diagnosticTime(ms: number): string {
+  return ms > 0 && Number.isFinite(new Date(ms).getTime())
+    ? new Date(ms).toLocaleString('zh-CN', { hour12: false }) : '暂无'
+}
+
+/** Host 仅返回受控的中文阶段标签。逐字段展示，不转储整行。 */
+export function diagnosticCards(rows?: ChannelDiagnostic[]) {
+  if (!Array.isArray(rows)) return []
+  return rows.map(row => {
+    const status = row.status === 'disabled' ? '已停用' : channelStatusLabel(row.status)
+    const type = ['text', 'image', 'post', 'mixed', 'group', 'c2c', 'other'].includes(row.lastType) ? row.lastType : '未知'
+    const code = /^-?\d+$/.test(row.lastCode) ? `（错误码 ${row.lastCode}）` : ''
+    const lines = [
+      `统计起点：${diagnosticTime(row.startedAt)}`,
+      row.received ? `收件 ${row.received} · 最近 ${diagnosticTime(row.lastReceivedAt)} · 类型 ${type}` : '收件 0 · 尚未收到消息回调',
+      `解析成功 ${row.parsed} · 失败 ${row.parseFailed}`,
+      `过滤 ${row.filtered}` + (row.lastFilter ? ` · 最近：${row.lastFilter} · ${diagnosticTime(row.lastFilterAt)}` : ''),
+      `处理 ${row.processed} · 最近分类：${row.lastVerdict || '暂无'}`,
+      `回复成功 ${row.replied} · 失败 ${row.replyFailed}` + (row.lastReplyAt ? ` · 最近回复 ${diagnosticTime(row.lastReplyAt)}` : ''),
+      row.lastError ? `最近错误：${row.lastError}${code} · ${diagnosticTime(row.lastErrorAt)}` : '最近错误：暂无',
+    ]
+    return { title: `${platformLabel(row.platform)} · ${status}`, lines }
   })
 }
 

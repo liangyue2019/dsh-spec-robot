@@ -17,6 +17,7 @@ import {
   specChangesForDisplay,
   verificationVerdictLabel,
   channelStatuses,
+  diagnosticCards,
 } from './pipelineView'
 import type {
   AnalysisPlan,
@@ -648,6 +649,7 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
   }, [load])
 
   const autofixReady = board?.autofix?.ready === true
+  const diagnostics = diagnosticCards(board?.channelDiagnostics)
 
   return (
     <div style={{ ...colors, height: '100%', display: 'flex', flexDirection: 'column', padding: '14px 20px 0' }}>
@@ -694,6 +696,22 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
 
       <div style={{ flex: 1, overflowY: 'auto', paddingBottom: 12 }}>
         {error && <Alert type="error" showIcon message="操作或加载失败" description={error} />}
+        {diagnostics.length > 0 && (
+          <details style={{ color: INK, marginBottom: 12, fontSize: 13 }}>
+            <summary style={{ cursor: 'pointer' }}>渠道诊断</summary>
+            <p style={{ color: INK_SECONDARY, margin: '6px 0' }}>
+              统计自本次插件启动，重载后清零。收件为零仅表示插件未收到消息回调，不能判断平台是否已发送。
+            </p>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: 8 }}>
+              {diagnostics.map(({ title, lines }) => (
+                <section key={title} style={{ border: `1px solid ${BORDER}`, borderRadius: 6, padding: 10, lineHeight: 1.7, overflowWrap: 'anywhere' }}>
+                  <strong>{title}</strong>
+                  {lines.map(line => <div key={line} style={{ color: INK_SECONDARY }}>{line}</div>)}
+                </section>
+              ))}
+            </div>
+          </details>
+        )}
         {board === null && error ? null : board === null ? (
           <div style={{ padding: 24, textAlign: 'center' }}><Spin /></div>
         ) : platforms.length === 0 ? (

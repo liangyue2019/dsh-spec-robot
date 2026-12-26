@@ -1,0 +1,21 @@
+# Specification Quality Checklist: 渠道诊断
+2026-12-26 · [规格](../spec.md)
+## Content Quality
+- [x] 无选型
+- [x] 用户价值
+- [x] 清晰可读
+- [x] 必填章节
+## Requirement Completeness
+- [x] 无未决标记
+- [x] 可测试
+- [x] 量化
+- [x] 成果技术中立
+- [x] 验收场景
+- [x] 边界
+- [x] 范围受限
+- [x] 已列假设
+## Feature Readiness
+- [x] 需求可核验
+- [x] 主流程完整
+- [x] 成果可核验
+- [x] 不指定实现

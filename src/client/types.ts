@@ -400,9 +400,32 @@ export interface IssuePipeline {
   analysisWorkspaceCheck?: AnalysisWorkspaceCheck
 }
 
+export interface ChannelDiagnostic {
+  platform: 'qq' | 'wecom' | 'feishu'
+  status: string
+  startedAt: number
+  received: number
+  lastReceivedAt: number
+  lastType: string
+  parsed: number
+  parseFailed: number
+  filtered: number
+  lastFilter: string
+  lastFilterAt: number
+  processed: number
+  lastVerdict: string
+  replied: number
+  replyFailed: number
+  lastReplyAt: number
+  lastError: string
+  lastErrorAt: number
+  lastCode: string
+}
+
 export interface Board {
   nextId: number
   issues: Issue[]
+  channelDiagnostics?: ChannelDiagnostic[]
   wecomStatus?: string
   feishuStatus?: string
   storePath?: string

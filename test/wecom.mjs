@@ -129,3 +129,55 @@ test('企微按字节截断回复，不拆字符；回执失败脱敏，过期�
     await assert.rejects(adapter.reply(messages[0], 'late'), /过期/)
   } finally { Date.now = now }
 })
+
+test('009 企微接收先于解析，过滤与解析失败可区分，未知类型及卸载后事件不泄露', () => {
+  const events = []
+  const { adapter, client, messages } = fixture({ report: (...args) => events.push(args) })
+  client.emit('message', frame())
+  client.emit('authenticated')
+  client.emit('message', frame())
+  assert.deepEqual(events, [['received', 'text'], ['filtered', 'unauthenticated'], ['received', 'text'], ['parsed']])
+  for (const [incoming, stage, reason] of [
+    [null, 'parseFailed', 'invalid_event'],
+    [frame({ msgid: '' }), 'parseFailed', 'invalid_id'],
+    [frame({ from: {} }), 'parseFailed', 'sender'],
+    [frame({ aibotid: 'private' }), 'filtered', 'wrong_app'],
+    [frame({ msgtype: 'private' }), 'filtered', 'unsupported'],
+    [frame({ msgtype: 'mixed', mixed: { msg_item: {} } }), 'parseFailed', 'invalid_content'],
+    [frame({ text: { content: '  ' } }), 'filtered', 'empty'],
+  ]) {
+    events.length = 0
+    client.emit('message', incoming)
+    assert.equal(events.length, 2)
+    assert.equal(events[0][0], 'received')
+    assert.deepEqual(events[1], [stage, reason])
+    assert.ok(!JSON.stringify(events).includes('private'))
+  }
+  assert.equal(messages.length, 1)
+  adapter.stop()
+  events.length = 0
+  client.emit('message', frame())
+  assert.deepEqual(events, [])
+})
+
+test('009 企微启动、认证与回执失败仅传数字平台码或 HTTP 码，不带错误原文', async () => {
+  const events = []
+  const { adapter, client, messages } = fixture({ report: (...args) => events.push(args) })
+  const safe = code => error => error instanceof Error && error.platformCode === code &&
+    !error.cause && !`${error}${JSON.stringify(error)}`.includes('private')
+  class BrokenClient {
+    constructor() { throw { response: { status: 403 }, message: 'private' } }
+  }
+  assert.throws(() => fixture({ Client: BrokenClient }), safe(403))
+  client.emit('error', new Error('Authentication failed: private (code: 40014)'))
+  client.emit('error', new Error('private request id 98765'))
+  assert.deepEqual(events, [['connectionError', 40014], ['connectionError', undefined]])
+  client.emit('authenticated')
+  client.emit('message', frame())
+  client.replyStream = async () => ({ errcode: 45009, errmsg: 'private' })
+  await assert.rejects(adapter.reply(messages[0], 'test'), safe(45009))
+  client.replyStream = async () => { throw { errcode: 40001, errmsg: 'private' } }
+  await assert.rejects(adapter.reply(messages[0], 'test'), safe(40001))
+  client.replyStream = async () => { throw { code: 'private', message: 'private 400' } }
+  await assert.rejects(adapter.reply(messages[0], 'test'), safe(undefined))
+})

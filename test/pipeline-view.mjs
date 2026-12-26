@@ -23,10 +23,55 @@ import {
   verificationIsCurrent,
   verificationVerdictLabel,
   channelStatuses,
+  diagnosticCards,
 } from '../src/client/pipelineView.ts'
 
 const checks = []
 function check(name, fn) { checks.push([name, fn]) }
+
+const since = new Date(2026, 11, 26, 13, 30, 20).getTime()
+const emptyStats = {
+  startedAt: since, received: 0, lastReceivedAt: 0, lastType: '', parsed: 0, parseFailed: 0,
+  filtered: 0, lastFilter: '', lastFilterAt: 0, processed: 0, lastVerdict: '',
+  replied: 0, replyFailed: 0, lastReplyAt: 0, lastError: '', lastErrorAt: 0, lastCode: '',
+}
+
+check('009 三端诊断含停用渠道，零计数说明起点，旧 Host 无诊断不报错', () => {
+  assert.deepEqual(diagnosticCards(undefined), [])
+  const cards = diagnosticCards([
+    { ...emptyStats, platform: 'qq', status: 'disabled' },
+    { ...emptyStats, platform: 'wecom', status: 'unconfigured' },
+    { ...emptyStats, platform: 'feishu', status: 'ready' },
+  ])
+  assert.deepEqual(cards.map(card => card.title), ['QQ · 已停用', '企业微信 · 待配置', '飞书 · 已连接'])
+  for (const card of cards) {
+    const text = card.lines.join(' ')
+    assert.match(text, /统计起点.*13:30:20/)
+    assert.match(text, /尚未收到消息回调/)
+    assert.doesNotMatch(text, /1970|undefined|NaN|Invalid Date/)
+  }
+})
+
+check('009 诊断分阶段展示过滤、处理和回复错误，保留数字码，不回显敏感标记', () => {
+  const row = {
+    ...emptyStats, platform: 'feishu', status: 'ready', received: 2, parsed: 2, lastType: 'text',
+    lastReceivedAt: since + 1000, filtered: 1, lastFilter: '重复消息', lastFilterAt: since + 2000,
+    processed: 1, lastVerdict: '已登记', replied: 0, replyFailed: 1,
+    lastError: '回复失败', lastCode: '99991672', lastErrorAt: since + 3000, raw: 'SENSITIVE',
+  }
+  const text = diagnosticCards([row])[0].lines.join(' ')
+  assert.match(text, /收件 2.*13:30:21.*text/)
+  assert.match(text, /解析成功 2.*失败 0/)
+  assert.match(text, /过滤 1.*重复消息.*13:30:22/)
+  assert.match(text, /处理 1.*已登记/)
+  assert.match(text, /回复成功 0.*失败 1/)
+  assert.match(text, /回复失败.*99991672.*13:30:23/)
+  assert.doesNotMatch(text, /SENSITIVE/)
+  const [changed] = diagnosticCards([{ ...row, replied: 1, lastReplyAt: since + 4000, status: 'SENSITIVE',
+    lastType: 'SENSITIVE', lastCode: 'SENSITIVE' }])
+  assert.match(changed.lines.join(' '), /回复成功 1.*13:30:24/)
+  assert.doesNotMatch(JSON.stringify(changed), /SENSITIVE/)
+})
 
 check('008 企微与飞书状态独立展示，停用不展示，未知状态不回显错误', () => {
   assert.deepEqual(channelStatuses(null), [])

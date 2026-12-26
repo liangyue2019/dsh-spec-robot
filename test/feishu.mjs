@@ -130,3 +130,56 @@ test('008 回复限制 JSON 字节不拆 Unicode，拒绝失败响应且错误�
   assert.ok(JSON.parse(content).text.isWellFormed())
   adapter.stop()
 })
+
+test('009 飞书先记回调，区分成功、过滤、无效内容和标识，不影响快速确认', async () => {
+  const stages = [], messages = []
+  const { adapter, sockets } = fixture({ report: (...args) => stages.push(args) })
+  await adapter.start(message => messages.push(message))
+  const ws = sockets[0]
+  await ws.dispatch(event())
+  assert.deepEqual(stages, [['received', 'text']])
+  await tick()
+  assert.deepEqual(stages.pop(), ['parsed'])
+  for (const [data, stage, reason] of [
+    [{ ...event(), app_id: 'wrong' }, 'filtered', 'wrong_app'],
+    [event({ mentions: [] }), 'filtered', 'not_mentioned'],
+    [event({ content: '{"text":"@_user_1"}' }), 'filtered', 'empty'],
+    [event({ message_type: 'audio' }), 'filtered', 'unsupported'],
+    [{ ...event(), sender: { sender_type: 'app' } }, 'filtered', 'sender'],
+    [event({ message_id: '' }), 'parseFailed', 'invalid_id'],
+    [event({ content: 'private' }), 'parseFailed', 'invalid_content'],
+    [{ ...event(), message: null }, 'parseFailed', 'invalid_event'],
+  ]) {
+    stages.length = 0
+    await ws.dispatch(data)
+    await tick()
+    assert.deepEqual(stages, [['received', data.message?.message_type], [stage, reason]])
+  }
+  assert.equal(messages.length, 1)
+  adapter.stop()
+  stages.length = 0
+  await ws.dispatch(event())
+  assert.deepEqual(stages, [])
+})
+
+test('009 飞书启动、长连接与回复错误仅保留数字平台码或 HTTP 状态', async () => {
+  const failed = fixture({ identity: () => ({ code: 99991663, msg: 'private' }) })
+  await assert.rejects(failed.adapter.start(() => {}), { platformCode: 99991663, message: '飞书身份查询或长连接启动失败' })
+  const stages = []
+  const { adapter, sockets } = fixture({ report: (...args) => stages.push(args), reply: () => {
+    throw { code: 'ERR_BAD_REQUEST', response: { status: 400, data: { code: 230002, msg: 'private' } } }
+  } })
+  let message
+  await adapter.start(m => { message = m })
+  const ws = sockets[0]
+  ws.params.onError({ response: { status: 403 }, message: 'private' })
+  ws.params.onError({ code: 'private' })
+  assert.deepEqual(stages, [['connectionError', 403], ['connectionError', undefined]])
+  await ws.dispatch(event())
+  await tick()
+  await assert.rejects(adapter.reply(message, 'test'), { platformCode: 230002, message: '飞书原消息回复失败' })
+  adapter.stop()
+  stages.length = 0
+  ws.params.onError({ code: 123 })
+  assert.deepEqual(stages, [])
+})
