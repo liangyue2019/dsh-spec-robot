@@ -12,9 +12,9 @@ const stages = new Map(Object.entries({
 const types = new Set(['text', 'image', 'mixed', 'post', 'group', 'c2c', 'voice', 'file', 'video', 'audio'])
 
 // 固定大小、独立于旧 QQ 调试缓存。绝不复制消息对象或 SDK 异常到快照。
-export function createDiagnostics() {
+export function createDiagnostics(platforms = ['qq', 'wecom', 'feishu']) {
   const startedAt = Date.now()
-  const rows = new Map(['qq', 'wecom', 'feishu'].map(platform => [platform, {
+  const rows = new Map(platforms.map(platform => [platform, {
     platform, startedAt, received: 0, lastReceivedAt: 0, lastType: '', parsed: 0, parseFailed: 0,
     filtered: 0, lastFilter: '', lastFilterAt: 0, processed: 0, lastVerdict: '', replied: 0,
     replyFailed: 0, lastReplyAt: 0, lastError: '', lastErrorAt: 0, lastCode: '',
@@ -58,5 +58,5 @@ export function createDiagnostics() {
 
 export function renderDiagnostics(rows) {
   const time = ms => ms ? new Date(ms).toISOString() : '无'
-  return rows.map(r => `${r.platform} ${r.status} 自 ${time(r.startedAt)}：收件 ${r.received}（${r.lastType || '无'} ${time(r.lastReceivedAt)}），解析成功 ${r.parsed} 失败 ${r.parseFailed}，过滤 ${r.filtered}（${r.lastFilter || '无'} ${time(r.lastFilterAt)}），处理 ${r.processed}（${r.lastVerdict || '无'}），回复成功 ${r.replied}（${time(r.lastReplyAt)}）失败 ${r.replyFailed}，最近异常 ${r.lastError || '无'} ${r.lastCode} ${time(r.lastErrorAt)}`).join('\n')
+  return rows.map(r => `${r.botName || r.platform}（${r.platform}） ${r.status} 自 ${time(r.startedAt)}：收件 ${r.received}（${r.lastType || '无'} ${time(r.lastReceivedAt)}），解析成功 ${r.parsed} 失败 ${r.parseFailed}，过滤 ${r.filtered}（${r.lastFilter || '无'} ${time(r.lastFilterAt)}），处理 ${r.processed}（${r.lastVerdict || '无'}），回复成功 ${r.replied}（${time(r.lastReplyAt)}）失败 ${r.replyFailed}，最近异常 ${r.lastError || '无'} ${r.lastCode} ${time(r.lastErrorAt)}`).join('\n') || '暂无机器人'
 }

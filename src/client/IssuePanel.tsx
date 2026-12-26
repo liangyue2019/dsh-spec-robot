@@ -9,6 +9,7 @@ import {
   briefSummary,
   filterBoard,
   platformLabel,
+  sourceLabel,
   panelActions,
   reviewAction,
   reviewItems,
@@ -481,7 +482,7 @@ function IssueCard({ issue, autofixReady, busyKind, onAnalyze, onReview, onPubli
       title={(
         <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
           <Muted>#{issue.id}</Muted>
-          <Tag style={{ maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{platformLabel(issue.platform)}</Tag>
+          <Tag style={{ maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{sourceLabel(issue)}</Tag>
           <Tag color={kind.color} style={{ marginInlineEnd: 0 }}>{kind.label}</Tag>
           {issue.kind === 'bug' && severity ? (
             <Tag color={severity.color} style={{ marginInlineEnd: 0 }}>{severity.label}</Tag>
@@ -657,9 +658,9 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
         <span style={{ fontSize: 15, fontWeight: 600, color: INK }}>问题面板</span>
         <Muted>共 {counts.all} 条</Muted>
-        {channelStatuses(board).map(({ label, ready }) => (
-          <Tag key={label} role="status" color={ready ? 'success' : 'warning'}>
-            {label}
+        {channelStatuses(board).map(row => (
+          <Tag key={row.label} role="status" style={{ maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }} color={row.ready ? 'success' : 'disabled' in row && row.disabled ? 'default' : 'warning'}>
+            {row.label}
           </Tag>
         ))}
         <Select
@@ -698,9 +699,9 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
         {error && <Alert type="error" showIcon message="操作或加载失败" description={error} />}
         {diagnostics.length > 0 && (
           <details style={{ color: INK, marginBottom: 12, fontSize: 13 }}>
-            <summary style={{ cursor: 'pointer' }}>渠道诊断</summary>
+            <summary style={{ cursor: 'pointer' }}>机器人诊断（{diagnostics.length}）</summary>
             <p style={{ color: INK_SECONDARY, margin: '6px 0' }}>
-              统计自本次插件启动，重载后清零。收件为零仅表示插件未收到消息回调，不能判断平台是否已发送。
+              统计起点见各机器人，重载后清零。收件为零仅表示插件未收到消息回调，不能判断平台是否已发送。
             </p>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: 8 }}>
               {diagnostics.map(({ title, lines }) => (

@@ -8,9 +8,15 @@ DSH Spec Robot 通过 DSH 设置页提供常用配置，也可以在 profile 的
 - **Profile 覆盖**：在 `$DSH_HOME/profiles/<profile>/cordis.patch.yml` 中配置 `id: dsh-spec-robot` 的 `config`。该行的 `config` 是整体替换，写入时需要保留所有需要的字段。
 - 保存后，部分字段即时生效；标注需要重载的字段、以及未在设置页显示的字段，需要重载插件（禁用再启用，或重启 DSH）。修改 `.env` 和进程环境变量后也需要重载插件。
 
+## 机器人列表（010）
+
+机器人单独保存，立即生效；设置页底部保存的是共享设置。名称唯一，同平台账号不可重复，编辑原账号时密码留空保留。群白名单和私聊按实例配置。多实例共用分类模型、问题库与自动修复策略。
+
+以下三端的单账号、密钥、启停和消息策略字段仅用于旧配置初始化。首次增删、编辑或启停将三端当前值（含从环境解析的密钥）一起保存到宿主凭据记录，之后即使列表为空也不再读旧值作为连接配置。原配置不会被删除。不要直接删除凭据记录，否则下次启动将重新使用旧配置。
+
 ## 飞书（008）
 
-使用中国区企业自建应用机器人，保存后重载。配置 > 进程环境 > 下述 `.env`，按字段取值。在表单填写密钥会明文写入 profile，建议用环境变量或受保护的 `.env`。
+使用中国区企业自建应用机器人。旧配置按配置 > 进程环境 > 下述 `.env` 逐字段取值。
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
@@ -36,7 +42,7 @@ DSH Spec Robot 通过 DSH 设置页提供常用配置，也可以在 profile 的
 | `wecomAllowedGroups` | [] | 每行一个 chatid，留空不限群 |
 | `wecomRespondToC2C` | false | 接受企微单聊 |
 
-按字段取配置 > 进程环境 > 下述 `.env`。表单密钥会明文写入 profile，推荐环境变量或受保护的 `.env`。图片仅接受 `ww-aibot-img-1258476243.cos.ap-guangzhou.myqcloud.com` 的 HTTPS 地址，不跟随重定向；其他域名待联调确认。PNG/JPEG/WebP/GIF，单图 15 秒、10 MiB，每条前 5 张。失败不撤销已登记问题。聊天模式不传图给模型。
+旧配置按字段取配置 > 进程环境 > 下述 `.env`。图片仅接受 `ww-aibot-img-1258476243.cos.ap-guangzhou.myqcloud.com` 的 HTTPS 地址，不跟随重定向；其他域名待联调确认。PNG/JPEG/WebP/GIF，单图 15 秒、10 MiB，每条前 5 张。失败不撤销已登记问题。聊天模式不传图给模型。
 
 ## QQ 凭据
 
@@ -72,7 +78,7 @@ QQBOT_CLIENT_SECRET=你的AppSecret
 | `clientSecret` | `''` | QQ 机器人 AppSecret；留空回退环境变量和 `.env` |
 | `allowedGroups` | `[]` | 群 openid 白名单；留空表示不限制 |
 | `replyPrefix` | `''` | 每条回复的前缀文案 |
-| `respondToC2C` | `false` | 是否响应单聊（C2C）；当前默认关闭，且设置页不显示，需要在 YAML 中开启并重载 |
+| `respondToC2C` | `false` | 是否响应单聊（C2C）；可在列表逐台开启 |
 | `agentPreset` | `''` | 聊天模式下新会话使用的 Agent preset；留空使用默认 preset，改动需重载 |
 | `workspace` | `''` | 聊天模式下 Agent 会话的工作目录；留空使用 DSH 默认目录 |
 | `provider` / `model` | `''` | 分类/聊天使用的模型路由；成对填写才生效，留空使用 DSH 当前默认模型，即时生效 |
@@ -85,7 +91,7 @@ QQBOT_CLIENT_SECRET=你的AppSecret
 | `tokenUrl` | `https://bots.qq.com/app/getAppAccessToken` | access token 接口，通常不用改 |
 | `intents` | `33554432` | 网关事件订阅位图，默认只订阅群/单聊 @ 消息 |
 
-其中 `respondToC2C`、`agentPreset`、`workspace`、`maxReplyChars`、`runTimeoutSeconds`、`sessionIdleMinutes`、`maxSessions`、`enableTools`、`apiBase`、`tokenUrl`、`intents` 不在设置表单中，需要通过 profile 的 `cordis.patch.yml` 修改并重载插件。
+其中 `agentPreset`、`workspace`、`maxReplyChars`、`runTimeoutSeconds`、`sessionIdleMinutes`、`maxSessions`、`enableTools`、`apiBase`、`tokenUrl`、`intents` 不在设置表单中，需要通过 profile 的 `cordis.patch.yml` 修改并重载插件。
 
 ## 问题记录
 

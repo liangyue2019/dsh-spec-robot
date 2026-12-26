@@ -22,10 +22,11 @@ export function Feedback({ issue }: { issue: Issue }) {
 export function SourceInfo({ issue }: { issue: Issue }) {
   const { token } = theme.useToken()
   const { reporter, conversation, pipeline } = issue
-  if (!reporter && !conversation && !issue.accountId && !pipeline?.sessionId && !issue.sourceText) return null
+  if (!reporter && !conversation && !issue.botId && !issue.accountId && !pipeline?.sessionId && !issue.sourceText) return null
   return (
     <details style={{ fontSize: 12, color: token.colorTextSecondary, overflowWrap: 'anywhere' }}>
       <summary style={{ cursor: 'pointer' }}>{platformLabel(issue.platform)}{conversation?.startsWith('group:') ? ' 群聊' : ''} · 来源与会话</summary>
+      {issue.botId && <div>机器人 ID：{issue.botId}</div>}
       {issue.accountId && <div>机器人账号：{issue.accountId}</div>}
       {reporter && <div>提交者：{reporter}</div>}
       {conversation && <div>来源：{conversation}</div>}

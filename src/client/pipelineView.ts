@@ -26,7 +26,19 @@ function channelStatusLabel(status?: string): string {
   }
 }
 
+export function botStatusLabel(status: string) {
+  return status === 'disabled' ? '已停用' : channelStatusLabel(status) || '状态未知'
+}
+
+export function sourceLabel(source: { platform?: string; botName?: string }) {
+  return platformLabel(source.platform) + (source.botName ? ` · ${source.botName}` : '')
+}
+
 export function channelStatuses(board: Board | null) {
+  const rows = board?.channelDiagnostics
+  if (Array.isArray(rows) && (!rows.length || rows.some(row => row.botId))) {
+    return rows.map(row => ({ label: `${sourceLabel(row)}：${botStatusLabel(row.status)}`, ready: row.status === 'ready', disabled: row.status === 'disabled' }))
+  }
   const channels = [['wecom', board?.wecomStatus], ['feishu', board?.feishuStatus]] as const
   return channels.flatMap(([platform, status]) => {
     const text = channelStatusLabel(status)
@@ -43,7 +55,7 @@ function diagnosticTime(ms: number): string {
 export function diagnosticCards(rows?: ChannelDiagnostic[]) {
   if (!Array.isArray(rows)) return []
   return rows.map(row => {
-    const status = row.status === 'disabled' ? '已停用' : channelStatusLabel(row.status)
+    const status = botStatusLabel(row.status)
     const type = ['text', 'image', 'post', 'mixed', 'group', 'c2c', 'other'].includes(row.lastType) ? row.lastType : '未知'
     const code = /^-?\d+$/.test(row.lastCode) ? `（错误码 ${row.lastCode}）` : ''
     const lines = [
@@ -55,7 +67,7 @@ export function diagnosticCards(rows?: ChannelDiagnostic[]) {
       `回复成功 ${row.replied} · 失败 ${row.replyFailed}` + (row.lastReplyAt ? ` · 最近回复 ${diagnosticTime(row.lastReplyAt)}` : ''),
       row.lastError ? `最近错误：${row.lastError}${code} · ${diagnosticTime(row.lastErrorAt)}` : '最近错误：暂无',
     ]
-    return { title: `${platformLabel(row.platform)} · ${status}`, lines }
+    return { title: `${sourceLabel(row)} · ${status}`, lines }
   })
 }
 

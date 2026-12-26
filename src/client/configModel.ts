@@ -5,7 +5,7 @@
  * 字段结构与 Host 的 Config schema 一一对应。
  */
 
-export type FieldType = 'text' | 'secret' | 'number' | 'switch' | 'select' | 'lines' | 'paragraph'
+export type FieldType = 'text' | 'number' | 'switch' | 'select' | 'lines' | 'paragraph'
 
 export interface FieldSpec {
   /** 配置路径，点号分隔，相对于插件行 config 的根。 */
@@ -42,7 +42,7 @@ export const SETTINGS_TABS: SettingsTabSpec[] = [
   {
     key: 'bot',
     label: '机器人接入',
-    description: 'QQ、企业微信和飞书可独立启用。修改标有「需重载」的设置后，请保存并重载插件。',
+    description: '可添加多个 QQ、企业微信或飞书机器人。机器人单独保存，即时生效。',
   },
   {
     key: 'issues',
@@ -59,96 +59,8 @@ export const SETTINGS_TABS: SettingsTabSpec[] = [
 export const CONFIG_GROUPS: GroupSpec[] = [
   {
     tab: 'bot',
-    title: 'QQ 机器人',
-    fields: [
-      {
-        path: 'qqEnabled',
-        label: '启用 QQ 机器人',
-        type: 'switch',
-        hint: '默认启用。关闭并重载后停止收发 QQ 消息，仍可查看历史问题。',
-        reloadRequired: true,
-      },
-      {
-        path: 'appId',
-        label: 'AppID',
-        type: 'text',
-        placeholder: '留空则读 QQBOT_APP_ID 或 .env',
-        hint: '优先级：这里填的 > 进程环境变量 > .env 文件。',
-        reloadRequired: true,
-      },
-      {
-        path: 'clientSecret',
-        label: 'AppSecret',
-        type: 'secret',
-        placeholder: '留空则读 QQBOT_CLIENT_SECRET 或 .env',
-        hint: '会以明文写进 profile 的 cordis.patch.yml，更稳妥的做法仍然是用 .env。',
-        reloadRequired: true,
-      },
-    ],
-  },
-  {
-    tab: 'bot',
-    title: 'QQ 群聊',
-    fields: [
-      { path: 'allowedGroups', label: '群白名单', type: 'lines', hint: '一行一个 group_openid；留空表示不限制。' },
-      { path: 'replyPrefix', label: '回复前缀', type: 'text' },
-    ],
-  },
-  {
-    tab: 'bot',
-    title: '企业微信智能机器人',
-    fields: [
-      {
-        path: 'wecomEnabled', label: '启用企业微信机器人', type: 'switch', reloadRequired: true,
-        hint: '默认关闭。请在企业微信中选择智能机器人的 API 模式，使用长连接。',
-      },
-      {
-        path: 'wecomBotId', label: 'BotID', type: 'text', reloadRequired: true,
-        placeholder: '留空则读 WECOM_BOT_ID 或 .env',
-        hint: 'BotID 和 Secret 分别优先读取此处设置，其次读取环境变量，最后读取 .env。',
-      },
-      {
-        path: 'wecomSecret', label: 'Secret', type: 'secret', reloadRequired: true,
-        placeholder: '留空则读 WECOM_SECRET 或 .env',
-        hint: '在此填写会将密钥以明文写入 profile 的 cordis.patch.yml。建议留空，改用环境变量 WECOM_SECRET。',
-      },
-      {
-        path: 'wecomAllowedGroups', label: '企业微信群白名单', type: 'lines', reloadRequired: true,
-        hint: '每行填写一个内部群 chatid；留空表示不限制群聊。仅接收群内 @机器人的消息。',
-      },
-      {
-        path: 'wecomRespondToC2C', label: '允许企业微信私聊', type: 'switch', reloadRequired: true,
-        hint: '默认关闭。开启后机器人也会处理私聊消息，群白名单不适用于私聊。',
-      },
-    ],
-  },
-  {
-    tab: 'bot',
-    title: '飞书自建应用机器人',
-    fields: [
-      {
-        path: 'feishuEnabled', label: '启用飞书机器人', type: 'switch', reloadRequired: true,
-        hint: '默认关闭。请为飞书企业自建应用开启机器人能力，使用长连接订阅 im.message.receive_v1。',
-      },
-      {
-        path: 'feishuAppId', label: 'App ID', type: 'text', reloadRequired: true,
-        placeholder: '留空则读 FEISHU_APP_ID 或 .env',
-        hint: 'App ID 和 App Secret 分别优先读取此处设置，其次读取环境变量，最后读取 .env。',
-      },
-      {
-        path: 'feishuAppSecret', label: 'App Secret', type: 'secret', reloadRequired: true,
-        placeholder: '留空则读 FEISHU_APP_SECRET 或 .env',
-        hint: '在此填写会将密钥以明文写入 profile 的 cordis.patch.yml。建议留空，改用环境变量 FEISHU_APP_SECRET。',
-      },
-      {
-        path: 'feishuAllowedGroups', label: '飞书群白名单', type: 'lines', reloadRequired: true,
-        hint: '每行填写一个群 chat_id；留空表示不限制群聊。仅处理群内 @本机器人的消息。',
-      },
-      {
-        path: 'feishuRespondToC2C', label: '允许飞书私聊', type: 'switch', reloadRequired: true,
-        hint: '默认关闭。开启后机器人也会处理私聊消息，群白名单不适用于私聊。',
-      },
-    ],
+    title: '共享设置',
+    fields: [{ path: 'replyPrefix', label: '回复前缀', type: 'text' }],
   },
   {
     tab: 'issues',
@@ -261,27 +173,39 @@ const TAB_BY_PATH = new Map<string, SettingsTabKey>(
   CONFIG_GROUPS.flatMap((group) => group.fields.map((field) => [field.path, group.tab] as const)),
 )
 
-// DSH 从 value 中移除 role=secret。仅为与已投影 ID 配对的三个已声明字段建立只写槽位。
-const SECRET_IDS = new Map([
-  ['clientSecret', 'appId'], ['wecomSecret', 'wecomBotId'], ['feishuAppSecret', 'feishuAppId'],
-])
+export interface Bot {
+  id: string
+  platform: 'qq' | 'wecom' | 'feishu'
+  name: string
+  accountId: string
+  enabled: boolean
+  respondToC2C: boolean
+  allowedGroups: string[]
+  configured: boolean
+  status: string
+}
 
-export function settingsValues(source: Record<string, unknown>) {
-  const values = { ...source }
-  for (const [key, id] of SECRET_IDS) {
-    if (typeof source[id] === 'string') values[key] = ''
-    else delete values[key]
+export function botDraft(bot?: Bot) {
+  return {
+    id: bot?.id, name: bot?.name ?? '', platform: bot?.platform ?? 'qq',
+    accountId: bot?.accountId ?? '', secret: '', groups: asLines(bot?.allowedGroups),
+    enabled: bot?.enabled ?? true, respondToC2C: bot?.respondToC2C ?? false,
   }
-  return values
+}
+
+export function botSave(draft: ReturnType<typeof botDraft>) {
+  const { id, name, platform, accountId, secret, groups, enabled, respondToC2C } = draft
+  return { action: 'save' as const, bot: {
+    ...(id ? { id } : {}), name: name.trim(), platform, accountId: accountId.trim(),
+    ...(secret.trim() ? { secret: secret.trim() } : {}),
+    allowedGroups: parseLines(groups), enabled, respondToC2C,
+  } }
 }
 
 export function settingsOps(values: Record<string, unknown>, draft: Record<string, unknown>) {
   return Object.entries(draft).flatMap(([key, input]) => {
     if (!TAB_BY_PATH.has(key) || readPath(values, key) === undefined) return []
-    const secret = SECRET_IDS.has(key)
-    const value = secret && typeof input === 'string' ? input.trim() : input
-    if (secret && (typeof value !== 'string' || !value)) return []
-    return [{ op: 'set' as const, path: key.split('.'), value }]
+    return [{ op: 'set' as const, path: key.split('.'), value: input }]
   })
 }
 

@@ -23,6 +23,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Schema from '@deepseek-ai/schemastery'
 import { createChannelRouter } from './channels.js'
+import { createBotStore } from './bots.js'
 import { createDiagnostics, renderDiagnostics } from './diagnostics.js'
 import { createWecomAdapter } from './wecom.js'
 import { downloadWecomImage } from './wecomMedia.js'
@@ -325,7 +326,7 @@ const OP = {
 /** 插件行名称，便于日志定位。 */
 export const name = 'dsh-spec-robot'
 /** 需要 agents 与 tools；两者都由 dsh-base 提供。 */
-export const inject = ['agents', 'tools']
+export const inject = ['agents', 'tools', 'credentials']
 
 /** 插件目录，用于定位同目录下的 .env。 */
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
@@ -1174,8 +1175,9 @@ class QqGateway {
         await this.connectOnce()
         attempt = 0
       } catch (error) {
+        this.state = 'error'
         this.report('connectionError', error?.platformCode)
-        log(this.ctx, 'warn', `网关连接失败：${error instanceof Error ? error.message : String(error)}`)
+        log(this.ctx, 'warn', 'QQ 网关连接失败，请检查账号、凭据与网络')
       }
       if (this.stopped) break
       attempt = Math.min(attempt + 1, 6)
@@ -1353,25 +1355,20 @@ export function apply(ctx, rawConfig) {
     warnAutoFix()
   })
   warnAutoFix()
-  // 连接身份与启停在重载时切换，不能把新账号的身份写到旧连接收到的问题上。
-  const qqConfig = config
-  const configured = Boolean(qqConfig.appId && qqConfig.clientSecret)
-  const qqUnavailable = !qqConfig.qqEnabled ? 'disabled' : !configured ? 'unconfigured'
-    : typeof fetch !== 'function' ? 'unsupported' : ''
-  if (qqUnavailable) log(ctx, qqUnavailable === 'disabled' ? 'info' : 'warn', `QQ 未连接：${qqUnavailable}；问题服务仍可用`)
-  const api = qqUnavailable ? null : new QqApi(qqConfig, ctx)
-  let wecomStatus = !config.wecomEnabled ? 'disabled'
-    : config.wecomBotId && config.wecomSecret ? 'connecting' : 'unconfigured'
-  if (wecomStatus === 'unconfigured') log(ctx, 'warn', '企业微信未连接：请配置 BotID 和长连接密钥后重载')
-  let feishuStatus = !config.feishuEnabled ? 'disabled'
-    : config.feishuAppId && config.feishuAppSecret ? 'connecting' : 'unconfigured'
-  if (feishuStatus === 'unconfigured') log(ctx, 'warn', '飞书未连接：请配置 App ID 和 App Secret 后重载')
+  const legacy = [
+    { id: 'legacy-qq', platform: 'qq', name: 'QQ', accountId: config.appId, secret: config.clientSecret,
+      enabled: config.qqEnabled, allowedGroups: config.allowedGroups, respondToC2C: config.respondToC2C },
+    { id: 'legacy-wecom', platform: 'wecom', name: '企业微信', accountId: config.wecomBotId, secret: config.wecomSecret,
+      enabled: config.wecomEnabled, allowedGroups: config.wecomAllowedGroups, respondToC2C: config.wecomRespondToC2C },
+    { id: 'legacy-feishu', platform: 'feishu', name: '飞书', accountId: config.feishuAppId, secret: config.feishuAppSecret,
+      enabled: config.feishuEnabled, allowedGroups: config.feishuAllowedGroups, respondToC2C: config.feishuRespondToC2C },
+  ]
+  const instances = new Map()
+  let disposed = false
+  const first = platform => [...instances.values()].find(item => item.bot.platform === platform)
+  const status = item => item?.gateway?.state || item?.state || 'disabled'
   /** conversation -> { handle, lastUsedAt } */
   const sessions = new Map()
-  /** conversation -> 被动回复序号 */
-  const replySeq = new Map()
-  /** conversation -> 最近一条入站消息的事件 ID，用于把主动发送也走成被动回复 */
-  const lastInbound = new Map()
   /** sessionId -> conversation */
   const sessionIndex = new Map()
   /** 诊断信息：最近一次失败发生在哪个阶段、错误原文、时间。 */
@@ -1391,7 +1388,6 @@ export function apply(ctx, rawConfig) {
     lastClassifyMs: 0,
     lastVerdict: '',
   })
-  const diagnostics = newDiagnostics()
 
   /**
    * 解析这个 Agent 会话要用的模型路由。
@@ -1420,7 +1416,7 @@ export function apply(ctx, rawConfig) {
    * @returns {Promise<{ handle: object }>}
    */
   async function ensureSession(message) {
-    const conversation = message.routeKey
+    const conversation = JSON.stringify([message.botId, message.routeKey])
     const existing = sessions.get(conversation)
     if (existing && ctx.agents.get(existing.handle.agent.id)) {
       existing.lastUsedAt = Date.now()
@@ -1435,7 +1431,8 @@ export function apply(ctx, rawConfig) {
     if (config.workspace) meta.cwd = config.workspace
     if (config.agentPreset) meta.agentPreset = config.agentPreset
     const handle = await ctx.agents.create({ sessionId, meta, agentOptions })
-    const entry = { handle, agentOptions, lastUsedAt: Date.now(), platform: message.platform, conversation: message.conversation }
+    const entry = { handle, agentOptions, lastUsedAt: Date.now(), platform: message.platform,
+      botId: message.botId, accountId: message.accountId, conversation: message.conversation }
     sessions.set(conversation, entry)
     sessionIndex.set(handle.agent.id, entry)
     await enforceSessionLimit()
@@ -1531,7 +1528,7 @@ export function apply(ctx, rawConfig) {
    * @param {object} message 入站消息。
    * @param {string} text 回复正文。
    */
-  async function reply(message, text) {
+  async function reply({ api, replySeq }, message, text) {
     const body = text.length > 0 ? text : '（本轮没有生成可发送的文本回复）'
     const withPrefix = config.replyPrefix.length > 0 ? `${config.replyPrefix}${body}` : body
     const chunks = splitForQq(withPrefix, config.maxReplyChars)
@@ -1552,19 +1549,22 @@ export function apply(ctx, rawConfig) {
   }
 
   const channelDiagnostics = new WeakMap()
-  const { report, snapshot } = createDiagnostics()
-  const readChannels = () => snapshot({ qq: qqUnavailable || gateway?.state || 'idle', wecom: wecomStatus, feishu: feishuStatus })
+  const readChannels = () => [...instances.values()].map(item => ({
+    ...item.metrics.snapshot({ [item.bot.platform]: status(item) })[0],
+    botId: item.bot.id, botName: item.bot.name,
+  }))
+  const report = (adapter, stage, detail) => adapter.record?.(stage, detail)
   async function sendAnswer(adapter, message, text) {
     try {
       await adapter.reply(message, text)
-      report(adapter.platform, 'replied')
+      report(adapter, 'replied')
     } catch (error) {
-      report(adapter.platform, 'reply', error?.platformCode)
+      report(adapter, 'reply', error?.platformCode)
       throw error
     }
   }
   async function handleMessage(message, adapter) {
-    report(adapter.platform, 'processed')
+    report(adapter, 'processed')
     if (!channelDiagnostics.has(adapter)) channelDiagnostics.set(adapter, newDiagnostics())
     const stats = channelDiagnostics.get(adapter)
     stats.lastEvent = message.raw
@@ -1576,7 +1576,7 @@ export function apply(ctx, rawConfig) {
       if (config.issueMode) {
         answer = await triage(message, adapter, stats)
       } else {
-        report(adapter.platform, 'verdict', 'chat')
+        report(adapter, 'verdict', 'chat')
         const entry = await ensureSession(message)
         phase = 'run'
         answer = await runAgent(entry, message.text || '[图片消息]', stats)
@@ -1593,7 +1593,7 @@ export function apply(ctx, rawConfig) {
       stats.lastErrorConversation = message.conversation
       log(ctx, 'error', `${adapter.platform} 处理失败（${phase}）：${stats.lastError}`)
       if (phase !== 'reply') {
-        report(adapter.platform, phase)
+        report(adapter, phase)
         await sendAnswer(adapter, message, `处理失败（${phase}），请联系管理员。`)
       }
     }
@@ -1698,7 +1698,7 @@ export function apply(ctx, rawConfig) {
           bytes: bytes.length,
         })
       } catch (error) {
-        report(adapter.platform, 'media', error?.platformCode)
+        report(adapter, 'media', error?.platformCode)
         log(ctx, 'warn', `${adapter.platform} 附件下载或写入失败（问题 #${issueId} 第 ${index + 1} 个）`)
       }
     }
@@ -1748,7 +1748,7 @@ export function apply(ctx, rawConfig) {
    * @param {string} text 消息正文。
    * @returns {Promise<object>}
    */
-  async function classify(text, platform) {
+  async function classify(text, adapter) {
     const llm = typeof ctx.get === 'function' ? ctx.get('llm') : undefined
     const route = resolveAgentOptions()
     if (!llm || typeof llm.stream !== 'function' || !route) return heuristicVerdict(text)
@@ -1790,11 +1790,11 @@ export function apply(ctx, rawConfig) {
       if (failure) throw new Error(failure.message)
       const verdict = parseVerdict(answer)
       if (verdict) return verdict
-      report(platform, 'classify')
+      report(adapter, 'classify')
       log(ctx, 'warn', '分类输出无法解析，回退关键词')
       return heuristicVerdict(text)
     } catch (error) {
-      report(platform, 'classify')
+      report(adapter, 'classify')
       log(ctx, 'warn', 'LLM 分类失败，回退关键词')
       return heuristicVerdict(text)
     } finally {
@@ -1819,10 +1819,10 @@ export function apply(ctx, rawConfig) {
       // 硬超时：即使适配器忽略 abort，也不能让一条消息永远没有回复。
       verdict = ['wecom', 'feishu'].includes(message.platform) && !message.text && !quoted && message.attachments.length
         ? { isIssue: true, kind: 'other', title: '图片反馈（待补充说明）', severity: 'low' }
-        : await withTimeout(classify(promptText, message.platform), CLASSIFY_TIMEOUT_MS + 5_000, '问题分类')
+        : await withTimeout(classify(promptText, adapter), CLASSIFY_TIMEOUT_MS + 5_000, '问题分类')
     } catch (error) {
       // 分类失败也要有回应：退回关键词规则，至少不让用户石沉大海。
-      report(message.platform, 'classify')
+      report(adapter, 'classify')
       log(ctx, 'warn', '分类超时或失败，回退关键词')
       verdict = heuristicVerdict(promptText)
     }
@@ -1833,7 +1833,7 @@ export function apply(ctx, rawConfig) {
       ? `${str(verdict.kind) || 'other'}/${normalizeSeverity(verdict.severity)}`
       : 'not-issue'
     if (!verdict || verdict.isIssue !== true) {
-      report(message.platform, 'verdict', 'none')
+      report(adapter, 'verdict', 'none')
       return config.defaultReply
     }
     const kind = config.issueKinds.includes(verdict.kind) ? verdict.kind : 'other'
@@ -1845,6 +1845,8 @@ export function apply(ctx, rawConfig) {
       summary: str(verdict.summary),
       platform: message.platform,
       accountId: message.accountId,
+      botId: message.botId,
+      botName: message.botName,
       conversation: message.conversation,
       reporter: message.sender,
       sourceText: promptText.slice(0, 2000),
@@ -1853,7 +1855,7 @@ export function apply(ctx, rawConfig) {
       quote: message.quote ?? null,
       media: [],
     })
-    report(message.platform, 'verdict', kind)
+    report(adapter, 'verdict', kind)
     let mediaNote = ''
     if (message.attachments.length > 0) {
       const saved = await saveAttachments(issue.id, message.attachments, adapter)
@@ -3502,10 +3504,10 @@ export function apply(ctx, rawConfig) {
     }
     add(config.clientSecret)
     add(config.feishuAppSecret)
-    add(qqConfig.feishuAppSecret)
+    for (const bot of legacy) add(bot.secret)
+    for (const { bot } of instances.values()) add(bot.secret)
     add(globalThis.process?.env?.FEISHU_APP_SECRET)
     add(config.wecomSecret)
-    add(qqConfig.wecomSecret)
     add(globalThis.process?.env?.WECOM_SECRET)
     add(globalThis.process?.env?.GITHUB_TOKEN)
     add(globalThis.process?.env?.GH_TOKEN)
@@ -4259,9 +4261,17 @@ export function apply(ctx, rawConfig) {
   // 面板数据接口：客户端面板直接读这个只读 JSON。
   // 用 inject 等待 webServer 就绪：插件可能先于 webServer 启动，直接 ctx.get 会拿到 undefined，
   // 那样所有路由都不会注册（面板表现为 HTTP 404）。
+  const botStore = createBotStore({
+    credentials: ctx.get?.('credentials') ?? ctx.credentials, legacy,
+    onLoadError: () => log(ctx, 'error', '机器人凭据读取失败，请检查凭据服务和记录后重载插件'),
+    apply: reconcileBots, status: id => status(instances.get(id)),
+  })
   const registerWebRoutes = (webCtx) => {
     const webServer = webCtx?.webServer ?? (typeof webCtx?.get === 'function' ? webCtx.get('webServer') : undefined)
     if (!webServer || typeof webServer.register !== 'function') return
+    webCtx.effect(() => webServer.register({
+      kind: 'exact', path: '/dsh-spec-robot/bots', auth: 'required', handler: botStore.handler,
+    }))
     // 当前客户端的 ConfigFormSnapshot 没有密钥标记；仅暴露是否有值，包含环境回退。
     webCtx.effect(() => webServer.register({
       kind: 'exact', path: '/dsh-spec-robot/credential-state', auth: 'required',
@@ -4277,8 +4287,8 @@ export function apply(ctx, rawConfig) {
       resource: async () => new Response(JSON.stringify({
         ...loadBoard(),
         channelDiagnostics: readChannels(),
-        wecomStatus,
-        feishuStatus,
+        wecomStatus: status(first('wecom')),
+        feishuStatus: status(first('feishu')),
         storePath: issueStorePath(),
         // 面板据此决定是否显示「分析」按钮。
         autofix: {
@@ -4584,72 +4594,103 @@ export function apply(ctx, rawConfig) {
   })
   void syncPrStates()
 
-  let gateway
-  const qq = {
-    platform: 'qq', accountId: qqConfig.appId,
-    allows: message => message.kind === 'c2c' ? config.respondToC2C
-      : config.allowedGroups.length === 0 || config.allowedGroups.includes(message.target),
-    start(receive) {
-      gateway = new QqGateway({ api, config: qqConfig, ctx, onMessage: receive, report: report.bind(null, 'qq') })
-      gateway.start()
-    },
-    stop: () => gateway?.stop(),
-    download: attachment => api.download(attachment.url),
-    reply,
-  }
-  channelDiagnostics.set(qq, diagnostics)
-  const adapters = api ? [qq] : []
-  if (feishuStatus === 'connecting') {
-    adapters.push(createFeishuAdapter({
-      report: report.bind(null, 'feishu'),
-      appId: config.feishuAppId,
-      appSecret: config.feishuAppSecret,
-      allowedGroups: config.feishuAllowedGroups,
-      respondToC2C: config.feishuRespondToC2C,
-      sdk: ctx.__qqbotTestHooks?.feishuSdk,
-      onStatus(state) {
-        feishuStatus = state
-        log(ctx, state === 'error' ? 'warn' : 'info', `飞书连接状态：${state}`)
-      },
-    }))
-  }
-  if (wecomStatus === 'connecting') {
-    adapters.push(createWecomAdapter({
-      report: report.bind(null, 'wecom'),
-      botId: config.wecomBotId,
-      secret: config.wecomSecret,
-      allowedGroups: config.wecomAllowedGroups,
-      respondToC2C: config.wecomRespondToC2C,
-      Client: ctx.__qqbotTestHooks?.wecomClient,
+  function createAdapter(item, record) {
+    const { platform, accountId, secret, allowedGroups, respondToC2C } = item.bot
+    const common = { allowedGroups, respondToC2C, report: record, onStatus(state) { item.state = state } }
+    if (platform === 'wecom') return createWecomAdapter({
+      ...common, botId: accountId, secret, Client: ctx.__qqbotTestHooks?.wecomClient,
       download: ctx.__qqbotTestHooks?.wecomDownload ?? downloadWecomImage,
-      onStatus(state) {
-        wecomStatus = state
-        log(ctx, state === 'error' ? 'warn' : 'info', `企业微信连接状态：${state}`)
+    })
+    if (platform === 'feishu') return createFeishuAdapter({
+      ...common, appId: accountId, appSecret: secret, sdk: ctx.__qqbotTestHooks?.feishuSdk,
+    })
+    const options = { appId: accountId, clientSecret: secret, apiBase: config.apiBase,
+      tokenUrl: config.tokenUrl, intents: config.intents }
+    item.api = new QqApi(options, ctx)
+    item.lastInbound = new Map()
+    item.replySeq = new Map()
+    return {
+      platform, accountId,
+      allows: message => message.kind === 'c2c' ? respondToC2C
+        : allowedGroups.length === 0 || allowedGroups.includes(message.target),
+      start(receive) {
+        item.gateway = new QqGateway({ api: item.api, config: options, ctx, onMessage: receive, report: record })
+        item.gateway.start()
       },
-    }))
+      stop: () => item.gateway?.stop(),
+      download: attachment => item.api.download(attachment.url),
+      reply: (message, text) => reply(item, message, text),
+    }
   }
-  if (Array.isArray(ctx.__qqbotTestHooks?.adapters)) adapters.push(...ctx.__qqbotTestHooks.adapters)
-  const router = createChannelRouter({
-    adapters, report,
-    processMessage(message, adapter) {
-      if (!message.text && !message.attachments?.length) return report(adapter.platform, 'filtered', 'empty')
-      if (adapter === qq) lastInbound.set(message.conversation, message.eventId)
-      return handleMessage(message, adapter)
-    },
-    onError(adapter, phase, error) {
-      if (phase === 'start' || phase === 'allows') report(adapter.platform, phase, error?.platformCode)
-      if (adapter.platform === 'wecom' && phase === 'start') wecomStatus = 'error'
-      if (adapter.platform === 'feishu' && phase === 'start') feishuStatus = 'error'
-      log(ctx, 'error', `${adapter.platform} 渠道操作失败：${phase}`)
-    },
+
+  function connect(item) {
+    const { bot } = item
+    if (!bot.enabled) return
+    if (!bot.accountId || !bot.secret) {
+      item.state = 'unconfigured'
+      log(ctx, 'warn', `${bot.platform} 未连接：账号或密钥未配置`)
+      return
+    }
+    if (bot.platform === 'qq' && typeof fetch !== 'function') { item.state = 'unsupported'; return }
+    item.state = 'connecting'
+    const record = item.metrics.report.bind(null, bot.platform)
+    const adapter = createAdapter(item, record)
+    adapter.record = record
+    channelDiagnostics.set(adapter, item.stats)
+    item.router = createChannelRouter({
+      adapters: [adapter], report: item.metrics.report,
+      processMessage(message) {
+        if (!message.text && !message.attachments?.length) return record('filtered', 'empty')
+        item.lastInbound?.set(message.conversation, message.eventId)
+        return handleMessage({ ...message, botId: bot.id, botName: item.bot.name }, adapter)
+      },
+      onError(_, phase, error) {
+        if (phase === 'start' || phase === 'allows') record(phase, error?.platformCode)
+        if (phase === 'start') item.state = 'error'
+        log(ctx, 'error', `${bot.platform} 渠道操作失败：${phase}`)
+      },
+    })
+    void item.router.start()
+  }
+
+  function reconcileBots(bots, reconnectId) {
+    if (disposed) return
+    const desired = new Map(bots.map(bot => [bot.id, bot]))
+    for (const [id, item] of instances) {
+      const next = desired.get(id)
+      const old = item.bot
+      if (next && reconnectId !== id && ['platform', 'accountId', 'secret', 'enabled', 'respondToC2C'].every(k => next[k] === old[k])
+        && JSON.stringify(next.allowedGroups) === JSON.stringify(old.allowedGroups)) {
+        item.bot = next // 仅改名时保留连接、队列及统计
+        continue
+      }
+      instances.delete(id)
+      void item.router?.stop()
+    }
+    for (const bot of bots) {
+      if (instances.has(bot.id)) continue
+      const item = { bot, state: 'disabled', metrics: createDiagnostics([bot.platform]), stats: newDiagnostics() }
+      instances.set(bot.id, item)
+      try { connect(item) } catch {
+        item.state = 'error'
+        item.metrics.report(bot.platform, 'start')
+        log(ctx, 'error', `${bot.platform} 适配器初始化失败`)
+      }
+    }
+  }
+
+  const testRouter = ctx.__qqbotTestHooks?.adapters && createChannelRouter({
+    adapters: ctx.__qqbotTestHooks.adapters, processMessage: handleMessage,
+    onError(_, phase) { log(ctx, 'error', `测试渠道失败：${phase}`) },
   })
 
   if (config.enableTools) {
-    const rowSchema = Object.fromEntries(Object.entries(readChannels()[0]).map(([key, value]) =>
+    const sample = { ...createDiagnostics().snapshot({ qq: 'idle' })[0], botId: '', botName: '' }
+    const rowSchema = Object.fromEntries(Object.entries(sample).map(([key, value]) =>
       [key, { type: typeof value === 'number' ? 'integer' : 'string' }]))
     ctx.tools.register({
       name: 'spec_robot_channel_status',
-      description: '只读查询 QQ、企业微信、飞书自插件启动以来的收件、解析、过滤、分类、回复和错误码。',
+      description: '逐台查询 QQ、企业微信、飞书机器人本次连接的状态、收件、解析、过滤、分类、回复和错误码。',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
       output: {
         schema: { type: 'object', additionalProperties: false, required: ['channels'], properties: {
@@ -4694,9 +4735,13 @@ export function apply(ctx, rawConfig) {
       async execute(args, exec) {
         const text = typeof args?.text === 'string' ? args.text : ''
         if (text.trim().length === 0) throw new Error('text 不能为空')
-        if (!api) return { ok: false, note: `QQ 渠道不可用：${qqUnavailable}` }
         const origin = sessionIndex.get(exec?.agent?.id)
         if (origin && origin.platform !== 'qq') return { ok: false, note: '不能跨渠道发送' }
+        const candidates = [...instances.values()].filter(item => item.api)
+        if (!origin && candidates.length > 1) return { ok: false, note: '多台 QQ 机器人，无法确定发送账号' }
+        const item = origin ? instances.get(origin.botId) : candidates[0]
+        if (!item?.api || (origin && origin.accountId !== item.bot.accountId)) return { ok: false, note: 'QQ 渠道不可用' }
+        const { api, replySeq, lastInbound } = item
         const conversation = str(args?.conversation) || origin?.conversation || ''
         if (conversation.length === 0) {
           return { ok: false, note: '当前会话没有可用的 QQ 目标，请显式传 conversation' }
@@ -5200,7 +5245,7 @@ export function apply(ctx, rawConfig) {
         },
       },
       execute() {
-        const event = diagnostics.lastEvent
+        const event = first('qq')?.stats.lastEvent
         return Promise.resolve({
           text: event ? JSON.stringify(event).slice(0, 4000) : '还没有收到任何入站事件',
         })
@@ -5262,19 +5307,21 @@ export function apply(ctx, rawConfig) {
         },
       },
       execute() {
+        const item = first('qq')
+        const diagnostics = item?.stats ?? newDiagnostics()
         return Promise.resolve({
-          configured,
+          configured: Boolean(item?.bot.secret && item?.bot.accountId),
           sessions: [...sessions.values()].filter(s => s.platform === 'qq').length,
           maxSessions: config.maxSessions,
           conversations: [...sessions.values()].filter(s => s.platform === 'qq').map(s => s.conversation).join(', '),
-          appIdSource: qqConfig.appIdSource,
-          secretSource: qqConfig.secretSource,
-          appIdHint: maskId(qqConfig.appId),
+          appIdSource: item?.bot.accountId === config.appId ? config.appIdSource : item ? 'credentials' : 'none',
+          secretSource: item?.bot.secret === config.clientSecret ? config.secretSource : item ? 'credentials' : 'none',
+          appIdHint: maskId(item?.bot.accountId || ''),
           envAvailable: config.envAvailable,
           dotenvPath: config.dotenvPath,
           dotenvFound: config.dotenvFound,
-          gateway: qqUnavailable || gateway?.state || 'idle',
-          bot: gateway?.botName ?? '',
+          gateway: status(item),
+          bot: item?.gateway?.botName ?? '',
           lastError: diagnostics.lastError ?? '',
           lastErrorPhase: diagnostics.lastErrorPhase,
           lastErrorAt: diagnostics.lastErrorAt,
@@ -5302,7 +5349,10 @@ export function apply(ctx, rawConfig) {
 
   ctx.effect(() => () => {
     if (reaper !== undefined) clearInterval(reaper)
-    void router.stop()
+    disposed = true
+    void testRouter?.stop()
+    for (const item of instances.values()) void item.router?.stop()
+    instances.clear()
     for (const entry of sessions.values()) {
       entry.handle.dispose().catch(() => {})
     }
@@ -5310,5 +5360,6 @@ export function apply(ctx, rawConfig) {
     sessionIndex.clear()
   })
 
-  void router.start()
+  void testRouter?.start()
+  void Promise.resolve(botStore.start()).catch(() => log(ctx, 'error', '机器人配置读取失败，未启动连接'))
 }

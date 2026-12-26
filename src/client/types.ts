@@ -96,6 +96,8 @@ export interface Issue {
   /** 旧记录没有平台字段，按 QQ 展示，不推测账号。 */
   platform?: string
   accountId?: string
+  botId?: string
+  botName?: string
   conversation?: string
   reporter?: string
   createdAt: number
@@ -401,6 +403,8 @@ export interface IssuePipeline {
 }
 
 export interface ChannelDiagnostic {
+  botId?: string
+  botName?: string
   platform: 'qq' | 'wecom' | 'feishu'
   status: string
   startedAt: number

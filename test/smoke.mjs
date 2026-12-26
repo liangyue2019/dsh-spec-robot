@@ -128,18 +128,33 @@ async function withChannelFixture(run) {
     process.env.DSH_HOME = dir
     process.env.QQBOT_DOTENV = join(dir, '.env')
     for (const key of keys.slice(2)) delete process.env[key]
-    await run((options = {}, download) => {
+    await run((options = {}, download, credentials) => {
       const routes = new Map()
       const ctx = makeContext()
       contexts.push(ctx)
+      if (credentials) ctx.get = service => service === 'credentials' ? credentials : undefined
       ctx.inject = (_, callback) => callback({
-        effect: ctx.effect, webServer: { register(route) { routes.set(route.path, route.resource) } },
+        ...ctx, webServer: { register(route) { routes.set(route.path, route) } },
       })
       const fixture = {
-        ctx, dir, replies: [],
-        board: async () => (await routes.get('/dsh-spec-robot/issues')()).json(),
-        credentialState: async () => (await routes.get('/dsh-spec-robot/credential-state')()).json(),
-        media: url => routes.get('/dsh-spec-robot/media')(new Request(`http://localhost${url}`)),
+        ctx, dir, replies: [], clients: [],
+        board: async () => (await routes.get('/dsh-spec-robot/issues').resource()).json(),
+        credentialState: async () => (await routes.get('/dsh-spec-robot/credential-state').resource()).json(),
+        media: url => routes.get('/dsh-spec-robot/media').resource(new Request(`http://localhost${url}`)),
+        async bots(body) {
+          const route = routes.get('/dsh-spec-robot/bots')
+          assert.equal(route?.auth, 'required')
+          const req = Readable.from(body ? [Buffer.from(JSON.stringify(body))] : [])
+          Object.assign(req, { url: route.path, method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json' } })
+          let status, response
+          await route.handler(req, {
+            writeHead(code) { status = code; return this },
+            end(data) { response = JSON.parse(data) },
+          })
+          assert.ok(status >= 200 && status < 300, `bots ${status}: ${response?.error}`)
+          assert.ok(response.bots.every(bot => !('secret' in bot)))
+          return response
+        },
       }
       ctx.__qqbotTestHooks = {
         feishuSdk: {
@@ -168,11 +183,18 @@ async function withChannelFixture(run) {
         },
         wecomDownload: download,
         wecomClient: class extends EventEmitter {
-          constructor(config) { super(); this.config = config; fixture.client = this }
-          connect() { this.emit('authenticated') }
-          disconnect() { fixture.stopped = true }
+          constructor(config) {
+            super(); this.config = config; fixture.client = this; fixture.clients.push(this)
+          }
+          connections = 0
+          replies = []
+          connect() { this.connections++; this.emit('authenticated') }
+          disconnect() { this.stopped = fixture.stopped = true }
           async replyStream(frame, id, text, finish) {
-            if (finish) fixture.replies.push([frame.headers.req_id, text])
+            if (finish) {
+              this.replies.push([frame.headers.req_id, text])
+              fixture.replies.push([frame.headers.req_id, text])
+            }
             return { errcode: 0 }
           }
         },
@@ -189,6 +211,113 @@ async function withChannelFixture(run) {
     removeTempDir(dir)
   }
 }
+
+async function withWecomPair(run) {
+  return withChannelFixture(async start => {
+    let record, recordKey
+    const credentials = {
+      async readRecord(key) {
+        recordKey ??= key
+        assert.deepEqual(key, recordKey)
+        return structuredClone(record)
+      },
+      async modifyRecord(key, update) {
+        const next = await update(await credentials.readRecord(key))
+        assert.equal(next.kind, 'grant')
+        assert.equal(next.payload.version, 1)
+        record = structuredClone(next)
+        return next
+      },
+    }
+    const f = start({ wecomEnabled: true, wecomBotId: 'first', wecomSecret: 'first-fixture', wecomAllowedGroups: ['g'] }, undefined, credentials)
+    await new Promise(resolve => setImmediate(resolve))
+    const initial = await f.bots()
+    assert.equal(initial.managed, false)
+    assert.deepEqual(initial.bots.map(b => b.id).sort(), ['legacy-feishu', 'legacy-qq', 'legacy-wecom'])
+    const first = initial.bots.find(b => b.id === 'legacy-wecom')
+    const created = await f.bots({ action: 'save', bot: {
+      platform: 'wecom', name: '测试二号', accountId: 'second', secret: 'second-fixture',
+      enabled: true, respondToC2C: false, allowedGroups: ['g'],
+    } })
+    assert.equal(created.managed, true)
+    const second = created.bots.find(b => b.accountId === 'second')
+    assert.ok(second?.id && second.id !== first.id)
+    assert.deepEqual(record.payload.bots.map(b => b.id).sort(), created.bots.map(b => b.id).sort())
+    assert.deepEqual(f.clients.map(c => c.config.botId), ['first', 'second'])
+    await run(f, first, second)
+    assert.doesNotMatch(JSON.stringify([initial, created, await f.bots(), await f.board(), f.ctx.logs]), /(?:first|second)-fixture/)
+  })
+}
+
+function emitWecom(client, msgid) {
+  client.emit('message', {
+    cmd: 'aibot_msg_callback', headers: { req_id: msgid },
+    body: { msgid, aibotid: client.config.botId, chattype: 'group', chatid: 'g', from: { userid: 'u' },
+      msgtype: 'text', text: { content: '登录报错，页面崩溃' } },
+  })
+}
+
+check('010 企微双实例收发、去重、问题来源与诊断独立', () => withWecomPair(async (f, first, second) => {
+  const [a, b] = f.clients
+  for (const client of [a, b, a]) emitWecom(client, 'same')
+  await new Promise(resolve => setImmediate(resolve))
+  const { issues, channelDiagnostics } = await f.board()
+  assert.equal(issues.length, 2)
+  const tool = f.ctx.registered.find(t => t.name === 'spec_robot_channel_status')
+  assert.deepEqual((await tool.execute({}, {})).channels, channelDiagnostics)
+  assert.equal(channelDiagnostics.filter(row => row.platform === 'wecom').length, 2)
+  for (const [bot, client, count] of [[first, a, 2], [second, b, 1]]) {
+    const issue = issues.find(i => i.botId === bot.id)
+    assert.deepEqual([issue.botName, issue.accountId, issue.conversation], [bot.name, bot.accountId, 'group:g'])
+    assert.equal(client.replies.length, 1)
+    assert.equal(client.replies[0][0], 'same')
+    assert.ok(client.replies[0][1].includes(`#${issue.id}（`))
+    const row = channelDiagnostics.find(r => r.botId === bot.id)
+    assert.deepEqual([row.botName, row.status, row.received, row.processed, row.replied], [bot.name, 'ready', count, 1, 1])
+    assert.ok(row.lastReceivedAt)
+  }
+  await f.bots({ action: 'delete', id: second.id })
+  assert.deepEqual((await f.board()).issues, issues)
+  assert.ok(b.stopped && !a.stopped)
+}))
+
+check('010 企微单实例停启与重连隔离，失效连接的迟到消息不转投', () => withWecomPair(async (f, first, second) => {
+  const [a, b] = f.clients
+  const id = second.id
+  b.emit('error', { errcode: 40001 })
+  b.emit('disconnected')
+  const disconnected = (await f.board()).channelDiagnostics
+  const failed = disconnected.find(r => r.botId === id)
+  assert.deepEqual([failed.status, failed.lastCode], ['disconnected', '40001'])
+  const available = disconnected.find(r => r.botId === first.id)
+  assert.ok(available.status === 'ready' && !available.lastErrorAt)
+  await f.bots({ action: 'toggle', id, enabled: false })
+  assert.ok(b.stopped)
+  emitWecom(b, 'disabled')
+  emitWecom(a, 'active')
+  await new Promise(resolve => setImmediate(resolve))
+  const { channelDiagnostics } = await f.board()
+  assert.equal(channelDiagnostics.find(r => r.botId === id).status, 'disabled')
+  assert.equal(channelDiagnostics.find(r => r.botId === first.id).replied, 1)
+  await f.bots({ action: 'toggle', id, enabled: true })
+  const resumed = f.clients.at(-1)
+  assert.notEqual(resumed, b)
+  await f.bots({ action: 'reconnect', id })
+  assert.ok(resumed.stopped)
+  const current = f.clients.at(-1)
+  assert.deepEqual(f.clients.map(c => c.config.botId), ['first', 'second', 'second', 'second'])
+  emitWecom(resumed, 'stale')
+  emitWecom(current, 'new')
+  emitWecom(a, 'active-again')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(a.connections, 1)
+  assert.ok(!a.stopped)
+  assert.deepEqual(f.clients.map(c => c.replies.map(([req]) => req)), [['active', 'active-again'], [], [], ['new']])
+  const board = await f.board()
+  assert.equal(board.issues.length, 3)
+  assert.equal(board.channelDiagnostics.find(r => r.botId === first.id).replied, 2)
+  assert.equal(board.channelDiagnostics.find(r => r.botId === id).status, 'ready')
+}))
 
 check('设置页仅接收三个密钥是否存在的布尔值，含环境回退', () => withChannelFixture(async start => {
   process.env.WECOM_SECRET = 'offline-test'
@@ -4405,11 +4534,12 @@ check('004 补充分析校验代次和 UTF-16 长度，面板可追溯，原文�
       { agent: { id: next.analysisAgentId } })
     assert.equal(report.ok, true, report.summary)
     assert.deepEqual([...h.webServer.routes.keys()].sort(), [
-      '/dsh-spec-robot/credential-state',
+      '/dsh-spec-robot/bots', '/dsh-spec-robot/credential-state',
       '/dsh-spec-robot/issues', '/dsh-spec-robot/media', '/dsh-spec-robot/autofix/check',
       '/dsh-spec-robot/analyze', '/dsh-spec-robot/fix', '/dsh-spec-robot/publish',
     ].sort())
     assert.equal(h.webServer.routes.get('/dsh-spec-robot/credential-state').auth, 'required')
+    assert.equal(h.webServer.routes.get('/dsh-spec-robot/bots').auth, 'required')
     const response = await h.webServer.routes.get('/dsh-spec-robot/issues').resource()
     const [card] = (await response.json()).issues
     assert.equal(card.sourceText, sourceText)

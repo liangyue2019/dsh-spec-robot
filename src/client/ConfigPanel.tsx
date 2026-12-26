@@ -8,6 +8,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { Button, ConfigProvider, Input, InputNumber, Select, Switch, Tabs } from 'antd'
+import BotManager from './BotManager'
 import zhCN from 'antd/locale/zh_CN'
 import type { RowConfigProps } from './types'
 import {
@@ -17,7 +18,6 @@ import {
   parseLines,
   readPath,
   settingsOps,
-  settingsValues,
   SETTINGS_TABS,
   summarizeSettingsTabs,
   validateSettings,
@@ -184,20 +184,6 @@ function Field(props: {
         />
       )
       break
-    case 'secret':
-      control = (
-        <Input.Password
-          id={id}
-          autoComplete="new-password"
-          visibilityToggle={false}
-          size="small"
-          value={typeof value === 'string' ? value : ''}
-          disabled={disabled}
-          placeholder={field.placeholder}
-          onChange={(event) => onChange(event.target.value)}
-        />
-      )
-      break
     case 'text':
     default:
       control = (
@@ -233,17 +219,8 @@ function Field(props: {
 export default function ConfigPanel(props: RowConfigProps) {
   const { view, form, onDirtyChange, onSavingChange } = props
   const [draft, setDraft] = useState<Record<string, unknown>>({})
-  const [configured, setConfigured] = useState<Record<string, boolean>>({})
-  const ready = view === 'page' && form?.state.status === 'ready'
-  useEffect(() => {
-    if (!ready) return
-    const controller = new AbortController()
-    void fetch('/dsh-spec-robot/credential-state', { cache: 'no-store', signal: controller.signal })
-      .then(response => response.ok ? response.json() : {})
-      .then(state => { if (!controller.signal.aborted) setConfigured(state ?? {}) })
-      .catch(() => { if (!controller.signal.aborted) setConfigured({}) })
-    return () => controller.abort()
-  }, [ready, form?.state.revision])
+  const [editingBot, setEditingBot] = useState(false)
+  const [savingBot, setSavingBot] = useState(false)
   const [activeTab, setActiveTab] = useState<SettingsTabKey>('bot')
   const [status, setStatus] = useState<'idle' | 'saving' | 'ok' | 'error'>('idle')
   const [detail, setDetail] = useState('')
@@ -254,12 +231,12 @@ export default function ConfigPanel(props: RowConfigProps) {
   const saving = status === 'saving'
 
   useEffect(() => {
-    onDirtyChange?.(dirtyCount > 0)
-  }, [dirtyCount, onDirtyChange])
+    onDirtyChange?.(dirtyCount > 0 || editingBot)
+  }, [dirtyCount, editingBot, onDirtyChange])
 
   useEffect(() => {
-    onSavingChange?.(saving)
-  }, [saving, onSavingChange])
+    onSavingChange?.(saving || savingBot)
+  }, [saving, savingBot, onSavingChange])
 
   if (view === 'summary') {
     return <span>在 DSH Spec Robot 中配置 QQ、企业微信和飞书机器人接入、问题登记和自动修复。</span>
@@ -276,14 +253,14 @@ export default function ConfigPanel(props: RowConfigProps) {
     return <span style={hintStyle}>当前客户端无法访问该配置命名空间。</span>
   }
 
-  const values = settingsValues(snapshot.value ?? {})
+  const values = snapshot.value ?? {}
   const disabled = !snapshot.writable
 
   /** 未改动时读宿主值，改动后读草稿。 */
   const valueOf = (path: string): unknown =>
     Object.prototype.hasOwnProperty.call(draft, path) ? draft[path] : readPath(values, path)
 
-  // 除配对的只写密钥槽位外，未投影字段不渲染、不写回。
+  // 未投影字段不渲染、不写回。
   // visibleWhen 只是条件展示，按草稿值实时判断（改了「版本来源」后 Tag 正则立即出现/隐藏）。
   const sections = CONFIG_GROUPS
     .map((group) => ({
@@ -311,7 +288,7 @@ export default function ConfigPanel(props: RowConfigProps) {
     setDraft((previous) => {
       const next = { ...previous }
       // 改回与宿主相同的值就撤销该字段的未保存状态。
-      if (valuesEqual(value, hostValue) || (field.type === 'secret' && !String(value).trim())) delete next[path]
+      if (valuesEqual(value, hostValue)) delete next[path]
       else next[path] = value
       return next
     })
@@ -379,9 +356,7 @@ export default function ConfigPanel(props: RowConfigProps) {
       }
     } catch (error) {
       setStatus('error')
-      setDetail(CONFIG_GROUPS.some(group => group.fields.some(f => f.type === 'secret' && dirtyPaths.includes(f.path)))
-        ? '密钥保存请求失败，请检查连接后重新打开设置确认。'
-        : error instanceof Error ? error.message : String(error))
+      setDetail(error instanceof Error ? error.message : String(error))
     }
   }
 
@@ -453,7 +428,10 @@ export default function ConfigPanel(props: RowConfigProps) {
       children: (
         <>
           <p style={tabDescriptionStyle}>{tab.description}</p>
-          {groups.length === 0 ? (
+          {tab.key === 'bot' ? (
+            <BotManager active={activeTab === 'bot'} disabled={disabled || saving}
+              onEditing={setEditingBot} onSaving={setSavingBot} />
+          ) : groups.length === 0 ? (
             <p style={hintStyle}>当前分组没有可在线修改的字段。</p>
           ) : null}
           {groups.map((group) => (
@@ -464,11 +442,7 @@ export default function ConfigPanel(props: RowConfigProps) {
               {group.fields.map((field) => (
                 <React.Fragment key={field.path}>
                   <Field
-                    field={field.type === 'secret' ? {
-                      ...field,
-                      placeholder: configured[field.path] === true ? '已配置 · 输入新密钥可替换' : field.placeholder,
-                      hint: `留空保留现有密钥。${field.hint ?? ''}`,
-                    } : field}
+                    field={field}
                     value={valueOf(field.path)}
                     disabled={disabled || status === 'saving'}
                     error={fieldErrors[field.path]}
@@ -511,8 +485,8 @@ export default function ConfigPanel(props: RowConfigProps) {
         <div ref={scrollRef} style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
           {sections.length === 0 ? (
             <p style={hintStyle}>Host 没有投影出任何可在线的字段。请确认插件已重载、且该行的 Config 声明了 .volatile() 字段。</p>
-          ) : (
-            <Tabs
+          ) : null}
+          <Tabs
               activeKey={activeTab}
               size="small"
               animated={false}
@@ -525,8 +499,7 @@ export default function ConfigPanel(props: RowConfigProps) {
               }}
               items={tabItems}
               onChange={(key) => selectTab(key as SettingsTabKey)}
-            />
-          )}
+          />
         </div>
 
         <div
@@ -545,10 +518,10 @@ export default function ConfigPanel(props: RowConfigProps) {
           <Button
             type="primary"
             size="small"
-            disabled={disabled || status === 'saving' || dirtyPaths.length === 0}
+            disabled={disabled || saving || savingBot || dirtyPaths.length === 0}
             onClick={() => { void save() }}
           >
-            {status === 'saving' ? '保存中…' : `保存${dirtyPaths.length > 0 ? `（${dirtyPaths.length}）` : ''}`}
+            {status === 'saving' ? '保存中…' : `保存共享设置${dirtyPaths.length > 0 ? `（${dirtyPaths.length}）` : ''}`}
           </Button>
           <Button size="small" disabled={status === 'saving' || dirtyPaths.length === 0} onClick={discard}>
             撤销
@@ -563,7 +536,7 @@ export default function ConfigPanel(props: RowConfigProps) {
           ) : detail ? (
             <span style={{ fontSize: 12, color: status === 'error' ? '#c53030' : '#2f855a' }}>{detail}</span>
           ) : (
-            <span style={{ ...hintStyle, marginTop: 0 }}>修改会先保留为草稿；点击保存后生效。</span>
+            <span style={{ ...hintStyle, marginTop: 0 }}>共享设置需另行保存。</span>
           )}
         </div>
       </div>

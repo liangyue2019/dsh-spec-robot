@@ -6,6 +6,7 @@
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import * as view from '../src/client/pipelineView.ts'
 import {
   briefFeatures,
   briefIsCurrent,
@@ -35,6 +36,27 @@ const emptyStats = {
   filtered: 0, lastFilter: '', lastFilterAt: 0, processed: 0, lastVerdict: '',
   replied: 0, replyFailed: 0, lastReplyAt: 0, lastError: '', lastErrorAt: 0, lastCode: '',
 }
+
+check('010 同平台逐台展示状态和诊断，不叠加旧渠道状态', () => {
+  const rows = [
+    { ...emptyStats, botId: 'a', botName: '客服', platform: 'qq', status: 'ready', received: 2 },
+    { ...emptyStats, botId: 'b', botName: '研发', platform: 'qq', status: 'disconnected' },
+    { ...emptyStats, botId: 'c', botName: '测试', platform: 'qq', status: 'disabled' },
+  ]
+  assert.deepEqual(channelStatuses({ channelDiagnostics: rows, wecomStatus: 'ready' }).map(s => s.label),
+    ['QQ · 客服：已连接', 'QQ · 研发：已断开', 'QQ · 测试：已停用'])
+  assert.deepEqual(channelStatuses({ channelDiagnostics: [], wecomStatus: 'ready' }), [])
+  const cards = diagnosticCards(rows)
+  assert.deepEqual(cards.map(c => c.title), ['QQ · 客服 · 已连接', 'QQ · 研发 · 已断开', 'QQ · 测试 · 已停用'])
+  assert.match(cards[0].lines.join(' '), /收件 2/)
+  assert.match(cards[1].lines.join(' '), /收件 0/)
+})
+
+check('010 问题来源显示历史机器人名，旧数据仍显示平台', () => {
+  assert.equal(view.sourceLabel({ platform: 'wecom', botName: '原名称' }), '企业微信 · 原名称')
+  assert.equal(view.sourceLabel({ platform: 'feishu' }), '飞书')
+  assert.equal(view.sourceLabel({}), 'QQ')
+})
 
 check('009 三端诊断含停用渠道，零计数说明起点，旧 Host 无诊断不报错', () => {
   assert.deepEqual(diagnosticCards(undefined), [])
