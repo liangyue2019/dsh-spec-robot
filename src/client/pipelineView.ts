@@ -86,42 +86,20 @@ export function platformLabel(platform?: string): string {
   }
 }
 
-function botKey(platform: string, id: string) {
-  return `bot:${JSON.stringify([platform, id])}`
-}
+export const sourceOptions = ['qq', 'feishu', 'wecom'].map(value => ({ value, label: platformLabel(value) }))
 
-/** 当前实例优先，历史问题补齐已删除的实例；无实例 ID 的记录只参与平台筛选。 */
-export function filterBoard(all: readonly Issue[], source: string, status: IssueStatus | 'all', rows?: ChannelDiagnostic[]) {
-  const sources = new Map<string, Map<string, string>>()
-  function group(platform: string) {
-    if (!sources.has(platform)) sources.set(platform, new Map())
-    return sources.get(platform)!
-  }
-  for (const row of rows ?? []) {
-    if (row.botId) group(row.platform).set(botKey(row.platform, row.botId), row.botName || platformLabel(row.platform))
-  }
+/** 同一平台的所有机器人合并计数，清空来源后显示全部。 */
+export function filterBoard(all: readonly Issue[], source: string, status: IssueStatus | 'all') {
   const counts = { all: 0, open: 0, doing: 0, review: 0, done: 0 }
   const issues: Issue[] = []
-  // 从新到旧，已删除实例使用最后一次登记的名称。
   for (let i = all.length - 1; i >= 0; i--) {
     const issue = all[i]
-    const key = platformKey(issue.platform)
-    const bots = group(key)
-    const bot = issue.botId && botKey(key, issue.botId)
-    if (bot && !bots.has(bot)) bots.set(bot, `${issue.botName || platformLabel(key)}（历史）`)
-    if (source && source !== key && source !== bot) continue
+    if (source && source !== platformKey(issue.platform)) continue
     counts.all++
     counts[issue.status]++
     if (status === 'all' || issue.status === status) issues.push(issue)
   }
-  const groups = [...sources].map(([key, bots]) => ({
-    label: platformLabel(key),
-    options: [
-      { value: key, label: `全部 ${platformLabel(key)}` },
-      ...[...bots].map(([value, label]) => ({ value, label })),
-    ],
-  }))
-  return { groups, counts, issues }
+  return { counts, issues }
 }
 
 export function reviewItems(items: unknown): string[] {

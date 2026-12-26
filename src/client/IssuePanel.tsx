@@ -9,6 +9,7 @@ import {
   briefSummary,
   filterBoard,
   sourceLabel,
+  sourceOptions,
   panelActions,
   reviewAction,
   reviewItems,
@@ -611,12 +612,9 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
     }
   }, [load])
 
-  const { groups, counts, issues } = useMemo(() => (
-    filterBoard(Array.isArray(board?.issues) ? board.issues : [], source, filter, board?.channelDiagnostics)
+  const { counts, issues } = useMemo(() => (
+    filterBoard(Array.isArray(board?.issues) ? board.issues : [], source, filter)
   ), [board, source, filter])
-  useEffect(() => {
-    if (board && source && !groups.some(group => group.options.some(option => option.value === source))) setSource('')
-  }, [board, source, groups])
 
   const segments = FILTERS.map((value) => ({
     value,
@@ -669,11 +667,12 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
         <Select
           size="small"
           aria-label="筛选问题来源"
-          style={{ width: 180, maxWidth: '100%' }}
-          popupMatchSelectWidth={240}
-          value={source}
-          onChange={setSource}
-          options={[{ value: '', label: '全部来源' }, ...groups]}
+          style={{ width: 116 }}
+          allowClear
+          placeholder="全部来源"
+          value={source || undefined}
+          onChange={value => setSource(value ?? '')}
+          options={sourceOptions}
         />
         <span style={{ flex: 1 }} />
         <Button size="small" onClick={() => void load()} loading={loading}>刷新</Button>

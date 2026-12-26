@@ -129,12 +129,12 @@ check('006 旧问题来源回退 QQ，其他来源及异常值不误标', () => 
   assert.equal(platformLabel(null), '未知来源')
 })
 
-check('010 零问题飞书、同平台改名与已删除历史实例按来源和状态独立筛选', () => {
-  const bots = [
-    { platform: 'qq', botId: 'a', botName: '客服' },
-    { platform: 'qq', botId: 'b', botName: '研发' },
-    { platform: 'feishu', botId: 'c', botName: '飞书测试' },
-  ]
+check('010 来源固定三平台，零问题也可选，同平台实例合并统计', () => {
+  assert.deepEqual(view.sourceOptions, [
+    { value: 'qq', label: 'QQ' },
+    { value: 'feishu', label: '飞书' },
+    { value: 'wecom', label: '企业微信' },
+  ])
   const all = [
     { id: 1, status: 'open' },
     { id: 2, status: 'done', platform: 'qq', botId: 'a', botName: '旧名' },
@@ -142,18 +142,12 @@ check('010 零问题飞书、同平台改名与已删除历史实例按来源和
     { id: 4, status: 'open', platform: 'qq', botId: 'a', botName: '客服' },
     { id: 5, status: 'open', platform: 'wecom', botId: 'd', botName: '内测' },
   ]
-  const groups = filterBoard(all, '', 'all', bots).groups
-  assert.deepEqual(groups.map(g => g.label), ['QQ', '飞书', '企业微信'])
-  const [qq, feishu, wecom] = groups.map(g => g.options)
-  assert.deepEqual(qq.map(o => o.label), ['全部 QQ', '客服', '研发'])
-  assert.equal(filterBoard(all, qq[0].value, 'all', bots).counts.all, 4)
-  const selected = filterBoard(all, qq[1].value, 'done', bots)
+  const selected = filterBoard(all, 'qq', 'done')
   assert.deepEqual(selected.issues.map(i => i.id), [2])
-  assert.equal(selected.counts.open, 1)
-  assert.equal(filterBoard(all, feishu[1].value, 'all', bots).counts.all, 0)
-  assert.equal(filterBoard([], '', 'all', bots).groups.length, 2)
-  assert.match(wecom[1].label, /内测.*历史/)
-  assert.deepEqual(filterBoard(all, wecom[1].value, 'open', bots).issues.map(i => i.id), [5])
+  assert.equal(selected.counts.open, 3)
+  assert.equal(filterBoard(all, 'feishu', 'all').counts.all, 0)
+  assert.equal(filterBoard(all, '', 'all').counts.all, 5)
+  assert.deepEqual(filterBoard(all, 'wecom', 'open').issues.map(i => i.id), [5])
 })
 
 check('006 来源与状态组合筛选，按来源统计并可恢复完整倒序列表', () => {
@@ -164,7 +158,6 @@ check('006 来源与状态组合筛选，按来源统计并可恢复完整倒序
     { id: 4, status: 'open', platform: 'test-b' },
   ]
   const qq = filterBoard(all, 'qq', 'done')
-  assert.deepEqual(qq.groups.map(g => g.options[0].value).sort(), ['qq', 'test-b', 'wecom'])
   assert.deepEqual(qq.issues.map(i => i.id), [1])
   assert.deepEqual(qq.counts, { all: 2, done: 1, open: 1, doing: 0, review: 0 })
   assert.deepEqual(filterBoard(all, 'test-b', 'done').issues, [])
