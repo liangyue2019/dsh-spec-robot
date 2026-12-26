@@ -22,10 +22,24 @@ import {
   specChangesForDisplay,
   verificationIsCurrent,
   verificationVerdictLabel,
+  wecomStatusLabel,
 } from '../src/client/pipelineView.ts'
 
 const checks = []
 function check(name, fn) { checks.push([name, fn]) }
+
+check('007 仅启用的企微显示受控状态，不展示原始错误内容', () => {
+  assert.equal(wecomStatusLabel(undefined), '')
+  assert.equal(wecomStatusLabel('disabled'), '')
+  assert.equal(wecomStatusLabel('unconfigured'), '待配置')
+  assert.equal(wecomStatusLabel('connecting'), '连接中')
+  assert.equal(wecomStatusLabel('ready'), '已连接')
+  assert.equal(wecomStatusLabel('reconnecting'), '重连中')
+  assert.equal(wecomStatusLabel('disconnected'), '已断开')
+  assert.equal(wecomStatusLabel('error'), '连接异常')
+  assert.equal(wecomStatusLabel('stopped'), '已停止')
+  assert.equal(wecomStatusLabel('unexpected raw error'), '状态未知')
+})
 
 check('006 旧问题来源回退 QQ，其他来源及异常值不误标', () => {
   assert.equal(platformLabel(), 'QQ')

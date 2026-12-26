@@ -247,7 +247,7 @@ export default function ConfigPanel(props: RowConfigProps) {
   }, [saving, onSavingChange])
 
   if (view === 'summary') {
-    return <span>在 DSH Spec Robot 中配置 QQ 机器人接入、问题登记和自动修复。</span>
+    return <span>在 DSH Spec Robot 中配置 QQ 和企业微信机器人接入、问题登记和自动修复。</span>
   }
   if (!form) {
     return <span style={hintStyle}>此插件的配置暂时不可编辑（Host 未暴露可写字段）。</span>

@@ -38,7 +38,24 @@ check('006 QQ 开关独立可见，说明默认启用及重载生效', () => {
   assert.equal(isFieldVisible(field, valueOf({ qqEnabled: false })), true)
 })
 
-check('每个字段只属于一个 tab，三块分别有 5 / 7 / 12 个字段', () => {
+check('007 企业微信配置可独立编辑，全部需重载，提示密钥明文与白名单语义', () => {
+  const fields = CONFIG_GROUPS.filter(group => group.tab === 'bot').flatMap(group => group.fields)
+    .filter(field => field.path.startsWith('wecom'))
+  assert.deepEqual(Object.fromEntries(fields.map(field => [field.path, field.type])), {
+    wecomEnabled: 'switch', wecomBotId: 'text', wecomSecret: 'secret',
+    wecomAllowedGroups: 'lines', wecomRespondToC2C: 'switch',
+  })
+  assert.ok(fields.every(field => field.reloadRequired && isFieldVisible(field, valueOf({ qqEnabled: false }))))
+  const field = path => fields.find(item => item.path === path)
+  assert.match(field('wecomEnabled').hint, /默认关闭/)
+  assert.match(field('wecomBotId').placeholder, /WECOM_BOT_ID/)
+  assert.match(field('wecomSecret').placeholder, /WECOM_SECRET/)
+  assert.match(field('wecomSecret').hint, /明文/)
+  assert.match(field('wecomAllowedGroups').hint, /chatid.*留空.*不限制/)
+  assert.match(field('wecomRespondToC2C').hint, /默认关闭/)
+})
+
+check('每个字段只属于一个 tab，三块分别有 10 / 7 / 12 个字段', () => {
   const paths = []
   const counts = { bot: 0, issues: 0, autofix: 0 }
   for (const group of CONFIG_GROUPS) {
@@ -49,7 +66,7 @@ check('每个字段只属于一个 tab，三块分别有 5 / 7 / 12 个字段', 
     }
   }
   assert.equal(new Set(paths).size, paths.length, '字段路径不应重复')
-  assert.deepEqual(counts, { bot: 5, issues: 7, autofix: 12 })
+  assert.deepEqual(counts, { bot: 10, issues: 7, autofix: 12 })
 })
 
 check('autoFix.sddMode 属于 autofix tab，三选项 auto/off/on，提示不自动创建 .specify/', () => {

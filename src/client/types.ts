@@ -403,6 +403,7 @@ export interface IssuePipeline {
 export interface Board {
   nextId: number
   issues: Issue[]
+  wecomStatus?: string
   storePath?: string
   /** Host 报告的流水线可用性，面板据此决定是否显示「分析」按钮。 */
   autofix?: { enabled: boolean; ready: boolean }

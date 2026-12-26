@@ -16,6 +16,7 @@ import {
   pipelineStatusLabel,
   specChangesForDisplay,
   verificationVerdictLabel,
+  wecomStatusLabel,
 } from './pipelineView'
 import type {
   AnalysisPlan,
@@ -647,6 +648,7 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
   }, [load])
 
   const autofixReady = board?.autofix?.ready === true
+  const wecomLabel = wecomStatusLabel(board?.wecomStatus)
 
   return (
     <div style={{ ...colors, height: '100%', display: 'flex', flexDirection: 'column', padding: '14px 20px 0' }}>
@@ -654,6 +656,11 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
         <span style={{ fontSize: 15, fontWeight: 600, color: INK }}>问题面板</span>
         <Muted>共 {counts.all} 条</Muted>
+        {wecomLabel && (
+          <Tag role="status" color={board?.wecomStatus === 'ready' ? 'success' : 'warning'}>
+            企业微信：{wecomLabel}
+          </Tag>
+        )}
         <Select
           size="small"
           aria-label="筛选问题来源"

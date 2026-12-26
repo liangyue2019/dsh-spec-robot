@@ -6,6 +6,22 @@
  */
 import type { Issue, IssuePipeline, IssueStatus } from './types'
 
+/** 旧版 Host 和停用渠道不显示状态，不透传未知错误文本。 */
+export function wecomStatusLabel(status?: string): string {
+  switch (status) {
+    case undefined:
+    case 'disabled': return ''
+    case 'unconfigured': return '待配置'
+    case 'connecting': return '连接中'
+    case 'ready': return '已连接'
+    case 'reconnecting': return '重连中'
+    case 'disconnected': return '已断开'
+    case 'error': return '连接异常'
+    case 'stopped': return '已停止'
+    default: return '状态未知'
+  }
+}
+
 function platformKey(platform?: string): string {
   if (platform === undefined) return 'qq'
   return typeof platform === 'string' && platform.trim() ? platform.trim() : '未知来源'

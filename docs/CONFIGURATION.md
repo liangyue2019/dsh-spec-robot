@@ -8,7 +8,21 @@ DSH Spec Robot 通过 DSH 设置页提供常用配置，也可以在 profile 的
 - **Profile 覆盖**：在 `$DSH_HOME/profiles/<profile>/cordis.patch.yml` 中配置 `id: dsh-spec-robot` 的 `config`。该行的 `config` 是整体替换，写入时需要保留所有需要的字段。
 - 保存后，部分字段即时生效；标注需要重载的字段、以及未在设置页显示的字段，需要重载插件（禁用再启用，或重启 DSH）。修改 `.env` 和进程环境变量后也需要重载插件。
 
-## 凭据
+## 企业微信（007）
+
+智能机器人 API 长连接，群内 @ 或获准私聊；以下项目保存后都需重载。启用后在问题面板查看连接状态。认证失败请核对机器人类型、凭据及是否有其他实例使用同一个 BotID。
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `wecomEnabled` | false | 启用企微，独立于 `qqEnabled` |
+| `wecomBotId` | 空 | BotID，回退 `WECOM_BOT_ID` |
+| `wecomSecret` | 空 | 长连接密钥，回退 `WECOM_SECRET` |
+| `wecomAllowedGroups` | [] | 每行一个 chatid，留空不限群 |
+| `wecomRespondToC2C` | false | 接受企微单聊 |
+
+按字段取配置 > 进程环境 > 下述 `.env`。表单密钥会明文写入 profile，推荐环境变量或受保护的 `.env`。图片仅接受 `ww-aibot-img-1258476243.cos.ap-guangzhou.myqcloud.com` 的 HTTPS 地址，不跟随重定向；其他域名待联调确认。PNG/JPEG/WebP/GIF，单图 15 秒、10 MiB，每条前 5 张。失败不撤销已登记问题。聊天模式不传图给模型。
+
+## QQ 凭据
 
 `appId` / `clientSecret` 按以下优先级**逐字段**取值：
 

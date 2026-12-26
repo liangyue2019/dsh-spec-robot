@@ -42,12 +42,12 @@ export const SETTINGS_TABS: SettingsTabSpec[] = [
   {
     key: 'bot',
     label: '机器人接入',
-    description: '配置 QQ 机器人和群聊。修改开关或凭据后，请保存并重载插件。',
+    description: 'QQ 和企业微信可独立启用。修改标有「需重载」的设置后，请保存并重载插件。',
   },
   {
     key: 'issues',
     label: '问题记录',
-    description: '决定群消息如何被识别为问题、如何回复，以及问题保存在哪里。',
+    description: '决定消息如何被识别为问题、如何回复，以及问题保存在哪里。',
   },
   {
     key: 'autofix',
@@ -88,10 +88,38 @@ export const CONFIG_GROUPS: GroupSpec[] = [
   },
   {
     tab: 'bot',
-    title: '群聊',
+    title: 'QQ 群聊',
     fields: [
       { path: 'allowedGroups', label: '群白名单', type: 'lines', hint: '一行一个 group_openid；留空表示不限制。' },
       { path: 'replyPrefix', label: '回复前缀', type: 'text' },
+    ],
+  },
+  {
+    tab: 'bot',
+    title: '企业微信智能机器人',
+    fields: [
+      {
+        path: 'wecomEnabled', label: '启用企业微信机器人', type: 'switch', reloadRequired: true,
+        hint: '默认关闭。请在企业微信中选择智能机器人的 API 模式，使用长连接。',
+      },
+      {
+        path: 'wecomBotId', label: 'BotID', type: 'text', reloadRequired: true,
+        placeholder: '留空则读 WECOM_BOT_ID 或 .env',
+        hint: 'BotID 和 Secret 分别优先读取此处设置，其次读取环境变量，最后读取 .env。',
+      },
+      {
+        path: 'wecomSecret', label: 'Secret', type: 'secret', reloadRequired: true,
+        placeholder: '留空则读 WECOM_SECRET 或 .env',
+        hint: '在此填写会将密钥以明文写入 profile 的 cordis.patch.yml。建议留空，改用环境变量 WECOM_SECRET。',
+      },
+      {
+        path: 'wecomAllowedGroups', label: '企业微信群白名单', type: 'lines', reloadRequired: true,
+        hint: '每行填写一个内部群 chatid；留空表示不限制群聊。仅接收群内 @机器人的消息。',
+      },
+      {
+        path: 'wecomRespondToC2C', label: '允许企业微信私聊', type: 'switch', reloadRequired: true,
+        hint: '默认关闭。开启后机器人也会处理私聊消息，群白名单不适用于私聊。',
+      },
     ],
   },
   {

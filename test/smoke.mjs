@@ -117,6 +117,109 @@ check('运行数据统一放在 DSH_HOME/dsh-spec-robot 下', async () => {
   assert(fallback.root === join(userHome, '.dsh', 'dsh-spec-robot'), `DSH_HOME 缺省时回退异常：${fallback.root}`)
 })
 
+async function withWecomFixture(run) {
+  const dir = mkdtempSync(join(tmpdir(), 'spec-robot-wecom-'))
+  const { EventEmitter } = await import('node:events')
+  const keys = ['DSH_HOME', 'QQBOT_DOTENV', 'WECOM_BOT_ID', 'WECOM_SECRET']
+  const previous = keys.map(key => process.env[key])
+  const contexts = []
+  try {
+    process.env.DSH_HOME = dir
+    process.env.QQBOT_DOTENV = join(dir, '.env')
+    delete process.env.WECOM_BOT_ID
+    delete process.env.WECOM_SECRET
+    await run((options = {}, download) => {
+      const routes = new Map()
+      const ctx = makeContext()
+      contexts.push(ctx)
+      ctx.inject = (_, callback) => callback({
+        effect: ctx.effect, webServer: { register(route) { routes.set(route.path, route.resource) } },
+      })
+      const fixture = {
+        ctx, dir, replies: [],
+        board: async () => (await routes.get('/dsh-spec-robot/issues')()).json(),
+        media: url => routes.get('/dsh-spec-robot/media')(new Request(`http://localhost${url}`)),
+      }
+      ctx.__qqbotTestHooks = {
+        wecomDownload: download,
+        wecomClient: class extends EventEmitter {
+          constructor(config) { super(); this.config = config; fixture.client = this }
+          connect() { this.emit('authenticated') }
+          disconnect() { fixture.stopped = true }
+          async replyStream(frame, id, text, finish) {
+            if (finish) fixture.replies.push([frame.headers.req_id, text])
+            return { errcode: 0 }
+          }
+        },
+      }
+      apply(ctx, { qqEnabled: false, ...options })
+      return fixture
+    })
+  } finally {
+    for (const ctx of contexts) ctx.disposeAll()
+    keys.forEach((key, i) => {
+      if (previous[i] === undefined) delete process.env[key]
+      else process.env[key] = previous[i]
+    })
+    removeTempDir(dir)
+  }
+}
+
+check('007 企微默认关闭、缺凭据不连接、配置逐字段回退且状态不泄密', () => withWecomFixture(async start => {
+  const off = start()
+  assert.equal((await off.board()).wecomStatus, 'disabled')
+  const empty = start({ wecomEnabled: true })
+  assert.equal((await empty.board()).wecomStatus, 'unconfigured')
+  assert.ok(!empty.client && !off.client)
+  writeFileSync(process.env.QQBOT_DOTENV, 'WECOM_BOT_ID=file-bot\nWECOM_SECRET=file-fixture')
+  process.env.WECOM_SECRET = 'env-fixture'
+  const a = start({ wecomEnabled: true, wecomBotId: 'config-bot' })
+  assert.equal(a.client.config.botId, 'config-bot')
+  assert.equal(a.client.config.secret, 'env-fixture')
+  assert.equal((await a.board()).wecomStatus, 'ready')
+  process.env.WECOM_BOT_ID = 'env-bot'
+  const b = start({ wecomEnabled: true, wecomSecret: 'config-fixture' })
+  assert.equal(b.client.config.botId, 'env-bot')
+  assert.equal(b.client.config.secret, 'config-fixture')
+  delete process.env.WECOM_BOT_ID
+  delete process.env.WECOM_SECRET
+  const c = start({ wecomEnabled: true })
+  assert.equal(c.client.config.botId, 'file-bot')
+  assert.equal(c.client.config.secret, 'file-fixture')
+  for (const f of [a, b, c]) {
+    assert.ok(!JSON.stringify([await f.board(), f.ctx.logs]).includes('-fixture'))
+    f.ctx.disposeAll()
+    assert.ok(f.stopped)
+  }
+}))
+
+check('007 无 QQ 时群聊与私聊同号各登记一次，图片受控保存，失败回执无敏感材料', () => withWecomFixture(async start => {
+  const fixture = start({ wecomEnabled: true, wecomBotId: 'bot', wecomSecret: 'test-secret',
+    wecomAllowedGroups: ['g'], wecomRespondToC2C: true }, async ({ aeskey }) => {
+    if (aeskey !== 'key-ok') throw new Error('key-failed')
+    return { bytes: Buffer.from('mock-image'), contentType: 'image/png' }
+  })
+  const image = aeskey => ({ msgtype: 'image', image: { url: 'https://private.invalid/image', aeskey } })
+  for (const [type, group] of [['group', 'blocked'], ['group', 'g'], ['single', '']]) {
+    const body = { msgid: 'same', aibotid: 'bot', chattype: type, chatid: group, from: { userid: 'g' },
+      ...(group ? { msgtype: 'mixed', mixed: { msg_item: [
+        { msgtype: 'text', text: { content: '登录报错' } }, image('key-ok'),
+      ] } } : image('key-failed')) }
+    for (let i = 0; i < 2; i++) fixture.client.emit('message', {
+      cmd: 'aibot_msg_callback', headers: { req_id: group || 'private' }, body,
+    })
+  }
+  await new Promise(resolve => setImmediate(resolve))
+  const { issues } = await fixture.board()
+  assert.equal(issues.length, 2)
+  assert.ok(issues.every(i => i.platform === 'wecom' && i.accountId === 'bot' && i.reporter === 'g'))
+  const media = issues.find(i => i.conversation === 'group:g').media[0]
+  assert.equal(await (await fixture.media(media.url)).text(), 'mock-image')
+  assert.deepEqual(fixture.replies.map(([id]) => id).sort(), ['g', 'private'])
+  assert.match(fixture.replies.find(([id]) => id === 'private')[1], /图片.*失败/)
+  assert.doesNotMatch(JSON.stringify([issues, fixture.ctx.logs, fixture.replies]), /private\.invalid|key-ok|key-failed|test-secret/)
+}))
+
 check('006 未配置 QQ 时保留问题服务、告警且拒绝发送', async () => {
   const ctx = makeContext()
   apply(ctx, {})
@@ -4205,6 +4308,7 @@ check('004 补充分析校验代次和 UTF-16 长度，面板可追溯，原文�
 })
 
 for (const [name, fn] of checks) {
+  if (process.argv[2] && !name.startsWith(process.argv[2])) continue
   try {
     await fn()
     results.push({ name, ok: true })
@@ -4230,4 +4334,4 @@ for (const result of results) {
   }
 }
 console.log(`\n${results.length - failed}/${results.length} passed`)
-process.exit(failed === 0 ? 0 : 1)
+process.exit(failed === 0 && results.length > 0 ? 0 : 1)

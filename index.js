@@ -23,6 +23,8 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Schema from '@deepseek-ai/schemastery'
 import { createChannelRouter } from './channels.js'
+import { createWecomAdapter } from './wecom.js'
+import { downloadWecomImage } from './wecomMedia.js'
 import {
   buildPullRequestBody,
   canStartAnalysis,
@@ -107,6 +109,12 @@ export function resolveDataPaths(env = globalThis.process?.env, home = homedir()
  * 凭据优先级仍是 config > 进程环境变量 > .env（见 resolveConfig）。
  */
 export const Config = Schema.object({
+  wecomEnabled: Schema.boolean().default(false).volatile()
+    .description('启用企业微信智能机器人长连接。企微设置修改后重载生效。'),
+  wecomBotId: Schema.string().default('').volatile().description('企微 BotID；留空读取 WECOM_BOT_ID。'),
+  wecomSecret: Schema.string().role('secret').default('').volatile().description('企微长连接密钥；留空读取 WECOM_SECRET。'),
+  wecomAllowedGroups: Schema.array(Schema.string()).default([]).volatile().description('企微群 chatid 白名单；留空不限。'),
+  wecomRespondToC2C: Schema.boolean().default(false).volatile().description('接收企微单聊消息。'),
   qqEnabled: Schema.boolean().default(true).volatile()
     .description('启用 QQ 消息收发。更改后重载插件生效，不影响问题面板。'),
   appId: Schema.string().default('').volatile()
@@ -715,6 +723,11 @@ function resolveConfig(raw) {
   const fileAppId = str(dotenv.values.QQBOT_APP_ID)
   const fileSecret = str(dotenv.values.QQBOT_CLIENT_SECRET)
   return {
+    wecomEnabled: config.wecomEnabled === true,
+    wecomBotId: str(config.wecomBotId) || str(env.WECOM_BOT_ID) || str(dotenv.values.WECOM_BOT_ID),
+    wecomSecret: str(config.wecomSecret) || str(env.WECOM_SECRET) || str(dotenv.values.WECOM_SECRET),
+    wecomAllowedGroups: Array.isArray(config.wecomAllowedGroups) ? config.wecomAllowedGroups.map(str).filter(Boolean) : [],
+    wecomRespondToC2C: config.wecomRespondToC2C === true,
     qqEnabled: config.qqEnabled !== false,
     appId: configAppId || envAppId || fileAppId,
     clientSecret: configSecret || envSecret || fileSecret,
@@ -1318,7 +1331,7 @@ export function apply(ctx, rawConfig) {
   ctx.on?.('settings/document-updated', (ns) => {
     if (str(ns) !== settingsNs) return
     config = resolveConfig(rawConfig)
-    log(ctx, 'info', '配置已热更新；qqEnabled / appId / clientSecret / issueRoute 的改动需要重载插件')
+    log(ctx, 'info', '配置已热更新；企微设置、qqEnabled / appId / clientSecret / issueRoute 的改动需要重载插件')
     warnAutoFix()
   })
   warnAutoFix()
@@ -1329,6 +1342,9 @@ export function apply(ctx, rawConfig) {
     : typeof fetch !== 'function' ? 'unsupported' : ''
   if (qqUnavailable) log(ctx, qqUnavailable === 'disabled' ? 'info' : 'warn', `QQ 未连接：${qqUnavailable}；问题服务仍可用`)
   const api = qqUnavailable ? null : new QqApi(qqConfig, ctx)
+  let wecomStatus = !config.wecomEnabled ? 'disabled'
+    : config.wecomBotId && config.wecomSecret ? 'connecting' : 'unconfigured'
+  if (wecomStatus === 'unconfigured') log(ctx, 'warn', '企业微信未连接：请配置 BotID 和长连接密钥后重载')
   /** conversation -> { handle, lastUsedAt } */
   const sessions = new Map()
   /** conversation -> 被动回复序号 */
@@ -1529,7 +1545,7 @@ export function apply(ctx, rawConfig) {
       } else {
         const entry = await ensureSession(message)
         phase = 'run'
-        answer = await runAgent(entry, message.text, stats)
+        answer = await runAgent(entry, message.text || '[图片消息]', stats)
         stats.runsCompleted++
       }
       phase = 'reply'
@@ -1629,11 +1645,11 @@ export function apply(ctx, rawConfig) {
   async function saveAttachments(issueId, attachments, adapter) {
     if (!Array.isArray(attachments) || attachments.length === 0) return []
     const dir = join(mediaRoot(), String(issueId))
-    mkdirSync(dir, { recursive: true })
     const saved = []
     for (const [index, attachment] of attachments.entries()) {
       try {
-        const { bytes, contentType } = await adapter.download(attachment.url)
+        const { bytes, contentType } = await adapter.download(attachment)
+        mkdirSync(dir, { recursive: true })
         const name = `${index + 1}${extensionOf(contentType || attachment.contentType, attachment.filename)}`
         writeFileSync(join(dir, name), bytes)
         saved.push({
@@ -1761,7 +1777,9 @@ export function apply(ctx, rawConfig) {
     let verdict
     try {
       // 硬超时：即使适配器忽略 abort，也不能让一条消息永远没有回复。
-      verdict = await withTimeout(classify(promptText), CLASSIFY_TIMEOUT_MS + 5_000, '问题分类')
+      verdict = message.platform === 'wecom' && !message.text && !quoted && message.attachments.length
+        ? { isIssue: true, kind: 'other', title: '图片反馈（待补充说明）', severity: 'low' }
+        : await withTimeout(classify(promptText), CLASSIFY_TIMEOUT_MS + 5_000, '问题分类')
     } catch (error) {
       // 分类失败也要有回应：退回关键词规则，至少不让用户石沉大海。
       log(ctx, 'warn', `分类超时或失败，回退关键词：${error instanceof Error ? error.message : String(error)}`)
@@ -1791,14 +1809,17 @@ export function apply(ctx, rawConfig) {
       quote: message.quote ?? null,
       media: [],
     })
+    let mediaNote = ''
     if (message.attachments.length > 0) {
       const saved = await saveAttachments(issue.id, message.attachments, adapter)
       if (saved.length > 0) patchIssue(issue.id, { media: saved })
+      if (saved.length < message.attachments.length) mediaNote = '（部分图片保存失败，请补充说明）'
+      if (message.attachmentsTruncated) mediaNote += '（仅处理前 5 张图片）'
     }
     enqueueAutoAnalysis(issue)
     const label = KIND_LABELS[kind] ?? kind
     const level = SEVERITY_LABELS[severity] ?? severity
-    return `已登记 ${label} #${issue.id}（优先级${level}）：${issue.title}`
+    return `已登记 ${label} #${issue.id}（优先级${level}）：${issue.title}${mediaNote}`
   }
 
   // ── M1：只读分析流水线 ─────────────────────────────────────────
@@ -3435,6 +3456,9 @@ export function apply(ctx, rawConfig) {
       if (secret.length >= 4) secrets.add(secret)
     }
     add(config.clientSecret)
+    add(config.wecomSecret)
+    add(qqConfig.wecomSecret)
+    add(globalThis.process?.env?.WECOM_SECRET)
     add(globalThis.process?.env?.GITHUB_TOKEN)
     add(globalThis.process?.env?.GH_TOKEN)
     try {
@@ -3442,6 +3466,7 @@ export function apply(ctx, rawConfig) {
       add(dotenv.values.GITHUB_TOKEN)
       add(dotenv.values.GH_TOKEN)
       add(dotenv.values.QQBOT_CLIENT_SECRET)
+      add(dotenv.values.WECOM_SECRET)
     } catch {
       // .env 不可读不影响其它已知 secret 的擦除。
     }
@@ -4193,6 +4218,7 @@ export function apply(ctx, rawConfig) {
       path: config.issueRoute,
       resource: async () => new Response(JSON.stringify({
         ...loadBoard(),
+        wecomStatus,
         storePath: issueStorePath(),
         // 面板据此决定是否显示「分析」按钮。
         autofix: {
@@ -4508,11 +4534,25 @@ export function apply(ctx, rawConfig) {
       gateway.start()
     },
     stop: () => gateway?.stop(),
-    download: url => api.download(url),
+    download: attachment => api.download(attachment.url),
     reply,
   }
   channelDiagnostics.set(qq, diagnostics)
   const adapters = api ? [qq] : []
+  if (wecomStatus === 'connecting') {
+    adapters.push(createWecomAdapter({
+      botId: config.wecomBotId,
+      secret: config.wecomSecret,
+      allowedGroups: config.wecomAllowedGroups,
+      respondToC2C: config.wecomRespondToC2C,
+      Client: ctx.__qqbotTestHooks?.wecomClient,
+      download: ctx.__qqbotTestHooks?.wecomDownload ?? downloadWecomImage,
+      onStatus(state) {
+        wecomStatus = state
+        log(ctx, state === 'error' ? 'warn' : 'info', `企业微信连接状态：${state}`)
+      },
+    }))
+  }
   if (Array.isArray(ctx.__qqbotTestHooks?.adapters)) adapters.push(...ctx.__qqbotTestHooks.adapters)
   const router = createChannelRouter({
     adapters,
@@ -4522,6 +4562,7 @@ export function apply(ctx, rawConfig) {
       return handleMessage(message, adapter)
     },
     onError(adapter, phase) {
+      if (adapter.platform === 'wecom' && phase === 'start') wecomStatus = 'error'
       log(ctx, 'error', `${adapter.platform} 渠道操作失败：${phase}`)
     },
   })
