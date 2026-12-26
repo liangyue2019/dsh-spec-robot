@@ -20,3 +20,6 @@
 先契约，再管理 → 诊断 → 隔离 → 验收。每故事按前后端并行，测试先行。
 ## Implementation Strategy
 先实现管理 MVP，再检查诊断与路由，最后联测。
+
+## Phase 7: 来源筛选回归
+- [X] T012 [US3] test/pipeline-view.mjs 覆盖空来源、改名、删除和状态联动；src/client/pipelineView.ts、src/client/IssuePanel.tsx 修正筛选和编号样式，重建验证。

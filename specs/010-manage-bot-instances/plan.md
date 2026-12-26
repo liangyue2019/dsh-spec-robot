@@ -10,3 +10,6 @@ Node ESM、现有 SDK、React TSX 与 Ant Design、宿主凭据记录。目标�
 文档见 research.md、data-model.md、contracts/http.md、quickstart.md、tasks.md。bots.js 管理存储与 HTTP，index.js 适配器创建及路由，diagnostics.js 统计，src/client 管理与面板，test 离线验证。
 ## Complexity Tracking
 无例外。首次管理写入冻结迁移快照，避免旧配置回灌；不清除用户原配置。
+
+## 来源筛选补正
+合并面板诊断和历史记录，平台与 botId 共同标识实例，当前名称优先，历史来源保留；复用分组 Select，不新增请求。卡号使用高对比粗体。

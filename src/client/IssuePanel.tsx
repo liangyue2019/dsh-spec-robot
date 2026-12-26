@@ -8,7 +8,6 @@ import { SpecChangesBlock, SpecChangesDrawer } from './SpecChanges'
 import {
   briefSummary,
   filterBoard,
-  platformLabel,
   sourceLabel,
   panelActions,
   reviewAction,
@@ -481,7 +480,7 @@ function IssueCard({ issue, autofixReady, busyKind, onAnalyze, onReview, onPubli
       styles={{ body: { padding: '10px 12px' }, header: { padding: '8px 12px', minHeight: 0 } }}
       title={(
         <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-          <Muted>#{issue.id}</Muted>
+          <strong style={{ color: 'var(--spec-robot-number)', fontWeight: 700 }}>#{issue.id}</strong>
           <Tag style={{ maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{sourceLabel(issue)}</Tag>
           <Tag color={kind.color} style={{ marginInlineEnd: 0 }}>{kind.label}</Tag>
           {issue.kind === 'bug' && severity ? (
@@ -574,6 +573,7 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
   const { token } = theme.useToken()
   const colors = {
     '--spec-robot-text': token.colorText,
+    '--spec-robot-number': token.colorTextBase,
     '--spec-robot-secondary': token.colorTextSecondary,
     '--spec-robot-subtle': token.colorFillAlter,
     '--spec-robot-border': token.colorBorderSecondary,
@@ -582,7 +582,7 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [filter, setFilter] = useState<Filter>('all')
-  const [platform, setPlatform] = useState('')
+  const [source, setSource] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [busy, setBusy] = useState<{ id: number; kind: 'analyze' | 'fix' | 'publish' | 'publish-confirm' } | null>(null)
 
@@ -611,9 +611,12 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
     }
   }, [load])
 
-  const { platforms, counts, issues } = useMemo(() => (
-    filterBoard(Array.isArray(board?.issues) ? board.issues : [], platform, filter)
-  ), [board, platform, filter])
+  const { groups, counts, issues } = useMemo(() => (
+    filterBoard(Array.isArray(board?.issues) ? board.issues : [], source, filter, board?.channelDiagnostics)
+  ), [board, source, filter])
+  useEffect(() => {
+    if (board && source && !groups.some(group => group.options.some(option => option.value === source))) setSource('')
+  }, [board, source, groups])
 
   const segments = FILTERS.map((value) => ({
     value,
@@ -666,13 +669,11 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
         <Select
           size="small"
           aria-label="筛选问题来源"
-          style={{ width: 116 }}
-          value={platform}
-          onChange={setPlatform}
-          options={[
-            { value: '', label: '全部来源' },
-            ...platforms.map(value => ({ value, label: platformLabel(value) })),
-          ]}
+          style={{ width: 180, maxWidth: '100%' }}
+          popupMatchSelectWidth={240}
+          value={source}
+          onChange={setSource}
+          options={[{ value: '', label: '全部来源' }, ...groups]}
         />
         <span style={{ flex: 1 }} />
         <Button size="small" onClick={() => void load()} loading={loading}>刷新</Button>
@@ -715,7 +716,7 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
         )}
         {board === null && error ? null : board === null ? (
           <div style={{ padding: 24, textAlign: 'center' }}><Spin /></div>
-        ) : platforms.length === 0 ? (
+        ) : !board.issues?.length && !source ? (
           <Empty
             description={
               <span>
@@ -727,7 +728,7 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
           />
         ) : issues.length === 0 ? (
           <Empty description="没有符合当前来源和状态的问题">
-            <Button size="small" onClick={() => { setPlatform(''); setFilter('all') }}>清除筛选</Button>
+            <Button size="small" onClick={() => { setSource(''); setFilter('all') }}>清除筛选</Button>
           </Empty>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
