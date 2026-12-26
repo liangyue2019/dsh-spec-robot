@@ -44,7 +44,7 @@ DSH Spec Robot 通过 DSH 设置页提供常用配置，也可以在 profile 的
 
 旧配置按字段取配置 > 进程环境 > 下述 `.env`。图片仅接受 `ww-aibot-img-1258476243.cos.ap-guangzhou.myqcloud.com` 的 HTTPS 地址，不跟随重定向；其他域名待联调确认。PNG/JPEG/WebP/GIF，单图 15 秒、10 MiB，每条前 5 张。失败不撤销已登记问题。聊天模式不传图给模型。
 
-## QQ 凭据
+## QQ 凭据（旧配置初始化）
 
 `appId` / `clientSecret` 按以下优先级**逐字段**取值：
 
@@ -67,7 +67,7 @@ QQBOT_CLIENT_SECRET=你的AppSecret
 
 `.env` 必须保持在 `.gitignore` 中。不要把 `!!js process.env.X` 写进 patch，取值不可靠；不要在文档、日志或 issue 中记录凭据。桌面版修改进程环境变量后需要完全退出并重启 DSH。
 
-未配置凭据时不连接 QQ，仍保留公共问题服务和已启用的工具；`spec_robot_qq_status` 报告 `unconfigured`，主动停用则报告 `disabled`。两种情况下 QQ 发送均被拒绝。设置页里填写 `clientSecret` 会以明文写入 profile 的 `cordis.patch.yml`，因此更推荐用 `.env` 或环境变量；长期方案是迁移到 `ctx.credentials`。
+缺少凭据的实例显示「待配置」，主动停用的实例显示「已停用」，均不影响其他机器人或问题服务。列表接管后，在「机器人接入」编辑目标机器人以更换密钥。多台 QQ 请用 `spec_robot_channel_status` 逐台查看；`spec_robot_qq_status` 的网关信息只对应首台 QQ。
 
 ## 机器人接入
 

@@ -7,6 +7,10 @@
 ```text
 dsh-spec-robot/
 ├─ index.js                 # Host 插件：QQ 网关、会话路由、问题面板后端、自动修复流水线
+├─ bots.js                  # 实例列表、旧配置迁移、凭据读写与管理接口
+├─ channels.js              # 会话队列、策略过滤与去重
+├─ diagnostics.js           # 每台机器人的内存统计与安全阶段标签
+├─ wecom.js / feishu.js     # 企业微信与飞书长连接适配器
 ├─ pipelineModel.js         # 流水线纯逻辑：校验、偏差、裁决、发布门、PR 正文
 ├─ testCommand.js           # testCommand 执行器（可注入 spawn）
 ├─ package.json             # DSH bundle / client 清单
@@ -29,7 +33,7 @@ dsh-spec-robot/
 | `pnpm install` | 安装 antd / vite / typescript 等开发依赖 |
 | `pnpm build` | Vite 构建 → 包装 → `dist/client.js` |
 | `pnpm typecheck` | `tsc --noEmit` |
-| `pnpm test` | smoke + settings-model + pipeline-model + pipeline-view 离线测试 |
+| `pnpm test` | 机器人存储与渠道、smoke、settings-model、pipeline-model、pipeline-view 离线测试 |
 
 开发时通常把仓库以 `link:` 方式加入 profile（新版包 `@local/dsh-plugin-spec-robot`）。旧链接需先按[迁移计划](../specs/005-spec-robot-brand/plan.md)更换。修改 Host 代码后重载插件；修改 `src/client/` 后必须 `pnpm build` 并刷新页面。`dist/client.js` 需要提交进仓库，否则其他 clone 无法加载客户端。
 
@@ -55,7 +59,7 @@ dsh-spec-robot/
 | 去掉 Card / Typography，卡片手写 | 253.5 KiB | 83.0 KiB | 69.6 KiB |
 | 修正 `process.env` 替换后（dev 分支被摇掉） | **233.3 KiB** | **77.4 KiB** | **65.2 KiB** |
 
-> 当前产物（含三 tab 设置面板、001/002/003 流水线面板与只读「Spec 改动」Drawer）约 **600 KiB**（`dist/client.js` 614,756 字节），为 `pnpm build` 的输出；上表是早期阶段的记录，gzip/brotli 未重测。
+> 010 机器人诊断卡片版本的 `dist/client.js` 为 649,071 字节（约 634 KiB）。上表是早期记录，gzip/brotli 未重测。
 
 结论：**体积的决定因素是用了多少个 antd 组件，不是打包器**。同一组件集下 esbuild 与 Vite 产物的差异很小；antd v5 是 CSS-in-JS，样式引擎和主题 token 在运行时必须进入 JS。`Card` 和 `Typography` 各占约 270–280 KiB，改用手写 div 后去掉近一半体积。新增 UI 组件时需关注体积影响。
 
@@ -84,7 +88,7 @@ define: { 'process.env.NODE_ENV': '"production"' }
 - 分类器直接调用 `ctx.llm.stream()`，不创建可见会话；解析失败或无 LLM 服务时回退关键词规则。
 - 问题库与媒体默认位于 `$DSH_HOME/dsh-spec-robot/`；路径常量见 `index.js` 的 `resolveDataPaths`。
 - 面板在 `main` 和 `sidebar.panellist` 中共用 ID `dsh-spec-robot-issues`；点「返回对话」调用 `ctx.layout.selectPanel(null)`。
-- 聊天模式使用 `group:<openid>` / `c2c:<openid>` 会话映射，同一 QQ 会话串行处理；QQ 侧的 token、事件字段和断线重连细节见 `index.js` 顶部模块注释。
+- 聊天模式按机器人 ID 和路由键隔离会话。路由键包含平台、账号、群聊或私聊类型与目标，同一会话串行处理。
 
 ## QQ 接入与消息处理细节
 
@@ -92,18 +96,18 @@ define: { 'process.env.NODE_ENV': '"production"' }
 - 支持群 @ 消息与单聊（C2C）事件；清洗 @ 标记、忽略空消息；可按 `allowedGroups` 限制群、按 `replyPrefix` 加前缀。
 - 被动回复以事件 ID 作为 `msg_id`，序号按**单条消息**计（1..5），不是按会话累加；长文本按 `maxReplyChars` 分段，默认最多 5 段。
 - 聊天模式的会话映射保存在内存中的 `sessionIndex`：同一 QQ 会话串行执行；按 `sessionIdleMinutes` 回收、`maxSessions` 限制数量（LRU）；新会话使用 `agentPreset` / `workspace` / 显式模型路由。
-- 工具注册受凭据完整性和 `enableTools` 控制；出错时按 `session` / `run` / `reply` 阶段记录并在 QQ 中回报原因。
+- `enableTools` 控制工具注册；QQ 缺凭据不会阻止问题服务和其他渠道工作。多台 QQ 同时可用时，主动发送需要明确的会话绑定。
 - HTTP 路由在 `ctx.inject(['webServer'], ...)` 内等待宿主服务就绪后注册；`/dsh-spec-robot/issues` 为默认只读数据路由，`/dsh-spec-robot/media/...` 提供带路径穿越保护的媒体读取，均受宿主登录令牌保护。
 
 ## 配置表单结构
 
-设置表单结构在 `src/client/configModel.ts`，三个 tab（机器人接入 / 问题记录 / 自动修复）共享草稿和保存入口。修改字段时要同步更新 Host 的 `Config` schema、`configModel.ts` 与 `test/settings-model.mjs` 的字段计数断言。字段说明见 [CONFIGURATION.md](CONFIGURATION.md)。
+共享设置通过 `src/client/configModel.ts` 和宿主表单提交，三个 tab 的字段数为 `1 / 7 / 12`。机器人列表不计入这些字段：`src/client/BotManager.tsx` 通过鉴权的 `/dsh-spec-robot/bots` 独立读写，打开时每 5 秒刷新。诊断仅随响应返回，不写入凭据。修改时对照[实例接口](../specs/010-manage-bot-instances/contracts/http.md)和[诊断字段](../specs/009-channel-diagnostics/contracts/diagnostics.md)。
 
 ## 研发流程与验证
 
 本仓库采用 Spec Kit（`specify-cli 1.5.1`，DSH 集成）。SDD 会话需要在 `dsh-spec-robot/` 仓库根打开，才能发现 `.dsh/skills/speckit-*`；日常流程、产物与质量门见 [SDD-WORKFLOW.md](SDD-WORKFLOW.md)。各阶段的规格、计划、任务与验证步骤见 [specs/](../specs/)，已执行与未执行的验证项以 [STATUS.md](STATUS.md) 为准。
 
-离线质量门：`pnpm test`、`pnpm typecheck`、`pnpm build`。测试数量以实际输出和 [STATUS.md](STATUS.md) 中的记录为准。设置字段计数为 `4 / 7 / 12`。真实 DSH 会话、面板 UI、GitHub API 等不纳入 `pnpm test`，按 001 / 002 / 003 quickstart §3、[004 T006](../specs/004-issue-review/tasks.md) 和 [005 迁移计划](../specs/005-spec-robot-brand/plan.md) 执行并记录。仓内没有 React 渲染器、jsdom、testing-library 或 react-test-renderer 依赖；`test/pipeline-view.mjs` 覆盖纯逻辑与源码契约，不替代真实交互验收。
+离线质量门：`pnpm test`、`pnpm typecheck`、`pnpm build`。测试数量以实际输出和 [STATUS.md](STATUS.md) 中的记录为准。真实 DSH 会话、面板 UI、GitHub API 等不纳入 `pnpm test`。按对应规格的验证步骤联调，尤其是[诊断](../specs/009-channel-diagnostics/quickstart.md)与[多实例](../specs/010-manage-bot-instances/quickstart.md)。`test/pipeline-view.mjs` 覆盖纯逻辑与源码契约，不替代真实交互验收。
 
 002 的离线测试约定：`createPipelineHarness({ sdd: true })` 在初始提交前写入 `.specify/memory/constitution.md`、`.specify/templates/*`、`.specify/scripts/*` 与 `specs/001-existing`、`specs/002-other` 的 spec/plan/tasks，供受保护路径与历史保留断言使用；`{ sdd: { onlySpec: true } }` 只写 `specs/001-existing/spec.md` 用来测补建 plan/tasks。`createRepoFixture`/`createPipelineHarness` 仍只用临时本地 git 仓库、假 `sessionController`/`whenIdle`/`fetch`，不访问真实 QQ、LLM、GitHub 或公网。分析只读回归覆盖 report 后写提交、`git rm --cached` 的恢复顺序与失败/无报告分析后的清理，需保持 `watchAnalysisSession` 的 idle 复检与 `startFix` 首次修复 HEAD/clean 门不被回退。
 
