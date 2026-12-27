@@ -4,7 +4,7 @@
  * 单独放在这里，既不依赖 React / antd，也方便离线测试。
  * 仅展示 Host Config schema 中仍归共享设置管理的字段。
  */
-import type { Project, ProjectState } from './types'
+import type { BotRoute, Project, ProjectState } from './types'
 
 // 桌面窗口上沿为可拖动标题栏，右上角另有原生窗口按钮。
 export const drawerInset = { top: 44 }
@@ -17,6 +17,40 @@ export function hasProjectSettings(state: Partial<ProjectState> | null | undefin
   return !!state?.botProjects && Array.isArray(state.projects) && state.projects.some(p => p?.id === 'default') &&
     state.projects.every(p => typeof p?.ready === 'boolean' && typeof p.autoFix?.enabled === 'boolean' &&
       typeof p.autoFix.repoUrl === 'string' && typeof p.autoFix.localPath === 'string')
+}
+
+type Bindings = Pick<ProjectState, 'botProjects' | 'botRoutes'>
+
+export function hasRouting(state: Partial<Bindings>) {
+  return !!state.botRoutes && typeof state.botRoutes === 'object' && !Array.isArray(state.botRoutes)
+}
+
+export function routeForBot(state: Bindings, id: string): BotRoute {
+  const route = state.botRoutes?.[id]
+  if (route) return route
+  return { projectIds: [state.botProjects[id] ?? 'default'], defaultProjectId: null, groups: [] }
+}
+
+export function relatedBots(state: Bindings, bots: Bot[], projectId: string) {
+  return bots.filter(b => routeForBot(state, b.id).projectIds.includes(projectId)).map(b => b.id)
+}
+
+export function changeProjects(route: BotRoute, projectIds: string[]): BotRoute {
+  const keep = (id: string) => projectIds.includes(id)
+  return { projectIds, defaultProjectId: route.defaultProjectId && keep(route.defaultProjectId) ? route.defaultProjectId : null,
+    groups: route.groups.map(g => ({ ...g, projectIds: g.projectIds.filter(keep) })) }
+}
+
+export function routeError(route: BotRoute) {
+  const groups = new Set<string>()
+  for (const rule of route.groups) {
+    const id = rule.groupId.trim()
+    if (!id) return '请填写群 ID。'
+    if (groups.has(id)) return '群 ID 重复，请合并规则。'
+    groups.add(id)
+    if (!rule.projectIds.length) return '请为每个群选择项目，或移除空规则。'
+  }
+  return ''
 }
 
 export type FieldType = 'text' | 'number' | 'switch' | 'lines' | 'paragraph'

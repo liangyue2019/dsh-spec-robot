@@ -96,19 +96,33 @@ export function platformLabel(platform?: string): string {
 
 export const sourceOptions = ['qq', 'feishu', 'wecom'].map(value => ({ value, label: platformLabel(value) }))
 
+// 仅用于筛选，不作为真实 projectId 提交。旧问题缺失字段，显式 null 才是待分配。
+export const UNASSIGNED = ':unassigned'
+
+export function issueReady(ready: ReadonlySet<string>, id: Issue['projectId']) {
+  return id !== null && ready.has(id ?? 'default')
+}
+
+export function assignmentOptions(projects?: Board['projects']) {
+  return (projects ?? []).filter(p => !p.archived).map(p => ({ value: p.id, label: p.key ? `${p.name} · #${p.key}` : p.name }))
+}
+
 /** 同一平台的所有机器人合并计数，清空来源后显示全部。 */
 export function filterBoard(all: readonly Issue[], source: string, status: IssueStatus | 'all', projectId = '') {
   const counts = { all: 0, open: 0, doing: 0, review: 0, done: 0 }
   const issues: Issue[] = []
+  let unassigned = 0
   for (let i = all.length - 1; i >= 0; i--) {
     const issue = all[i]
-    if (projectId && projectId !== (issue.projectId ?? 'default')) continue
     if (source && source !== platformKey(issue.platform)) continue
+    const matchesStatus = status === 'all' || issue.status === status
+    if (matchesStatus && issue.projectId === null) unassigned++
+    if (projectId && projectId !== (issue.projectId === null ? UNASSIGNED : issue.projectId ?? 'default')) continue
     counts.all++
     counts[issue.status]++
-    if (status === 'all' || issue.status === status) issues.push(issue)
+    if (matchesStatus) issues.push(issue)
   }
-  return { counts, issues }
+  return { counts, issues, unassigned }
 }
 
 export function reviewItems(items: unknown): string[] {

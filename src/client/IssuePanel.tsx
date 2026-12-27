@@ -4,11 +4,15 @@ import { Feedback, ReviewDialog, SourceInfo } from './Review'
 import type { ReviewAction } from './pipelineView'
 import { SettingOutlined } from '@ant-design/icons'
 import SettingsDrawer from './SettingsDrawer'
+import AssignProject from './AssignProject'
 import ProjectManager from './ProjectManager'
 import { SpecChangesBlock, SpecChangesDrawer } from './SpecChanges'
 import {
+  assignmentOptions,
   briefSummary,
   filterBoard,
+  issueReady,
+  UNASSIGNED,
   sourceLabel,
   sourceOptions,
   panelActions,
@@ -438,9 +442,10 @@ function PipelineBlock({ pipeline, children }: { pipeline: IssuePipeline; childr
 }
 
 /** 一条问题：antd Card。 */
-function IssueCard({ issue, projectName, autofixReady, busyKind, onAnalyze, onReview, onPublish, onPublishConfirm }: {
+function IssueCard({ issue, projectName, assignment, autofixReady, busyKind, onAnalyze, onReview, onPublish, onPublishConfirm }: {
   issue: Issue
   projectName: string
+  assignment?: React.ReactNode
   autofixReady: boolean
   busyKind: 'analyze' | 'fix' | 'publish' | 'publish-confirm' | null
   onAnalyze: (id: number) => void
@@ -483,7 +488,7 @@ function IssueCard({ issue, projectName, autofixReady, busyKind, onAnalyze, onRe
       title={(
         <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
           <strong style={{ color: 'var(--spec-robot-number)', fontWeight: 700 }}>#{issue.id}</strong>
-          <Tag color="geekblue" style={{ maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{projectName}</Tag>
+          <Tag color={issue.projectId === null ? 'orange' : 'geekblue'} style={{ maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{projectName}</Tag>
           <Tag style={{ maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{sourceLabel(issue)}</Tag>
           <Tag color={kind.color} style={{ marginInlineEnd: 0 }}>{kind.label}</Tag>
           {issue.kind === 'bug' && severity ? (
@@ -570,6 +575,7 @@ function IssueCard({ issue, projectName, autofixReady, busyKind, onAnalyze, onRe
             if (message) setReviewError(message)
             else setReviewing(false)
           }} />}
+        {assignment}
         <SourceInfo issue={issue} />
       </div>
     </Card>
@@ -592,6 +598,7 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
   const [filter, setFilter] = useState<Filter>('all')
   const [source, setSource] = useState('')
   const [projectId, setProjectId] = useState('')
+  const [assigned, setAssigned] = useState('')
   const [projectsOpen, setProjectsOpen] = useState(false)
   const projectRevision = useRef(0)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -626,10 +633,21 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
     }
   }, [load])
 
-  const { counts, issues } = useMemo(() => (
+  const { counts, issues, unassigned } = useMemo(() => (
     filterBoard(Array.isArray(board?.issues) ? board.issues : [], source, filter, projectId)
   ), [board, source, filter, projectId])
   const projectNames = new Map((board?.projects ?? []).map(p => [p.id, p.archived ? `${p.name}（已归档）` : p.name]))
+  const targets = assignmentOptions(board?.projects)
+  const pendingLabel = `待分配 ${unassigned}`
+  const filters = Array.from(projectNames, ([value, label]) => ({ value, label }))
+  if (board?.botRoutes || unassigned || projectId === UNASSIGNED) filters.unshift({ value: UNASSIGNED, label: pendingLabel })
+
+  function onAssigned(updated: Issue, name: string) {
+    projectRevision.current++
+    setAssigned(`问题 #${updated.id} 已分配至 ${name}`)
+    setBoard(current => current && { ...current, issues: current.issues.map(i => i.id === updated.id ? updated : i) })
+    void load()
+  }
 
   const segments = FILTERS.map((value) => ({
     value,
@@ -675,7 +693,7 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
         <Muted>共 {counts.all} 条</Muted>
         <Select size="small" aria-label="筛选项目" style={{ width: 150 }} allowClear showSearch optionFilterProp="label"
           placeholder="全部项目" value={projectId || undefined} onChange={value => setProjectId(value ?? '')}
-          options={Array.from(projectNames, ([value, label]) => ({ value, label }))} />
+          options={filters} />
         <Select
           size="small"
           aria-label="筛选问题来源"
@@ -687,6 +705,7 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
           options={sourceOptions}
         />
         <span style={{ flex: 1 }} />
+        {unassigned > 0 && projectId !== UNASSIGNED && <Button size="small" onClick={() => setProjectId(UNASSIGNED)}>{pendingLabel}</Button>}
         <Button size="small" disabled={!board?.projects} onClick={() => setProjectsOpen(true)}>项目管理</Button>
         <Button size="small" onClick={() => void load()} loading={loading}>刷新</Button>
         <Button
@@ -705,6 +724,7 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
         void load()
       }} />
       {projectsOpen && board && <ProjectManager projects={board.projects} botProjects={board.botProjects} enabled={board.autofix?.enabled}
+        botRoutes={board.botRoutes} knownGroups={board.knownGroups}
         onClose={() => setProjectsOpen(false)} onChange={state => {
           projectRevision.current++
           setBoard(current => current && { ...current, ...state })
@@ -717,6 +737,7 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
         style={{ marginBottom: 12 }}
       />
 
+      {assigned && <Alert type="success" role="status" message={assigned} closable afterClose={() => setAssigned('')} style={{ marginBottom: 8 }} />}
       <div style={{ flex: 1, overflowY: 'auto', paddingBottom: 12 }}>
         {error && <Alert type="error" showIcon message="操作或加载失败" description={error} />}
         {board === null && error ? null : board === null ? (
@@ -741,8 +762,11 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
               <IssueCard
                 key={`${issue.id}:${issue.pipeline?.analysisId ?? ''}`}
                 issue={issue}
-                projectName={projectNames.get(issue.projectId ?? 'default') ?? (issue.projectId || '默认项目')}
-                autofixReady={ready.has(issue.projectId ?? 'default')}
+                projectName={issue.projectId === null ? '待分配' : projectNames.get(issue.projectId ?? 'default') ?? (issue.projectId || '默认项目')}
+                autofixReady={issueReady(ready, issue.projectId)}
+                assignment={issue.projectId === null && (board.botRoutes && !issue.pipeline
+                  ? <AssignProject issue={issue} options={targets} onAssigned={onAssigned} />
+                  : <Muted>无法分配此问题，请核对流水线状态和插件版本。</Muted>)}
                 busyKind={busy?.id === issue.id ? busy.kind : null}
                 onAnalyze={(id) => { void runAction('analyze', id) }}
                 onReview={({ kind, ...fields }) => runAction(kind, issue.id, fields)}

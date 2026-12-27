@@ -44,6 +44,35 @@ check('011 项目筛选先于状态计数；清除项目保留来源与状态，
   assert.deepEqual(filterBoard(issues, 'qq', 'done', '').issues, [issues[1], issues[0]])
 })
 
+check('013 待分配独立于默认项目，按当前来源和状态统计，切换项目不重置其他条件', () => {
+  const rows = [
+    { id: 1, platform: 'qq', status: 'open' },
+    { id: 2, platform: 'qq', status: 'open', projectId: null },
+    { id: 3, platform: 'qq', status: 'done', projectId: null },
+    { id: 4, platform: 'wecom', status: 'open', projectId: null },
+    { id: 5, platform: 'qq', status: 'open', projectId: 'default' },
+  ]
+  const defaults = filterBoard(rows, 'qq', 'open', 'default')
+  assert.deepEqual(defaults.issues.map(i => i.id), [5, 1])
+  assert.equal(defaults.unassigned, 1)
+  const pool = filterBoard(rows, 'qq', 'open', view.UNASSIGNED)
+  assert.deepEqual(pool.issues.map(i => i.id), [2])
+  assert.deepEqual(pool.counts, { all: 2, open: 1, doing: 0, review: 0, done: 1 })
+  assert.equal(filterBoard(rows, '', 'all').unassigned, 3)
+  assert.deepEqual(filterBoard(rows, 'qq', 'open').issues.map(i => i.id), [5, 2, 1])
+})
+
+check('013 待分配不可执行，手动分配仅列出活动项目，未配置修复也允许接收', () => {
+  const projects = [{ id: 'default', name: '旧项目', ready: true }, { id: 'b', name: '新项目', key: 'NEW', ready: false },
+    { id: 'c', name: '归档', archived: true, ready: true }]
+  const ready = view.readyProjects({ projects })
+  assert.equal(view.issueReady(ready, undefined), true)
+  assert.equal(view.issueReady(ready, null), false)
+  assert.deepEqual(panelActions(pipeline(), view.issueReady(ready, null)), ALL_FALSE)
+  assert.deepEqual(view.assignmentOptions(projects), [{ value: 'default', label: '旧项目' }, { value: 'b', label: '新项目 · #NEW' }])
+  assert.deepEqual(view.assignmentOptions(undefined), [])
+})
+
 check('012 旧 Host 无项目就绪信息时只允许默认项目沿用全局状态', () => {
   const autofix = { enabled: true, ready: true }
   assert.deepEqual([...view.readyProjects({ autofix })], ['default'])

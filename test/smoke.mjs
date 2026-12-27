@@ -260,13 +260,88 @@ async function withWecomPair(run) {
   })
 }
 
-function emitWecom(client, msgid) {
+function emitWecom(client, msgid, content = '登录报错，页面崩溃', chatid = 'g') {
   client.emit('message', {
     cmd: 'aibot_msg_callback', headers: { req_id: msgid },
-    body: { msgid, aibotid: client.config.botId, chattype: 'group', chatid: 'g', from: { userid: 'u' },
-      msgtype: 'text', text: { content: '登录报错，页面崩溃' } },
+    body: { msgid, aibotid: client.config.botId, chattype: 'group', chatid, from: { userid: 'u' },
+      msgtype: 'text', text: { content } },
   })
 }
+
+check('013 两台企微共享项目：群限制优先、标识不越界、默认不跨群、改绑不移动历史', () => withWecomPair(async (f, first, second) => {
+  const botIds = [first.id, second.id]
+  const create = async key => (await f.projects({ action: 'create', key, name: key, botIds })).projects.find(p => p.key === key).id
+  const a = await create('MALL'), b = await create('APP')
+  const board = await f.board()
+  for (const id of botIds) {
+    assert.ok(board.botRoutes[id].projectIds.includes(a))
+    assert.ok(board.botRoutes[id].projectIds.includes(b))
+  }
+  const route = (bot, projectIds, defaultProjectId, groups = []) => f.projects({
+    action: 'route', botId: bot.id, projectIds, defaultProjectId, groups,
+  })
+  await route(first, [a, b], b, [{ groupId: 'g', projectIds: [a] }, { groupId: 'blocked', projectIds: [b] }])
+  await route(second, [a, b], a)
+  const [left, right] = f.clients
+  emitWecom(left, 'skip', '#APP 登录报错', 'blocked') // 群规则不能绕过白名单
+  for (const client of [left, right]) {
+    emitWecom(client, 'plain')
+    emitWecom(client, 'explicit', '#APP 登录报错')
+    emitWecom(client, 'explicit', '#APP 登录报错')
+  }
+  await new Promise(resolve => setImmediate(resolve))
+  const before = await f.board()
+  assert.equal(before.issues.length, 4)
+  const forBot = id => before.issues.filter(i => i.botId === id).map(i => [i.messageId, i.projectId])
+  assert.deepEqual(forBot(first.id), [['plain', a], ['explicit', null]])
+  assert.deepEqual(forBot(second.id), [['plain', a], ['explicit', b]])
+  assert.equal(left.replies.length, 2)
+  assert.equal(right.replies.length, 2)
+  assert.match(left.replies.find(([id]) => id === 'explicit')[1], /待分配/)
+  assert.doesNotMatch(right.replies.find(([id]) => id === 'explicit')[1], /待分配/)
+  const { status, response } = await f.request('projects')
+  assert.equal(status, 200)
+  assert.deepEqual(response.botRoutes, before.botRoutes)
+  assert.deepEqual(response.knownGroups, before.knownGroups)
+  for (const id of botIds) assert.deepEqual(response.knownGroups[id], ['g'])
+  await route(first, [b], null)
+  emitWecom(left, 'after')
+  await new Promise(resolve => setImmediate(resolve))
+  const after = await f.board()
+  assert.deepEqual(after.issues.slice(0, 4), before.issues)
+  assert.equal(after.issues[4].projectId, b)
+}))
+
+check('013 无默认的歧义、无效标识和显式清空只登记待分配，人工分配一次并保留原文', () => withWecomPair(async (f, first) => {
+  const { projects } = await f.projects({ action: 'create', name: '商城', key: 'MALL' })
+  const mall = projects.find(p => p.key === 'MALL').id
+  const route = projectIds => f.projects({ action: 'route', botId: first.id, projectIds, defaultProjectId: null, groups: [] })
+  const [client] = f.clients
+  await route(['default', mall])
+  emitWecom(client, 'ambiguous')
+  emitWecom(client, 'unknown', '#UNKNOWN 页面崩溃')
+  await new Promise(resolve => setImmediate(resolve))
+  await route([])
+  emitWecom(client, 'unbound')
+  await new Promise(resolve => setImmediate(resolve))
+  const { issues } = await f.board()
+  assert.deepEqual(issues.map(i => [i.messageId, i.projectId, i.routingReason]), [
+    ['ambiguous', null, 'ambiguous'], ['unknown', null, 'unknown-key'], ['unbound', null, 'unbound'],
+  ])
+  assert.equal(client.replies.length, 3)
+  for (const [, text] of client.replies) assert.match(text, /待分配/)
+  const assign = { action: 'assign', id: issues[1].id, projectId: mall }
+  const { issue } = await f.projects(assign)
+  assert.equal(issue.projectId, mall)
+  assert.equal(issue.pipeline, undefined)
+  for (const field of ['id', 'sourceText', 'messageId', 'botId', 'media', 'conversation', 'createdAt', 'status']) {
+    assert.deepEqual(issue[field], issues[1][field], field)
+  }
+  assert.equal(issue.sourceText, '#UNKNOWN 页面崩溃')
+  await f.projects({ ...assign, projectId: 'default' }, 400)
+  assert.deepEqual((await f.board()).issues, [issues[0], issue, issues[2]])
+  assert.equal(client.replies.length, 3)
+}))
 
 check('011 项目名称校验、改名、归档与恢复保持身份，非法操作不落库', () => withWecomPair(async (f, first) => {
   const created = await f.projects({ action: 'create', name: ' Mall ' })
@@ -4565,6 +4640,33 @@ check('004 无待确认问题也拒绝过期分析，兼容仅提交 id 的修�
     assert.deepEqual(h.readIssue(), issue)
     const result = await h.callRoute('/dsh-spec-robot/fix', { id: 1 })
     assert.equal(result.status, 200, result.body.message)
+  } finally { h.cleanup() }
+})
+
+check('013 待分配问题即使默认仓库已就绪也不能经面板或工具执行；分配后只允许手动启动', async () => {
+  const h = createPipelineHarness()
+  try {
+    h.writeIssue({ ...h.readIssue(), projectId: null, routingReason: 'ambiguous' })
+    const before = h.readBoard()
+    const response = await h.webServer.routes.get('/dsh-spec-robot/issues').resource()
+    const board = await response.json()
+    assert.equal(board.projects.find(p => p.id === 'default').ready, true)
+    assert.equal(board.issues[0].projectId, null)
+    const listed = await h.tools.spec_robot_issues.execute({ action: 'list' }, {})
+    assert.match(listed.summary, /待分配/)
+    for (const action of ['analyze', 'fix', 'publish']) {
+      const result = await h.callRoute(`/dsh-spec-robot/${action}`, { id: 1 })
+      assert.equal(result.status, 400)
+      assert.equal((await h.tools.spec_robot_autofix.execute({ action, id: 1 }, {})).ok, false)
+    }
+    assert.deepEqual(h.readBoard(), before)
+    const assigned = await h.callRoute('/dsh-spec-robot/projects', { action: 'assign', id: 1, projectId: 'default' })
+    assert.equal(assigned.status, 200, assigned.body.error)
+    assert.equal(h.readIssue().projectId, 'default')
+    assert.equal(h.readIssue().pipeline, undefined)
+    assert.equal(h.controller.sessions.length, 0)
+    const { issue } = await runAnalysis(h)
+    assert.equal(issue.pipeline.projectConfig.projectId, 'default')
   } finally { h.cleanup() }
 })
 

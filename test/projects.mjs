@@ -2,17 +2,19 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { resolve } from 'node:path'
 import { RequestError } from '../bots.js'
+import * as routing from '../projects.js'
 import { projectHandler, projectView, validateSource, withProjects } from '../projects.js'
 
 const localPath = resolve('fixture repo')
 const repoUrl = 'https://example.org/team/app.git'
 const legacy = { enabled: true, repoUrl: localPath, baseBranch: 'stable', deployRef: 'latest-tag', maxConcurrent: 2 }
 
-function fixture() {
-  let board = withProjects({ issues: [{ id: 1 }] })
+function fixture(issues = [{ id: 1 }]) {
+  let board = withProjects({ issues })
+  const instances = new Map([['qq', {}], ['wx', {}]])
   const global = { ...legacy }
-  const handler = projectHandler({ loadBoard: () => structuredClone(board), saveBoard: next => { board = next },
-    instances: new Map(), botStore: { start() {}, available: () => true }, getAutoFix: () => global })
+  const handler = projectHandler({ loadBoard: () => withProjects(structuredClone(board)), saveBoard: next => { board = next },
+    instances, botStore: { start() {}, available: () => true }, getAutoFix: () => global })
   async function call(body, expected = 200) {
     let status, data
     await handler({ method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json' },
@@ -22,8 +24,81 @@ function fixture() {
     if (expected !== 200) assert.ok(data.error)
     return data
   }
-  return { global, call, read: () => structuredClone(board) }
+  return { global, call, instances, read: () => structuredClone(board) }
 }
+
+const rule = (projectIds, defaultProjectId = null, groups = []) => ({ projectIds, defaultProjectId, groups })
+
+test('013 单绑定和隐式默认保留；显式路由可清空，不被旧 bind 覆盖', async () => {
+  const { read, call } = fixture()
+  const { projects: [, { id }] } = await call({ action: 'create', name: 'A' })
+  await call({ action: 'bind', botId: 'qq', projectId: id })
+  const old = read()
+  delete old.botRoutes
+  assert.deepEqual(routing.effectiveRoute(withProjects(old), 'qq'), rule([id]))
+  assert.deepEqual(routing.effectiveRoute(old, 'wx'), rule(['default']))
+  await call({ action: 'route', botId: 'qq', ...rule([]) })
+  assert.deepEqual((await call()).botRoutes.qq, rule([]))
+  assert.deepEqual(read().botProjects, {})
+  await call({ action: 'bind', botId: 'qq', projectId: 'default' }, 400)
+  assert.deepEqual(routing.effectiveRoute(read(), 'qq'), rule([]))
+})
+
+test('013 双向修改只影响匹配项目，清除失效默认，防止移除群规则最后一个成员', async () => {
+  const { read, call, instances } = fixture()
+  const { projects: [, a], botRoutes } = await call({ action: 'create', name: 'A', botIds: ['qq', 'wx'] })
+  assert.deepEqual(botRoutes, { qq: rule(['default', a.id]), wx: rule(['default', a.id]) })
+  const group = { groupId: 'group-1', projectIds: [a.id] }
+  const route = rule(['default', a.id], a.id, [group])
+  await call({ action: 'route', botId: 'qq', ...route })
+  await call({ action: 'edit', id: a.id, name: 'A2' })
+  const before = read()
+  const remove = { action: 'edit', id: a.id, name: 'A3', botIds: ['wx'] }
+  await call(remove, 400)
+  await call({ action: 'archive', id: a.id }, 400)
+  assert.deepEqual(read(), before)
+  await call({ action: 'route', botId: 'qq', ...rule(route.projectIds, a.id, [{ ...group, projectIds: route.projectIds }]) })
+  assert.deepEqual((await call(remove)).botRoutes, {
+    qq: rule(['default'], null, [{ ...group, projectIds: ['default'] }]), wx: rule(['default', a.id]),
+  })
+  instances.delete('wx')
+  await call({ action: 'archive', id: a.id })
+  assert.ok((await call()).projects[1].archived)
+  await call({ action: 'route', botId: 'qq', ...route }, 400)
+})
+
+test('013 非法路由拒绝落库，已损坏路由拒绝读取而非回落默认项目', async () => {
+  const { call, read } = fixture()
+  const before = read()
+  const group = { groupId: 'g', projectIds: ['default'] }
+  for (const bad of [rule(['missing']), rule(['default', 'default']), rule([], 'default'), rule('default'),
+    rule(['default'], null, [group, group]), rule(['default'], null, [{ ...group, groupId: ' ' }]),
+    rule([], null, [group]), rule(['default'], null, [{ ...group, projectIds: [] }]), rule(['default'], null, [null])]) {
+    await call({ action: 'route', botId: 'wx', ...bad }, 400)
+    assert.throws(() => withProjects({ ...read(), botRoutes: { wx: bad } }))
+  }
+  await call({ action: 'route', botId: 'missing', ...rule([]) }, 400)
+  for (const botIds of [['missing'], ['qq', 'qq'], null]) await call({ action: 'create', name: 'A', botIds }, 400)
+  assert.deepEqual(read(), before)
+})
+
+test('013 按机器人去重已登记群，待分配只可分配一次并保留原始反馈和附件', async () => {
+  const feedback = { id: 1, projectId: null, botId: 'qq', conversation: 'group:g', status: 'open', sourceText: '异常', media: [{ url: 'image' }] }
+  const { call, read } = fixture([feedback, { ...feedback, id: 2, pipeline: {} }, { id: 3, botId: 'wx', conversation: 'group:g2' },
+    { id: 4, botId: 'qq', conversation: 'c2c:user' }])
+  const { knownGroups, projects: [, a] } = await call({ action: 'create', name: 'A' })
+  assert.deepEqual(knownGroups, { qq: ['g'], wx: ['g2'] })
+  const assign = { action: 'assign', id: 1, projectId: a.id }
+  for (const id of [2, 3, '1', 0, 9]) await call({ ...assign, id }, 400)
+  await call({ action: 'archive', id: a.id })
+  await call(assign, 400)
+  await call({ action: 'restore', id: a.id })
+  const { issue } = await call(assign)
+  assert.deepEqual(issue, { ...issue, ...feedback, projectId: a.id })
+  assert.equal(issue.pipeline, undefined)
+  await call({ ...assign, projectId: 'default' }, 400)
+  assert.deepEqual(read().issues[0], issue)
+})
 
 test('仅默认项目投影旧仓库，不落库、不扩散本机字段；显式保存后不再继承', async () => {
   const { call, global, read } = fixture()

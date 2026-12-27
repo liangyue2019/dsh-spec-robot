@@ -10,17 +10,98 @@ export function withProjects(board) {
     board.projects = [{ id: DEFAULT_PROJECT, name: '默认项目', archived: false }]
     board.botProjects = {}
   }
-  const { projects, botProjects } = board
+  if (board.botRoutes === undefined) board.botRoutes = {}
+  const { projects, botProjects, botRoutes } = board
   if (!Array.isArray(projects) || !projects.some(p => p.id === DEFAULT_PROJECT && !p.archived)
-    || !botProjects || typeof botProjects !== 'object' || Array.isArray(botProjects)) {
+    || !botProjects || typeof botProjects !== 'object' || Array.isArray(botProjects)
+    || !botRoutes || typeof botRoutes !== 'object' || Array.isArray(botRoutes)) {
     throw new Error('问题库项目配置损坏')
   }
   const active = new Set(projects.filter(p => !p.archived).map(p => p.id))
   if (Object.values(botProjects).some(id => !active.has(id))) throw new Error('机器人项目绑定失效')
+  for (const [botId, route] of Object.entries(botRoutes)) {
+    if (!botId || Object.hasOwn(botProjects, botId)) throw new Error('机器人路由与旧绑定冲突')
+    botRoutes[botId] = checkedRoute(route, active)
+  }
   for (const issue of board.issues) {
     if (issue.projectId === undefined) issue.projectId = DEFAULT_PROJECT
   }
   return board
+}
+
+// 显式 projectIds: [] 必须保留：仅缺少路由时才兼容旧实例的单项/默认归属。
+export function effectiveRoute(board, botId) {
+  if (board.botRoutes && Object.hasOwn(board.botRoutes, botId)) return board.botRoutes[botId]
+  const id = Object.hasOwn(board.botProjects, botId) ? board.botProjects[botId] : DEFAULT_PROJECT
+  return { projectIds: [id], defaultProjectId: null, groups: [] }
+}
+
+function checkedIds(ids, allowed, label) {
+  if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !allowed.has(id)) || new Set(ids).size !== ids.length) {
+    throw new RequestError(`${label}不存在、已失效或重复，请刷新后重试。`)
+  }
+  return ids
+}
+
+function checkedRoute(route, active) {
+  const projectIds = checkedIds(route?.projectIds, active, '关联项目')
+  const { defaultProjectId, groups } = route
+  const allowed = new Set(projectIds)
+  if (defaultProjectId !== null && !allowed.has(defaultProjectId)) throw new RequestError('默认项目须在关联项目中。')
+  if (!Array.isArray(groups)) throw new RequestError('请提交群聊路由列表。')
+  const seen = new Set()
+  const rules = groups.map(group => {
+    const groupId = text(group?.groupId, '群 ID')
+    if (!groupId || seen.has(groupId)) throw new RequestError('群 ID 不能为空或重复。')
+    seen.add(groupId)
+    const ids = checkedIds(group.projectIds, allowed, '群聊范围内的项目')
+    if (!ids.length) throw new RequestError('每个群聊至少要有一个允许的项目。')
+    return { groupId, projectIds: ids }
+  })
+  return { projectIds, defaultProjectId, groups: rules }
+}
+
+function setRoute(board, botId, route) {
+  delete board.botProjects[botId]
+  board.botRoutes[botId] = route
+}
+
+// 从项目侧维护关联时，不改动机器人在其他项目上的默认项和群范围。
+function updateMembership(board, project, botIds, instances) {
+  if (botIds === undefined) return
+  const selected = new Set(checkedIds(botIds, instances, '机器人'))
+  if (project.archived && selected.size) throw new RequestError('请先恢复已归档项目。')
+  for (const id of instances.keys()) {
+    const route = effectiveRoute(board, id)
+    const linked = route.projectIds.includes(project.id)
+    if (linked === selected.has(id)) continue
+    if (!linked) {
+      setRoute(board, id, { ...route, projectIds: [...route.projectIds, project.id] })
+      continue
+    }
+    const without = ids => ids.filter(item => item !== project.id)
+    const groups = route.groups.map(group => ({ ...group, projectIds: without(group.projectIds) }))
+    if (groups.some(group => !group.projectIds.length)) {
+      throw new RequestError('解除关联会清空群聊范围，请先在机器人路由中修改或移除对应群规则。')
+    }
+    setRoute(board, id, {
+      projectIds: without(route.projectIds),
+      defaultProjectId: route.defaultProjectId === project.id ? null : route.defaultProjectId,
+      groups,
+    })
+  }
+}
+
+function knownGroups(issues) {
+  const groups = new Map()
+  for (const { botId, conversation } of issues) {
+    if (!botId || typeof conversation !== 'string' || !conversation.startsWith('group:')) continue
+    const id = conversation.slice('group:'.length)
+    if (!id) continue
+    if (!groups.has(botId)) groups.set(botId, new Set())
+    groups.get(botId).add(id)
+  }
+  return Object.fromEntries([...groups].map(([id, groupIds]) => [id, [...groupIds]]))
 }
 
 function projectName(projects, value, except) {
@@ -110,7 +191,7 @@ export function projectView(board, globalAutoFix = {}) {
     const ready = enabled && !archived && autoFix.enabled
     return { id, name, archived, key, description, autoFix, ready, inherited }
   })
-  return { projects, botProjects: board.botProjects, enabled }
+  return { projects, botProjects: board.botProjects, botRoutes: board.botRoutes, knownGroups: knownGroups(board.issues), enabled }
 }
 
 function details(projects, body, current) {
@@ -125,14 +206,33 @@ function details(projects, body, current) {
   return { name, key, description, autoFix }
 }
 
-function change({ projects, botProjects }, body, instances) {
+function change(board, body, instances) {
+  const { projects, botProjects, botRoutes } = board
   const { action, botId, projectId } = body
   if (action === 'create') {
-    projects.push({ id: randomUUID(), ...details(projects, body), archived: false })
+    const project = { id: randomUUID(), ...details(projects, body), archived: false }
+    updateMembership(board, project, body.botIds, instances)
+    projects.push(project)
+    return
+  }
+  if (action === 'assign') {
+    const issue = Number.isSafeInteger(body.id) && body.id > 0 && board.issues.find(row => row.id === body.id)
+    if (!issue || issue.projectId !== null || issue.pipeline != null) throw new RequestError('只能分配尚未归属且没有流水线的问题，请刷新后重试。')
+    if (!projects.some(p => p.id === projectId && !p.archived)) throw new RequestError('项目不存在或已归档。')
+    issue.projectId = projectId
+    issue.updatedAt = Date.now()
+    delete issue.routingReason
+    return issue
+  }
+  if (action === 'route') {
+    if (!instances.has(botId)) throw new RequestError('机器人不存在，请刷新。')
+    const active = new Set(projects.filter(p => !p.archived).map(p => p.id))
+    setRoute(board, botId, checkedRoute(body, active))
     return
   }
   if (action === 'bind') {
     if (!instances.has(botId)) throw new RequestError('机器人不存在，请刷新。')
+    if (Object.hasOwn(botRoutes, botId)) throw new RequestError('已有项目路由，请刷新后在机器人路由中修改。')
     if (!projects.some(p => p.id === projectId && !p.archived)) throw new RequestError('项目不存在或已归档。')
     if (projectId === DEFAULT_PROJECT) delete botProjects[botId]
     else botProjects[botId] = projectId
@@ -140,15 +240,18 @@ function change({ projects, botProjects }, body, instances) {
   }
   const project = projects.find(p => p.id === body.id)
   if (!project) throw new RequestError('项目不存在，请刷新。')
-  if (action === 'edit') Object.assign(project, details(projects, body, project))
-  else if (action === 'rename') project.name = projectName(projects, body.name, project)
+  if (action === 'edit') {
+    Object.assign(project, details(projects, body, project))
+    updateMembership(board, project, body.botIds, instances)
+  } else if (action === 'rename') project.name = projectName(projects, body.name, project)
   else if (action === 'restore') project.archived = false
   else if (action === 'archive') {
     if (project.id === DEFAULT_PROJECT) throw new RequestError('默认项目不能归档。')
-    for (const [id, target] of Object.entries(botProjects)) {
-      if (target !== project.id) continue
-      if (instances.has(id)) throw new RequestError('请先将该项目的机器人改绑至其他项目。')
+    for (const id of [...Object.keys(botProjects), ...Object.keys(botRoutes)]) {
+      if (!effectiveRoute(board, id).projectIds.includes(project.id)) continue
+      if (instances.has(id)) throw new RequestError('请先解除该项目与机器人的关联。')
       delete botProjects[id] // 已删除的机器人不再拥有绑定
+      delete botRoutes[id]
     }
     project.archived = true
   } else throw new RequestError('未知项目操作。')
@@ -165,14 +268,14 @@ export function projectHandler({ loadBoard, saveBoard, instances, botStore, getA
       if (req.method !== 'POST') throw new RequestError('仅支持 GET 或 POST。', 405)
       const body = await readBody(req)
       await botStore.start()
-      if (!botStore.available() && ['archive', 'bind'].includes(body.action)) {
+      if (!botStore.available() && (body.botIds !== undefined || ['archive', 'bind', 'route'].includes(body.action))) {
         throw new RequestError('无法确认机器人绑定，请检查机器人配置。', 503)
       }
       // 读取、校验、更新与写回必须连续，避免覆盖并发入站登记。
       const board = loadBoard()
-      change(board, body, instances)
+      const issue = change(board, body, instances)
       saveBoard(board)
-      send(200, projectView(board, getAutoFix()))
+      send(200, { ...projectView(board, getAutoFix()), issue })
     } catch (error) {
       if (error instanceof RequestError) send(error.code, { error: error.message })
       else send(500, { error: `项目${req.method === 'GET' ? '读取' : '保存'}失败，请检查问题库格式和读写权限。` })

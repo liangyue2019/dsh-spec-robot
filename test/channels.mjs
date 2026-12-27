@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createChannelRouter } from '../channels.js'
+import { createChannelRouter, routeIssue } from '../channels.js'
 
 function channel(platform, accountId = 'a') {
   return {
@@ -43,6 +43,28 @@ test('同号消息按平台、账号、类型和目标隔离，覆盖伪造来�
   assert.equal(new Set(a.replies.map(r => r.message.routeKey)).size, 3)
   assert.deepEqual(errors, [])
   await router.stop()
+})
+
+test('013 候选范围先于标识、唯一项目和默认项；不匹配不回落', () => {
+  const projects = [{ id: 'a', key: 'A' }, { id: 'b', key: 'WEB_2' }, { id: 'c', key: 'C' }]
+  const route = { projectIds: ['a', 'b', 'c'], defaultProjectId: 'c', groups: [
+    { groupId: 'g', projectIds: ['a', 'b'] }, { groupId: 'one', projectIds: ['a'] },
+  ] }
+  const pick = (text, target = 'g', kind = 'group') => routeIssue(projects, route, {
+    text, target, kind, quote: { text: '#A' }, projectId: 'wrong',
+  })
+  assert.equal(pick('反馈 #web_2：登录失败').projectId, 'b')
+  assert.equal(pick('#A #a 重复').projectId, 'a')
+  assert.equal(pick('#A #WEB_2').routingReason, 'conflict')
+  assert.equal(pick('#C 登录').routingReason, 'out-of-scope')
+  assert.equal(pick('#BAD 登录', 'one').routingReason, 'unknown-key')
+  assert.equal(pick('登录', 'one').projectId, 'a')
+  assert.equal(pick('#123 https://example.org/#A').routingReason, 'ambiguous')
+  assert.equal(pick('私聊', 'g', 'c2c').projectId, 'c')
+  assert.equal(pick('#WEB_2 反馈', 'g', 'c2c').projectId, 'b')
+  assert.equal(pick('#A', 'other').projectId, 'a')
+  assert.equal(pick('#A.bad 登录', 'other').projectId, null)
+  assert.equal(routeIssue(projects, { ...route, projectIds: [], groups: [] }, inbound).projectId, null)
 })
 
 test('项目在入队时确定，改绑不影响已收到的消息', async () => {

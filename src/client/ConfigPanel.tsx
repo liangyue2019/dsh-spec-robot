@@ -10,14 +10,12 @@ import type { CSSProperties, ReactNode } from 'react'
 import { Button, ConfigProvider, Input, InputNumber, Switch, Tabs, Tag } from 'antd'
 import BotManager from './BotManager'
 import ProjectManager from './ProjectManager'
+import { requestProjects } from './RouteEditor'
 import zhCN from 'antd/locale/zh_CN'
 import type { ProjectState, RowConfigProps } from './types'
 import {
   asLines,
   CONFIG_GROUPS,
-  hasProjectSettings,
-  projectReadError,
-  reloadProjects,
   projectStatus,
   parseLines,
   readPath,
@@ -216,12 +214,7 @@ function ProjectOverview({ disabled, enabled }: { disabled: boolean; enabled: un
     setError('')
     async function load() {
       try {
-        const response = await fetch('/dsh-spec-robot/projects', { signal, cache: 'no-store', mode: 'same-origin' })
-        if (!response.ok) throw new Error(projectReadError(response.status))
-        const data = await response.json()
-        if (!hasProjectSettings(data) || typeof data.enabled !== 'boolean') {
-          throw new Error(reloadProjects)
-        }
+        const data = await requestProjects({ signal })
         if (!signal.aborted) setState(data)
       } catch (cause) {
         if (!signal.aborted) setError(cause instanceof Error ? cause.message : '无法连接到 Host')

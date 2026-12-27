@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Drawer, Input, InputNumber, Select, Switch, theme } from 'antd'
-import type { Project, ProjectAutoFix } from './types'
-import { drawerInset } from './configModel'
+import type { Project, ProjectAutoFix, ProjectState } from './types'
+import { drawerInset, relatedBots, type Bot } from './configModel'
+import { platformLabel } from './pipelineView'
 
-type Draft = Pick<Project, 'name' | 'key' | 'description' | 'autoFix'>
+type Draft = Pick<Project, 'name' | 'key' | 'description' | 'autoFix'> & { botIds?: string[] }
 export type ProjectSave = Draft & ({ action: 'create' } | { action: 'edit'; id: string })
 type Probe = { state: 'running' | 'success' | 'error'; message: string }
 
@@ -25,7 +26,8 @@ const pair = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(mi
 const field = { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 4, alignContent: 'start' }
 const row = { display: 'flex', gap: 10, alignItems: 'center', justifyContent: 'space-between' }
 
-export default function ProjectEditor({ project, busy, enabled, error, onSave, onCancel }: {
+export default function ProjectEditor({ project, bots, botError, state, busy, enabled, error, onSave, onCancel }: {
+  bots?: Bot[]; botError: boolean; state: ProjectState
   project?: Project; busy: boolean; enabled?: boolean; error: string
   onSave: (action: ProjectSave) => void; onCancel: () => void
 }) {
@@ -104,6 +106,14 @@ export default function ProjectEditor({ project, busy, enabled, error, onSave, o
       </div>
       <label style={field}>项目说明<Input.TextArea disabled={busy} value={draft.description} maxLength={500}
         autoSize={{ minRows: 2, maxRows: 4 }} placeholder="可选，最多 500 字" onChange={e => setDraft({ ...draft, description: e.target.value })} /></label>
+      {!project?.archived && <div style={field}>关联机器人
+        <Select mode="multiple" allowClear aria-label="关联机器人" optionFilterProp="label" disabled={busy || !bots?.length}
+          placeholder={botError ? '无法读取机器人，原关联将保留' : !bots ? '加载中…' : bots.length ? '选择一台或多台机器人' : '请先接入机器人'}
+          options={bots?.map(b => ({ value: b.id, label: b.name === platformLabel(b.platform) ? b.name : `${platformLabel(b.platform)} · ${b.name}` }))}
+          value={draft.botIds ?? (project && bots ? relatedBots(state, bots, project.id) : [])}
+          onChange={botIds => setDraft({ ...draft, botIds })} />
+        <span style={muted}>保存后仅影响新反馈。关联多个项目且没有唯一匹配或可用默认项时，反馈进入待分配。取消关联也会从默认项和群范围中移除此项目。可在「项目路由」调整。</span>
+      </div>}
       <div style={row}><strong>代码仓库</strong>
         <Button size="small" disabled={busy || !hasSource} loading={probe?.state === 'running'} onClick={checkRepo}>检测仓库</Button>
       </div>

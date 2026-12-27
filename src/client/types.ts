@@ -86,7 +86,8 @@ export interface IssueQuote {
 }
 
 export interface Issue {
-  projectId?: string
+  projectId?: string | null
+  routingReason?: string
   id: number
   kind: IssueKind
   severity?: IssueSeverity
@@ -453,9 +454,17 @@ export interface Project {
   inherited: boolean
 }
 
+export interface BotRoute {
+  projectIds: string[]
+  defaultProjectId: string | null
+  groups: { groupId: string; projectIds: string[] }[]
+}
+
 export interface ProjectState {
   projects: Project[]
   botProjects: Record<string, string>
+  botRoutes?: Record<string, BotRoute>
+  knownGroups?: Record<string, string[]>
   enabled?: boolean
 }
 

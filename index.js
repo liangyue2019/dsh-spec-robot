@@ -23,9 +23,9 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Schema from '@deepseek-ai/schemastery'
-import { createChannelRouter } from './channels.js'
+import { createChannelRouter, routeIssue } from './channels.js'
 import { createBotStore, readBody, RequestError } from './bots.js'
-import { DEFAULT_PROJECT, projectHandler, projectView, validateSource, withProjects } from './projects.js'
+import { DEFAULT_PROJECT, effectiveRoute, projectHandler, projectView, validateSource, withProjects } from './projects.js'
 import { createDiagnostics, renderDiagnostics } from './diagnostics.js'
 import { createWecomAdapter } from './wecom.js'
 import { downloadWecomImage } from './wecomMedia.js'
@@ -1839,7 +1839,8 @@ export function apply(ctx, rawConfig) {
     const kind = config.issueKinds.includes(verdict.kind) ? verdict.kind : 'other'
     const severity = kind === 'bug' ? normalizeSeverity(verdict.severity) : 'low'
     const issue = addIssue({
-      projectId: message.projectId ?? DEFAULT_PROJECT,
+      projectId: message.projectId === undefined ? DEFAULT_PROJECT : message.projectId,
+      ...(message.projectId === null ? { routingReason: message.routingReason } : {}),
       kind,
       severity,
       title: str(verdict.title) || promptText.slice(0, 30),
@@ -1864,10 +1865,11 @@ export function apply(ctx, rawConfig) {
       if (saved.length < message.attachments.length) mediaNote = '（部分图片保存失败，请补充说明）'
       if (message.attachmentsTruncated) mediaNote += '（仅处理前 5 张图片）'
     }
-    enqueueAutoAnalysis(issue)
+    if (issue.projectId !== null) enqueueAutoAnalysis(issue)
     const label = KIND_LABELS[kind] ?? kind
     const level = SEVERITY_LABELS[severity] ?? severity
-    return `已登记 ${label} #${issue.id}（优先级${level}）：${issue.title}${mediaNote}`
+    const pending = issue.projectId === null ? '（项目待分配，请管理员在问题面板确认）' : ''
+    return `已登记 ${label} #${issue.id}（优先级${level}）${pending}：${issue.title}${mediaNote}`
   }
 
   // ── M1：只读分析流水线 ─────────────────────────────────────────
@@ -1886,6 +1888,7 @@ export function apply(ctx, rawConfig) {
     const board = loadBoard()
     const issue = board.issues.find(row => row.id === id)
     if (!issue) return { ok: false, message: `没有问题 #${id}` }
+    if (issue.projectId === null) return { ok: false, message: '项目待分配，请先在问题面板指定项目。' }
     if (stage === 'publish' && issue.pipeline?.status === 'verify_failed') {
       return { ok: false, message: '当前验证失败，不能发布，请先重新修复并验证' }
     }
@@ -4359,9 +4362,9 @@ export function apply(ctx, rawConfig) {
       auth: 'required',
       resource: async () => {
         const board = loadBoard()
-        const { projects } = projectView(board, config.autoFix)
+        const { projects, botRoutes, knownGroups } = projectView(board, config.autoFix)
         return Response.json({
-          ...board, projects,
+          ...board, projects, botRoutes, knownGroups,
           channelDiagnostics: readChannels(),
           wecomStatus: status(first('wecom')),
           feishuStatus: status(first('feishu')),
@@ -4707,10 +4710,10 @@ export function apply(ctx, rawConfig) {
     channelDiagnostics.set(adapter, item.stats)
     item.router = createChannelRouter({
       adapters: [adapter], report: item.metrics.report,
-      resolveProject() {
-        if (!config.issueMode) return DEFAULT_PROJECT
-        const { botProjects } = loadBoard()
-        return Object.hasOwn(botProjects, bot.id) ? botProjects[bot.id] : DEFAULT_PROJECT
+      resolveProject(message) {
+        if (!config.issueMode) return { projectId: null, routingReason: 'unbound' }
+        const board = loadBoard()
+        return routeIssue(board.projects, effectiveRoute(board, bot.id), message)
       },
       processMessage(message) {
         if (!message.text && !message.attachments?.length) return record('filtered', 'empty')
@@ -4889,6 +4892,7 @@ export function apply(ctx, rawConfig) {
         const issues = kind ? board.issues.filter((issue) => issue.kind === kind) : board.issues
         if (issues.length === 0) return { ok: true, count: 0, summary: '问题面板里还没有条目' }
         const names = new Map(board.projects.map(p => [p.id, p.name]))
+        names.set(null, '待分配')
         const lines = issues.map((issue) => {
           const label = KIND_LABELS[issue.kind] ?? issue.kind
           return `#${issue.id} [${issue.status}] ${label} · ${issue.title} [${names.get(issue.projectId) ?? '未知项目'}]`
@@ -5056,6 +5060,7 @@ export function apply(ctx, rawConfig) {
         const board = loadBoard()
         const issue = board.issues.find((entry) => entry.id === id)
         if (!issue) return { ok: false, summary: `没有编号为 ${id} 的问题` }
+        if (issue.projectId === null) return { ok: false, summary: '项目待分配，不能写入流水线。' }
         const pipeline = issue.pipeline ?? {}
         const policy = pipeline.projectConfig ?? (issue.projectId === DEFAULT_PROJECT ? projectFor(board, issue)?.autoFix : undefined)
         if (!policy || (pipeline.projectConfig && policy.projectId !== issue.projectId)) {

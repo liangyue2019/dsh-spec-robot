@@ -1,6 +1,26 @@
 const WINDOW = 2048
 const nonempty = value => typeof value === 'string' && value.trim() !== ''
 
+// 只解析正文的独立 #KEY，不解析引用、URL 锚点和 #123 问题号。
+// 群规则只缩小候选范围，不能扩大绑定或替代适配器的白名单。
+export function routeIssue(projects, route, message) {
+  const pending = routingReason => ({ projectId: null, routingReason })
+  const group = message.kind === 'group' && route.groups.find(g => g.groupId === message.target)
+  const candidates = group ? group.projectIds.filter(id => route.projectIds.includes(id)) : route.projectIds
+  if (!candidates.length) return pending('unbound')
+  const tags = String(message.text ?? '').matchAll(/(?:^|[\s，。；：、（(])#([A-Za-z][^\s，。；：、！？（）(),:;!?]*)/g)
+  const keys = new Set(Array.from(tags, match => match[1].toUpperCase()))
+  if (keys.size > 1) return pending('conflict')
+  if (keys.size) {
+    const target = projects.find(p => !p.archived && keys.has(p.key))
+    if (!target) return pending('unknown-key')
+    return candidates.includes(target.id) ? { projectId: target.id } : pending('out-of-scope')
+  }
+  if (candidates.length === 1) return { projectId: candidates[0] }
+  if (candidates.includes(route.defaultProjectId)) return { projectId: route.defaultProjectId }
+  return pending('ambiguous')
+}
+
 // Host 传入已启用、凭据齐全的适配器。每次启动独占一组回调，停用后旧回调永久失效。
 export function createChannelRouter({ adapters, processMessage, resolveProject, onError, report = () => {} }) {
   let running
@@ -27,7 +47,11 @@ export function createChannelRouter({ adapters, processMessage, resolveProject, 
         const message = { ...input, platform, accountId, routeKey }
         // 归属由本机配置决定，且不能被等待中的前一条消息或之后的改绑改变。
         if (resolveProject) {
-          try { message.projectId = resolveProject() }
+          try {
+            const decision = resolveProject(message)
+            message.projectId = typeof decision === 'string' ? decision : decision.projectId
+            message.routingReason = decision.routingReason
+          }
           catch (error) { return onError(adapter, 'project', error) }
         }
 

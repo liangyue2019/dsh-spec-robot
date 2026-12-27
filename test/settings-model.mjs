@@ -36,14 +36,41 @@ check('新建在抽屉正文，标题栏留出空间，默认绑定不是解除�
   const ui = name => readFileSync(new URL(`../src/client/${name}.tsx`, import.meta.url), 'utf8')
   const manager = ui('ProjectManager')
   assert.ok(!manager.includes('extra={') && manager.includes('>新建项目</Button>'))
-  assert.ok(manager.includes('（默认项目）') && !manager.includes('（解除绑定）'))
-  for (const name of ['ProjectManager', 'ProjectEditor', 'SettingsDrawer', 'SpecChanges']) {
+  assert.ok(manager.includes('默认项目') && !manager.includes('（解除绑定）'))
+  for (const name of ['ProjectManager', 'ProjectEditor', 'SettingsDrawer', 'SpecChanges', 'RouteEditor']) {
     assert.match(ui(name), /rootStyle=\{drawerInset\}/)
   }
 })
 
 const bot = { id: 'one', platform: 'qq', name: '客服', enabled: true, accountId: '101',
   configured: true, respondToC2C: false, allowedGroups: ['a', 'b'], status: 'ready' }
+
+check('013 旧绑定单项、隐式默认、显式清空及多选反查互不混用', () => {
+  const data = { botProjects: { one: 'a', two: 'b' }, botRoutes: {
+    two: { projectIds: [], defaultProjectId: null, groups: [] },
+    three: { projectIds: ['a', 'b'], defaultProjectId: 'b', groups: [] },
+  } }
+  assert.deepEqual(model.routeForBot(data, 'one').projectIds, ['a'])
+  assert.deepEqual(model.routeForBot(data, 'two').projectIds, [])
+  assert.deepEqual(model.routeForBot(data, 'four').projectIds, ['default'])
+  const bots = ['one', 'two', 'three', 'four'].map(id => ({ ...bot, id }))
+  assert.deepEqual(model.relatedBots(data, bots, 'a'), ['one', 'three'])
+  assert.deepEqual(model.relatedBots(data, bots, 'default'), ['four'])
+  assert.equal(model.hasRouting({ botProjects: {} }), false)
+  assert.equal(model.hasRouting(data), true)
+})
+
+check('013 取消项目清除失效默认项、保留空群待修正；不修改保存快照', () => {
+  const old = { projectIds: ['a','b'], defaultProjectId: 'b', groups: [{groupId:'group', projectIds:['b']}] }
+  const next = model.changeProjects(old, ['a'])
+  assert.equal(next.defaultProjectId, null)
+  assert.deepEqual(next.groups[0].projectIds, [])
+  assert.deepEqual(old.groups[0].projectIds, ['b'])
+  assert.match(model.routeError(next), /群/)
+  assert.match(model.routeError({ ...old, groups: [...old.groups, { groupId: ' group ', projectIds:['a'] }] }), /重复/)
+  assert.match(model.routeError({ ...old, groups: [{ groupId:' ', projectIds:['a'] }] }), /群/)
+  assert.equal(model.routeError({ projectIds: [], defaultProjectId: null, groups: [] }), '')
+})
 
 check('编辑草稿不回填密码，不发送诊断字段；空白密码保留', () => {
   const draft = model.botDraft({ ...bot, secret: 'not-for-display' })
