@@ -3,6 +3,7 @@
  * 运行：node test/settings-model.mjs
  */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import * as model from '../src/client/configModel.ts'
 import {
   asLines,
@@ -19,6 +20,27 @@ import {
 const checks = []
 function check(name, fn) { checks.push([name, fn]) }
 const valueOf = (values) => (path) => values[path]
+
+check('项目接口 405 和旧快照不能当成空仓库配置供编辑', () => {
+  assert.match(model.projectReadError(405), /重载/)
+  assert.equal(model.projectReadError(403), 'HTTP 403')
+  const project = { id: 'default', name: 'A', archived: false }
+  const board = { projects: [project], botProjects: {} }
+  assert.equal(model.hasProjectSettings(board), false)
+  assert.equal(model.hasProjectSettings({ ...board, projects: [{ ...project, ready: false, autoFix: {} }] }), false)
+  assert.equal(model.hasProjectSettings({ ...board, projects: [{ ...project, ready: false, autoFix: { enabled: false, repoUrl: '', localPath: '' } }] }), true)
+  assert.equal(model.projectStatus(project, true), '配置不可用')
+})
+
+check('新建在抽屉正文，标题栏留出空间，默认绑定不是解除动作', () => {
+  const ui = name => readFileSync(new URL(`../src/client/${name}.tsx`, import.meta.url), 'utf8')
+  const manager = ui('ProjectManager')
+  assert.ok(!manager.includes('extra={') && manager.includes('>新建项目</Button>'))
+  assert.ok(manager.includes('（默认项目）') && !manager.includes('（解除绑定）'))
+  for (const name of ['ProjectManager', 'ProjectEditor', 'SettingsDrawer', 'SpecChanges']) {
+    assert.match(ui(name), /rootStyle=\{drawerInset\}/)
+  }
+})
 
 const bot = { id: 'one', platform: 'qq', name: '客服', enabled: true, accountId: '101',
   configured: true, respondToC2C: false, allowedGroups: ['a', 'b'], status: 'ready' }

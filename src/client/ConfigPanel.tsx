@@ -15,6 +15,9 @@ import type { ProjectState, RowConfigProps } from './types'
 import {
   asLines,
   CONFIG_GROUPS,
+  hasProjectSettings,
+  projectReadError,
+  reloadProjects,
   projectStatus,
   parseLines,
   readPath,
@@ -214,10 +217,10 @@ function ProjectOverview({ disabled, enabled }: { disabled: boolean; enabled: un
     async function load() {
       try {
         const response = await fetch('/dsh-spec-robot/projects', { signal, cache: 'no-store', mode: 'same-origin' })
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        if (!response.ok) throw new Error(projectReadError(response.status))
         const data = await response.json()
-        if (!Array.isArray(data?.projects) || !data.botProjects || typeof data.enabled !== 'boolean') {
-          throw new Error('未返回项目状态，请确认插件已更新并重载')
+        if (!hasProjectSettings(data) || typeof data.enabled !== 'boolean') {
+          throw new Error(reloadProjects)
         }
         if (!signal.aborted) setState(data)
       } catch (cause) {

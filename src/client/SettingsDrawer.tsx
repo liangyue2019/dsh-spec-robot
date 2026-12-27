@@ -9,6 +9,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { Button, Drawer } from 'antd'
+import { drawerInset } from './configModel'
 import { CloseOutlined } from '@ant-design/icons'
 import ConfigPanel from './ConfigPanel'
 import type { ClientContext, ConfigFormSnapshot, ConfigPageForm } from './types'
@@ -120,6 +121,7 @@ export default function SettingsDrawer(props: { ctx?: ClientContext; open: boole
 
   return (
     <Drawer
+      rootStyle={drawerInset}
       placement="right"
       width={460}
       open={open}

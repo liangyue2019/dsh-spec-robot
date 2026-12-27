@@ -6,6 +6,7 @@
  */
 import React from 'react'
 import { Button, Drawer, Tag, theme } from 'antd'
+import { drawerInset } from './configModel'
 import type { BriefFeatureDisplay, SddChangeDisplay, SpecChangesDisplay } from './pipelineView'
 import type { IssuePipeline } from './types'
 
@@ -118,6 +119,7 @@ export function SpecChangesDrawer({
 }) {
   return (
     <Drawer
+      rootStyle={drawerInset}
       placement="right"
       width={460}
       open={open}

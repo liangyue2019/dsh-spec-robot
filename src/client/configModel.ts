@@ -4,7 +4,20 @@
  * 单独放在这里，既不依赖 React / antd，也方便离线测试。
  * 仅展示 Host Config schema 中仍归共享设置管理的字段。
  */
-import type { Project } from './types'
+import type { Project, ProjectState } from './types'
+
+// 桌面窗口上沿为可拖动标题栏，右上角另有原生窗口按钮。
+export const drawerInset = { top: 44 }
+export const reloadProjects = '项目配置接口不可用。请重载 DSH Spec Robot 插件，再刷新页面。'
+export function projectReadError(status: number) {
+  return status === 405 || status === 404 ? `${reloadProjects}（HTTP ${status}）` : `HTTP ${status}`
+}
+
+export function hasProjectSettings(state: Partial<ProjectState> | null | undefined) {
+  return !!state?.botProjects && Array.isArray(state.projects) && state.projects.some(p => p?.id === 'default') &&
+    state.projects.every(p => typeof p?.ready === 'boolean' && typeof p.autoFix?.enabled === 'boolean' &&
+      typeof p.autoFix.repoUrl === 'string' && typeof p.autoFix.localPath === 'string')
+}
 
 export type FieldType = 'text' | 'number' | 'switch' | 'lines' | 'paragraph'
 
@@ -169,6 +182,7 @@ export function parseLines(text: string): string[] {
 /** 状态只反映已保存的 Host 配置，不把总开关草稿当成已生效。 */
 export function projectStatus(project: Project, enabled: boolean) {
   if (project.archived) return '已归档'
+  if (!project.autoFix) return '配置不可用'
   if (!project.autoFix?.localPath && !project.autoFix?.repoUrl) return '未配置仓库'
   if (!project.autoFix.enabled) return '已停用'
   if (!enabled) return '全局暂停'

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Drawer, Input, InputNumber, Select, Switch, theme } from 'antd'
 import type { Project, ProjectAutoFix } from './types'
+import { drawerInset } from './configModel'
 
 type Draft = Pick<Project, 'name' | 'key' | 'description' | 'autoFix'>
 export type ProjectSave = Draft & ({ action: 'create' } | { action: 'edit'; id: string })
@@ -81,7 +82,7 @@ export default function ProjectEditor({ project, busy, enabled, error, onSave, o
     onSave(project ? { action: 'edit', id: project.id, ...values } : { action: 'create', ...values })
   }
 
-  return <Drawer open width={536} title={project ? '编辑项目' : '新建项目'} onClose={cancel}
+  return <Drawer open rootStyle={drawerInset} width={536} title={project ? '编辑项目' : '新建项目'} onClose={cancel}
     closable={!busy} maskClosable={!busy} keyboard={!busy} footer={<>
       {error && <Alert type="error" role="alert" message={error} style={{ marginBottom: 8 }} />}
       <div style={row}>
