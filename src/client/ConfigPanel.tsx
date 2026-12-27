@@ -7,14 +7,15 @@
  */
 import React, { useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
-import { Button, ConfigProvider, Input, InputNumber, Select, Switch, Tabs } from 'antd'
+import { Button, ConfigProvider, Input, InputNumber, Switch, Tabs, Tag } from 'antd'
 import BotManager from './BotManager'
+import ProjectManager from './ProjectManager'
 import zhCN from 'antd/locale/zh_CN'
-import type { RowConfigProps } from './types'
+import type { ProjectState, RowConfigProps } from './types'
 import {
   asLines,
   CONFIG_GROUPS,
-  isFieldVisible,
+  projectStatus,
   parseLines,
   readPath,
   settingsOps,
@@ -133,20 +134,6 @@ function Field(props: {
         />
       )
       break
-    case 'select':
-      control = (
-        <Select
-          id={id}
-          size="small"
-          style={{ width: '100%' }}
-          value={typeof value === 'string' ? value : undefined}
-          options={field.options}
-          disabled={disabled}
-          placeholder={field.placeholder}
-          onChange={(next) => onChange(next)}
-        />
-      )
-      break
     case 'number':
       control = (
         <InputNumber
@@ -156,7 +143,7 @@ function Field(props: {
           value={typeof value === 'number' ? value : null}
           disabled={disabled}
           placeholder={field.placeholder}
-          onChange={(next) => onChange(next ?? undefined)}
+          onChange={onChange}
         />
       )
       break
@@ -212,6 +199,57 @@ function Field(props: {
   )
 }
 
+/** 读取已保存的项目状态；项目编辑独立于共享设置的草稿与保存动作。 */
+function ProjectOverview({ disabled, enabled }: { disabled: boolean; enabled: unknown }) {
+  const [state, setState] = useState<ProjectState>()
+  const [error, setError] = useState('')
+  const [refresh, setRefresh] = useState(0)
+  const [editing, setEditing] = useState<string | null>(null)
+  useEffect(() => {
+    if (editing !== null) return
+    const controller = new AbortController()
+    const { signal } = controller
+    setState(undefined)
+    setError('')
+    async function load() {
+      try {
+        const response = await fetch('/dsh-spec-robot/projects', { signal, cache: 'no-store', mode: 'same-origin' })
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        const data = await response.json()
+        if (!Array.isArray(data?.projects) || !data.botProjects || typeof data.enabled !== 'boolean') {
+          throw new Error('未返回项目状态，请确认插件已更新并重载')
+        }
+        if (!signal.aborted) setState(data)
+      } catch (cause) {
+        if (!signal.aborted) setError(cause instanceof Error ? cause.message : '无法连接到 Host')
+      }
+    }
+    void load()
+    return () => controller.abort()
+  }, [enabled, refresh, editing])
+
+  return <section style={{ marginBottom: 16 }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+      <strong style={{ flex: 1 }}>项目修复状态</strong>
+      <Button size="small" loading={!state && !error} onClick={() => setRefresh(n => n + 1)}>刷新</Button>
+      <Button size="small" disabled={!state || disabled} onClick={() => setEditing('')}>项目管理</Button>
+    </div>
+    <p style={hintStyle}>显示已保存的状态。仓库、基线、测试命令和修复策略在项目中单独保存。</p>
+    {error && <span role="alert">读取项目状态失败：{error}</span>}
+    {state?.projects.map(project => {
+      const status = projectStatus(project, state.enabled === true)
+      return <div key={project.id} style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8 }}>
+        <span style={{ flex: 1, overflowWrap: 'anywhere' }}>{project.name}</span>
+        <Tag color={status === '已就绪' ? 'green' : 'default'}>{status}</Tag>
+        {!project.archived && <Button size="small" disabled={disabled} onClick={() => setEditing(project.id)}
+          aria-label={`配置${project.name}`}>配置</Button>}
+      </div>
+    })}
+    {editing !== null && state && <ProjectManager {...state} initialProjectId={editing || undefined}
+      onChange={next => setState({ ...state, ...next })} onClose={() => setEditing(null)} />}
+  </section>
+}
+
 /**
  * 插件配置页：`view === 'summary'` 时给一行说明，否则渲染表单。
  * @param props 宿主传入的视图与表单句柄。
@@ -224,9 +262,7 @@ export default function ConfigPanel(props: RowConfigProps) {
   const [activeTab, setActiveTab] = useState<SettingsTabKey>('bot')
   const [status, setStatus] = useState<'idle' | 'saving' | 'ok' | 'error'>('idle')
   const [detail, setDetail] = useState('')
-  const [probe, setProbe] = useState<{ state: 'idle' | 'running' | 'ok' | 'fail'; text: string }>({ state: 'idle', text: '' })
   const scrollRef = useRef<HTMLDivElement>(null)
-  const probeRequest = useRef(0)
   const dirtyCount = Object.keys(draft).length
   const saving = status === 'saving'
 
@@ -261,15 +297,11 @@ export default function ConfigPanel(props: RowConfigProps) {
     Object.prototype.hasOwnProperty.call(draft, path) ? draft[path] : readPath(values, path)
 
   // 未投影字段不渲染、不写回。
-  // visibleWhen 只是条件展示，按草稿值实时判断（改了「版本来源」后 Tag 正则立即出现/隐藏）。
   const sections = CONFIG_GROUPS
     .map((group) => ({
       tab: group.tab,
       title: group.title,
-      fields: group.fields.filter((field) => (
-        readPath(values, field.path) !== undefined
-        && isFieldVisible(field, valueOf)
-      )),
+      fields: group.fields.filter((field) => readPath(values, field.path) !== undefined),
     }))
     .filter((group) => group.fields.length > 0)
 
@@ -279,11 +311,6 @@ export default function ConfigPanel(props: RowConfigProps) {
     const { path } = field
     setStatus('idle')
     setDetail('')
-    // 地址或版本配置变了，旧的「测试连接」结果就不再对应当前输入。
-    if (['autoFix.repoUrl', 'autoFix.baseBranch', 'autoFix.deployRef', 'autoFix.tagPattern'].includes(path)) {
-      probeRequest.current += 1
-      setProbe({ state: 'idle', text: '' })
-    }
     const hostValue = readPath(values, path)
     setDraft((previous) => {
       const next = { ...previous }
@@ -298,7 +325,6 @@ export default function ConfigPanel(props: RowConfigProps) {
     .map((field) => field.path)
     .filter((path) => Object.prototype.hasOwnProperty.call(draft, path))
 
-  // 条件必填：启用自动修复流水线时仓库地址不能为空；选「按 tag 正则」时正则不能为空。
   // 只对当前实际渲染出来的字段报错，避免 Host 未投影某字段时出现看不见的错误。
   const fieldErrors = Object.fromEntries(
     Object.entries(validateSettings(valueOf)).filter(([path]) => visiblePaths.has(path)),
@@ -310,9 +336,6 @@ export default function ConfigPanel(props: RowConfigProps) {
     .flatMap((group) => group.fields)
     .map((field) => field.path)
     .find((path) => visiblePaths.has(path) && fieldErrors[path] !== undefined)
-  const repoUrl = valueOf('autoFix.repoUrl')
-  const tagPattern = valueOf('autoFix.tagPattern')
-  const repoUrlFilled = typeof repoUrl === 'string' && repoUrl.trim().length > 0
 
   const selectTab = (key: SettingsTabKey) => {
     setActiveTab(key)
@@ -361,37 +384,9 @@ export default function ConfigPanel(props: RowConfigProps) {
   }
 
   const discard = () => {
-    probeRequest.current += 1
-    setProbe({ state: 'idle', text: '' })
     setDraft({})
     setStatus('idle')
     setDetail('')
-  }
-
-  /** 用草稿里的地址探测远端仓库（Host 侧跑 git ls-remote，只读）。 */
-  const testRepo = async () => {
-    if (!repoUrlFilled) return
-    const request = ++probeRequest.current
-    setProbe({ state: 'running', text: '正在测试…' })
-    try {
-      const response = await fetch('/dsh-spec-robot/autofix/check', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          repoUrl: String(repoUrl).trim(),
-          baseBranch: typeof valueOf('autoFix.baseBranch') === 'string' ? valueOf('autoFix.baseBranch') : '',
-          deployRef: typeof valueOf('autoFix.deployRef') === 'string' ? valueOf('autoFix.deployRef') : 'latest-tag',
-          tagPattern: typeof tagPattern === 'string' ? tagPattern : '',
-        }),
-      })
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      const data = await response.json() as { ok?: boolean; message?: string }
-      if (request !== probeRequest.current) return
-      setProbe({ state: data.ok === true ? 'ok' : 'fail', text: data.message ?? '' })
-    } catch (error) {
-      if (request !== probeRequest.current) return
-      setProbe({ state: 'fail', text: error instanceof Error ? error.message : String(error) })
-    }
   }
 
   const tabItems = SETTINGS_TABS.map((tab) => {
@@ -440,40 +435,18 @@ export default function ConfigPanel(props: RowConfigProps) {
                 {group.title}
               </h4>
               {group.fields.map((field) => (
-                <React.Fragment key={field.path}>
-                  <Field
-                    field={field}
-                    value={valueOf(field.path)}
-                    disabled={disabled || status === 'saving'}
-                    error={fieldErrors[field.path]}
-                    onChange={(value) => edit(field, value)}
-                  />
-                  {field.path === 'autoFix.repoUrl' && repoUrlFilled ? (
-                    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, margin: '-6px 0 14px' }}>
-                      <Button
-                        size="small"
-                        loading={probe.state === 'running'}
-                        disabled={probe.state === 'running'}
-                        onClick={() => { void testRepo() }}
-                      >
-                        测试连接
-                      </Button>
-                      {probe.text ? (
-                        <span
-                          style={{
-                            fontSize: 12,
-                            color: probe.state === 'ok' ? '#2f855a' : probe.state === 'fail' ? '#c53030' : '#8b95a5',
-                          }}
-                        >
-                          {probe.text}
-                        </span>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </React.Fragment>
+                <Field key={field.path}
+                  field={field}
+                  value={valueOf(field.path)}
+                  disabled={disabled || saving}
+                  error={fieldErrors[field.path]}
+                  onChange={(value) => edit(field, value)}
+                />
               ))}
             </section>
           ))}
+          {tab.key === 'autofix' && activeTab === 'autofix' && <ProjectOverview
+            enabled={readPath(values, 'autoFix.enabled')} disabled={disabled || saving} />}
         </>
       ),
     }

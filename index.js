@@ -15,7 +15,8 @@
  * @module @local/dsh-plugin-spec-robot
  */
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { execFile, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -23,8 +24,8 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Schema from '@deepseek-ai/schemastery'
 import { createChannelRouter } from './channels.js'
-import { createBotStore } from './bots.js'
-import { collectionOnly, DEFAULT_PROJECT, projectHandler, withProjects } from './projects.js'
+import { createBotStore, readBody, RequestError } from './bots.js'
+import { DEFAULT_PROJECT, projectHandler, projectView, validateSource, withProjects } from './projects.js'
 import { createDiagnostics, renderDiagnostics } from './diagnostics.js'
 import { createWecomAdapter } from './wecom.js'
 import { downloadWecomImage } from './wecomMedia.js'
@@ -181,7 +182,7 @@ export const Config = Schema.object({
 
   autoFix: Schema.object({
     enabled: Schema.boolean().default(false)
-      .description('是否允许把问题派给自动修复流水线（尚未接入，先占位）。启用时 repoUrl 必填。'),
+      .description('本机自动修复总开关。各项目需另行启用并配置代码来源。'),
     autoAnalyze: Schema.union([
       Schema.const('off'),
       Schema.const('high-bug'),
@@ -195,7 +196,7 @@ export const Config = Schema.object({
     ]).default('auto')
       .description('目标仓库 Spec Kit 文档兼容：auto=有 .specify/ 才启用（默认）；off=关闭；on=强制开启但不创建 .specify/。'),
     repoUrl: Schema.string().default('')
-      .description('要修复的仓库地址（SSH 或 HTTPS）。启用流水线（enabled）时必填。'),
+      .description('兼容旧版默认项目的仓库地址。请在项目管理中配置各项目仓库。'),
     baseBranch: Schema.string().default('')
       .description('基线分支，默认是 main。留空则读 origin/HEAD。'),
     deployRef: Schema.union([
@@ -219,7 +220,7 @@ export const Config = Schema.object({
     worktreeRoot: Schema.string().default('')
       .description('每个问题的工作区根目录；留空使用默认位置。'),
     maxConcurrent: Schema.natural().min(1).default(1)
-      .description('同时运行的流水线数量上限。'),
+      .description('本机同时运行的自动分析数量上限。'),
   }).volatile().description('自动修复流水线：从问题记录到分析、复现、修复、提交 PR。'),
 })
 
@@ -588,10 +589,10 @@ async function withOneRetry(operation) {
 function probeRemoteRepo(repoUrl, baseBranch, policy = {}) {
   const url = str(repoUrl).trim()
   if (url.length === 0) return Promise.resolve({ ok: false, message: '仓库地址为空' })
-  if (url.startsWith('-') || /\s/.test(url) || url.includes('--upload-pack')) {
+  if (!isAbsolute(url) && (url.startsWith('-') || /\s/.test(url) || url.includes('--upload-pack'))) {
     return Promise.resolve({ ok: false, message: '仓库地址格式不合法' })
   }
-  if (!/^(https?:\/\/|ssh:\/\/|git@)/i.test(url)) {
+  if (!isAbsolute(url) && !/^(https?:\/\/|ssh:\/\/|git@)/i.test(url)) {
     return Promise.resolve({ ok: false, message: '仓库地址需要以 https://、ssh:// 或 git@ 开头' })
   }
   const git = (args, env) => new Promise((resolve, reject) => {
@@ -634,7 +635,11 @@ function probeRemoteRepo(repoUrl, baseBranch, policy = {}) {
       return { ok: false, message: `无法访问仓库：${raw}${hint}` }
     }
     const branches = refs(heads, 'refs/heads/')
-    const base = str(baseBranch).trim() || 'main'
+    let base = str(baseBranch).trim()
+    if (!base) {
+      const head = await git(['ls-remote', '--symref', '--', url, 'HEAD'], env)
+      base = /^ref: refs\/heads\/(.+)\tHEAD/m.exec(head)?.[1] || 'main'
+    }
     const hasBase = branches.includes(base)
     const baseLine = heads.split('\n').find((line) => line.endsWith(`\trefs/heads/${base}`))
     const baseSha = baseLine ? baseLine.split('\t')[0].slice(0, 8) : ''
@@ -1339,23 +1344,15 @@ class QqGateway {
 export function apply(ctx, rawConfig) {
   let config = resolveConfig(rawConfig)
   // 设置页能编辑的只有声明了 .volatile() 的字段。保存后重新解析一次配置：
-  // 下面所有闭包读的都是这个 `config` 绑定，因此热更新立即生效。
+  // 全局开关热更新；项目执行策略在每轮分析开始时固定。
   // 例外：appId / clientSecret（QqApi 在激活时已持有旧的配置对象）与 issueRoute（路由只注册一次）
   // 需要重载插件，改动后会在日志里提示。
   const settingsNs = str(ctx.fiber?.entry?.options?.id) || name
-  /** 条件必填的自检：启用流水线却没有仓库地址时告警（表单也会拦，这里是运行时兜底）。 */
-  function warnAutoFix() {
-    if (config.autoFix.enabled && config.autoFix.repoUrl.length === 0) {
-      log(ctx, 'warn', 'autoFix.enabled 已开启但 autoFix.repoUrl 为空：流水线不会派单')
-    }
-  }
   ctx.on?.('settings/document-updated', (ns) => {
     if (str(ns) !== settingsNs) return
     config = resolveConfig(rawConfig)
     log(ctx, 'info', '配置已热更新；飞书及企微设置、qqEnabled / appId / clientSecret / issueRoute 的改动需要重载插件')
-    warnAutoFix()
   })
-  warnAutoFix()
   const legacy = [
     { id: 'legacy-qq', platform: 'qq', name: 'QQ', accountId: config.appId, secret: config.clientSecret,
       enabled: config.qqEnabled, allowedGroups: config.allowedGroups, respondToC2C: config.respondToC2C },
@@ -1603,6 +1600,7 @@ export function apply(ctx, rawConfig) {
 
   /** 问题库文件路径：默认放在 DSH_HOME/dsh-spec-robot 下，避免污染工作区。 */
   function issueStorePath() {
+    if (executions.getStore()) return executions.getStore().storePath
     if (config.issueStorePath) return config.issueStorePath
     return resolveDataPaths().issues
   }
@@ -1873,6 +1871,40 @@ export function apply(ctx, rawConfig) {
   }
 
   // ── M1：只读分析流水线 ─────────────────────────────────────────
+  // 自动任务与手动任务可能交错。上下文只在本次操作及其派生的 watcher 中生效；
+  // 独立的工具请求和插件重载后从 pipeline.projectConfig 恢复，不改写全局配置。
+  const executions = new AsyncLocalStorage()
+  const execution = () => executions.getStore()?.policy
+  const sourceOf = policy => policy.localPath || policy.repoUrl
+  const targetOf = policy => policy.repoUrl || policy.localPath
+
+  function projectFor(board, issue) {
+    return projectView(board, config.autoFix).projects.find(p => p.id === issue.projectId)
+  }
+
+  async function inProject(id, stage, run) {
+    const board = loadBoard()
+    const issue = board.issues.find(row => row.id === id)
+    if (!issue) return { ok: false, message: `没有问题 #${id}` }
+    if (stage === 'publish' && issue.pipeline?.status === 'verify_failed') {
+      return { ok: false, message: '当前验证失败，不能发布，请先重新修复并验证' }
+    }
+    const project = projectFor(board, issue)
+    if (!config.autoFix.enabled) return { ok: false, message: '自动修复流水线未启用：请先打开本机总开关' }
+    if (!project?.ready) return { ok: false, message: '项目不存在、已归档、未启用自动修复或未配置仓库地址' }
+    const saved = stage === 'analyze' ? undefined : issue.pipeline?.projectConfig
+    if (saved && saved.projectId !== issue.projectId) return { ok: false, message: '项目与分析快照不一致，请重新分析' }
+    if (stage !== 'analyze' && !saved && issue.projectId !== DEFAULT_PROJECT) {
+      return { ok: false, message: '该项目缺少执行快照，请先分析' }
+    }
+    const policy = saved ?? { ...project.autoFix, projectId: project.id }
+    if (stage === 'publish' && !policy.repoUrl) return { ok: false, message: '仅配置了本地仓库，本轮不会推送。配置远程地址后请重新分析。' }
+    if (stage === 'publish' && !saved && issue.pipeline?.spec?.repo !== policy.repoUrl) {
+      return { ok: false, message: '历史任务无法确认发布仓库，请重新分析' }
+    }
+    return executions.run({ policy: Object.freeze(policy), storePath: issueStorePath() }, () => run(issue))
+  }
+
   /** 流水线本地根目录：缓存仓库 + 每个问题的只读工作区。 */
   function autofixRoot() {
     return resolveDataPaths().autofix
@@ -1898,18 +1930,11 @@ export function apply(ctx, rawConfig) {
     if (issueOperations.get(id) === kind) issueOperations.delete(id)
   }
 
-  /**
-   * 把仓库地址压成安全的目录名。
-   * @param {string} url 仓库地址。
-   * @returns {string}
-   */
-  function repoSlug(url) {
-    const slug = str(url)
-      .replace(/\.git$/i, '')
-      .replace(/[^A-Za-z0-9._-]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(-80)
-    return slug.length > 0 ? slug : 'repo'
+  // 地址尾段相同、同仓不同项目、切换本地源、切换问题库都不能共用工作区。
+  function repoSlug() {
+    const { projectId, repoUrl, localPath } = execution()
+    const key = JSON.stringify([resolve(issueStorePath()), projectId, repoUrl, localPath])
+    return createHash('sha256').update(key).digest('hex').slice(0, 32)
   }
 
   /**
@@ -1919,7 +1944,7 @@ export function apply(ctx, rawConfig) {
    * @returns {Promise<string>}
    */
   async function runGit(args, cwd) {
-    const env = await probeEnv(config.autoFix.repoUrl)
+    const env = await probeEnv(execution()?.repoUrl ?? '')
     return new Promise((resolve, reject) => {
       execFile('git', args, {
         cwd,
@@ -1930,7 +1955,7 @@ export function apply(ctx, rawConfig) {
         env,
       }, (error, stdout, stderr) => {
         if (error) {
-          const detail = decodeOutput(stderr).trim().slice(0, 500) || error.message
+          const detail = maskUrlSecrets(decodeOutput(stderr).trim() || error.message).slice(0, 500)
           reject(new Error(`git ${args[0]} 失败：${detail}`))
           return
         }
@@ -1939,19 +1964,41 @@ export function apply(ctx, rawConfig) {
     })
   }
 
-  /**
-   * 同步缓存仓库：不存在就浅检出克隆，存在就 fetch 更新。
-   * @returns {Promise<string>} 缓存仓库目录。
-   */
+  async function checkLocalSource(policy) {
+    if (!policy.localPath) return
+    const dir = policy.localPath
+    if (!isDirectoryPath(dir) || (!existsSync(join(dir, '.git')) && !existsSync(join(dir, 'HEAD')))) {
+      throw new Error('本地目录不是 Git 仓库根目录')
+    }
+    if (policy.repoUrl) {
+      const origin = (await runGit(['config', '--get', 'remote.origin.url'], dir)).trim()
+      const normalize = value => value.replace(/\/$/, '').replace(/\.git$/, '')
+      if (normalize(origin) !== normalize(policy.repoUrl)) throw new Error('本地仓库 origin 与项目远程地址不一致')
+    }
+  }
+
+  const synchronizing = new Map()
   async function syncRepoCache() {
-    const dir = join(autofixRoot(), 'repos', repoSlug(config.autoFix.repoUrl))
-    // 普通克隆的 HEAD 在 <dir>/.git/HEAD，不在 <dir>/HEAD；用 .git 判断是否已克隆。
+    const dir = join(autofixRoot(), 'repos', repoSlug())
+    if (synchronizing.has(dir)) return synchronizing.get(dir)
+    const job = updateCache(dir, execution())
+    synchronizing.set(dir, job)
+    try { return await job } finally { synchronizing.delete(dir) }
+  }
+
+  async function updateCache(dir, policy) {
+    const source = sourceOf(policy)
+    await checkLocalSource(policy)
     if (existsSync(join(dir, '.git'))) {
+      const origin = (await runGit(['config', '--get', 'remote.origin.url'], dir)).trim()
+      if (isAbsolute(source) ? resolve(origin) !== resolve(source) : origin !== source) {
+        throw new Error('缓存仓库来源已变化，拒绝使用')
+      }
       await runGit(['fetch', '--tags', '--force', '--prune', 'origin'], dir)
       return dir
     }
     mkdirSync(dirname(dir), { recursive: true })
-    await runGit(['clone', '--no-checkout', '--', config.autoFix.repoUrl, dir], dirname(dir))
+    await runGit(['clone', '--no-local', '--no-checkout', '--', source, dir], dirname(dir))
     return dir
   }
 
@@ -1961,7 +2008,7 @@ export function apply(ctx, rawConfig) {
    * @returns {Promise<string>}
    */
   async function resolveBaseBranch(dir) {
-    if (config.autoFix.baseBranch.length > 0) return config.autoFix.baseBranch
+    if (execution().baseBranch) return execution().baseBranch
     try {
       const name = (await runGit(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], dir)).trim()
       return name.replace(/^origin\//, '') || 'main'
@@ -1980,7 +2027,7 @@ export function apply(ctx, rawConfig) {
    * @returns {Promise<{ kind: string, ref: string } | undefined>}
    */
   async function resolveDeployVersion(dir, base) {
-    if (config.autoFix.deployRef === 'latest-commit') {
+    if (execution().deployRef === 'latest-commit') {
       const sha = (await runGit(['rev-parse', `origin/${base}`], dir)).trim()
       return sha.length > 0 ? { kind: 'commit', ref: sha } : undefined
     }
@@ -1989,12 +2036,12 @@ export function apply(ctx, rawConfig) {
       .map((name) => name.trim())
       .filter(Boolean)
     let candidates = names
-    if (config.autoFix.deployRef === 'tag-pattern') {
+    if (execution().deployRef === 'tag-pattern') {
       let matcher
       try {
-        matcher = new RegExp(config.autoFix.tagPattern)
+        matcher = new RegExp(execution().tagPattern)
       } catch {
-        throw new Error(`tag 正则无法编译：${config.autoFix.tagPattern}`)
+        throw new Error(`tag 正则无法编译：${execution().tagPattern}`)
       }
       candidates = names.filter((name) => matcher.test(name))
     }
@@ -2011,7 +2058,7 @@ export function apply(ctx, rawConfig) {
    * @returns {Promise<string>} 工作区路径。
    */
   async function prepareWorktree(dir, issueId, ref) {
-    const root = join(autofixRoot(), 'worktrees', repoSlug(config.autoFix.repoUrl))
+    const root = join(autofixRoot(), 'worktrees', repoSlug())
     const path = join(root, `issue-${issueId}`)
     if (existsSync(join(path, '.git'))) return path
     mkdirSync(root, { recursive: true })
@@ -2201,10 +2248,10 @@ export function apply(ctx, rawConfig) {
         : '',
       '',
       '## 代码',
-      `- 仓库：${config.autoFix.repoUrl}`,
-      `- 版本：${ref}（策略 ${config.autoFix.deployRef}）`,
+      `- 仓库：${targetOf(execution())}`,
+      `- 版本：${ref}（策略 ${execution().deployRef}）`,
       `- 工作区：${worktree}（该版本的干净检出，你的工作目录就是它）`,
-      config.autoFix.testCommand ? `- 管理员测试命令（仅供参考，最终由插件在验证阶段执行）：${config.autoFix.testCommand}` : '',
+      execution().testCommand ? `- 管理员测试命令（仅供参考，最终由插件在验证阶段执行）：${execution().testCommand}` : '',
       '',
       ...(sddEnabled
         ? [
@@ -2446,13 +2493,16 @@ export function apply(ctx, rawConfig) {
    * @returns {Promise<object>} 结果。
    */
   async function startAnalysis(id, options = {}) {
-    if (!config.autoFix.enabled) return { ok: false, message: '自动修复流水线未启用：请先在设置里打开 autoFix.enabled' }
-    if (config.autoFix.repoUrl.length === 0) return { ok: false, message: '未配置仓库地址（autoFix.repoUrl）' }
+    return inProject(id, 'analyze', issue => analyzeProjectIssue(issue, options))
+  }
+
+  async function analyzeProjectIssue(issue, options) {
+    const { id } = issue
+    if (options.automatic && !shouldAnalyze(issue, execution().autoAnalyze)) {
+      return { ok: false, message: '项目已调整自动分析策略' }
+    }
     if (publishing.has(id)) return { ok: false, message: `问题 #${id} 的发布正在进行中，不能重新分析` }
     if (issueOperations.has(id)) return { ok: false, message: `问题 #${id} 正在处理中，不能同时重新分析` }
-    const issue = loadBoard().issues.find((entry) => entry.id === id)
-    if (!issue) return { ok: false, message: `没有问题 #${id}` }
-    if (issue.projectId !== DEFAULT_PROJECT) return collectionOnly
     const previous = issue.pipeline ?? {}
     const clarification = typeof options.clarification === 'string' ? options.clarification.trim() : ''
     if (options.clarification !== undefined && (!clarification || clarification.length > 1000)) {
@@ -2471,7 +2521,7 @@ export function apply(ctx, rawConfig) {
       }
       return { ok: false, message: `问题 #${id} 当前状态不允许重新分析` }
     }
-    const preparedPath = join(autofixRoot(), 'worktrees', repoSlug(config.autoFix.repoUrl), `issue-${id}`)
+    const preparedPath = join(autofixRoot(), 'worktrees', repoSlug(), `issue-${id}`)
     const reuseWorktree = existsSync(join(preparedPath, '.git'))
     if (!beginIssueOperation(id, 'analyze')) {
       return { ok: false, message: `问题 #${id} 正在处理中，不能同时重新分析` }
@@ -2486,7 +2536,7 @@ export function apply(ctx, rawConfig) {
         let remoteBranch = ''
         try {
           remoteBranch = (await runGit([
-            'ls-remote', '--heads', '--', config.autoFix.repoUrl, `refs/heads/${branch}`,
+            'ls-remote', '--heads', '--', targetOf(execution()), `refs/heads/${branch}`,
           ], preparedPath)).trim()
         } catch (error) {
           return {
@@ -2521,17 +2571,17 @@ export function apply(ctx, rawConfig) {
     }
     const analysisId = randomUUID()
     // 整条替换：旧 spec/plan/fixReport/verification/publishApproval 等全部作废。
-    const preparing = { status: 'preparing', analysisId, startedAt: Date.now(), ...(clarification ? { clarification } : {}) }
+    const preparing = { status: 'preparing', analysisId, projectConfig: execution(), startedAt: Date.now(), ...(clarification ? { clarification } : {}) }
     patchIssue(id, { pipeline: preparing })
     try {
       const dir = await syncRepoCache()
       const base = await resolveBaseBranch(dir)
       const version = await resolveDeployVersion(dir, base)
       if (!version) {
-        throw new Error(`无法解析版本（deployRef=${config.autoFix.deployRef}）：仓库在该分支上没有可用 tag，或正则不匹配`)
+        throw new Error(`无法解析版本（deployRef=${execution().deployRef}）：仓库在该分支上没有可用 tag，或正则不匹配`)
       }
       const baseSha = (await runGit(['rev-parse', `${version.ref}^{commit}`], dir)).trim()
-      const worktree = await prepareWorktree(dir, id, version.ref)
+      const worktree = await prepareWorktree(dir, id, baseSha)
       if (reuseWorktree && worktree === preparedPath) {
         await runGit(['switch', '--detach', baseSha], worktree)
         await runGit(['reset', '--hard', baseSha], worktree)
@@ -2542,7 +2592,7 @@ export function apply(ctx, rawConfig) {
         }
       }
       // 在 worktree 已重置到 baseSha 之后快照 SDD 上下文；之后修复只使用这份快照。
-      const sdd = detectSddContext(worktree, config.autoFix.sddMode, baseSha, analysisId)
+      const sdd = detectSddContext(worktree, execution().sddMode, baseSha, analysisId)
       const shortRef = version.kind === 'commit' ? version.ref.slice(0, 8) : version.ref
       const spawned = await spawnAnalysisSession({ ...issue, pipeline: preparing }, worktree, shortRef, sdd, async ({ sessionId, agentId }) => {
         const latest = loadBoard().issues.find((entry) => entry.id === id)
@@ -2595,13 +2645,15 @@ export function apply(ctx, rawConfig) {
    * 判断这条问题是否满足自动分析规则并排队。
    * @param {object} issue 刚登记的问题。
    */
+  function shouldAnalyze(issue, rule) {
+    return rule === 'all' || (rule === 'high-bug' && issue.kind === 'bug' && issue.severity === 'high')
+  }
+
   function enqueueAutoAnalysis(issue) {
-    if (issue.projectId !== DEFAULT_PROJECT) return
-    if (!config.autoFix.enabled || config.autoFix.repoUrl.length === 0) return
-    const rule = config.autoFix.autoAnalyze
-    if (rule === 'off') return
-    if (rule === 'high-bug' && !(issue.kind === 'bug' && issue.severity === 'high')) return
-    if (rule !== 'all' && rule !== 'high-bug') return
+    const project = projectFor(loadBoard(), issue)
+    if (!project?.ready) return
+    const rule = project.autoFix.autoAnalyze
+    if (!shouldAnalyze(issue, rule)) return
     analysisQueue.push(issue.id)
     log(ctx, 'info', `问题 #${issue.id} 已加入自动分析队列（规则 ${rule}）`)
     void pumpAnalysisQueue()
@@ -2625,7 +2677,7 @@ export function apply(ctx, rawConfig) {
     if (id === undefined) return
     activeAnalyses += 1
     try {
-      const result = await startAnalysis(id)
+      const result = await startAnalysis(id, { automatic: true })
       if (!result.ok) log(ctx, 'warn', `问题 #${id} 自动分析未启动：${result.message}`)
       else await waitForAnalysisEnd(id)
     } catch (error) {
@@ -2749,7 +2801,7 @@ export function apply(ctx, rawConfig) {
       '## 工作区与分支',
       `- 工作区：${worktree}（你的工作目录）`,
       `- 分支：${branch}（基于 ${ref}）`,
-      config.autoFix.testCommand ? `- 管理员测试命令（可自测；最终由插件在修复提交上执行）：${config.autoFix.testCommand}` : '',
+      execution().testCommand ? `- 管理员测试命令（可自测；最终由插件在修复提交上执行）：${execution().testCommand}` : '',
       '',
       '## 要求',
       '1. 只修改这个工作区里的文件，围绕上面的验收标准逐条实现；不要改 CI 配置（.github/workflows、.github/actions、.gitlab-ci.yml 等）、依赖锁文件（pnpm-lock.yaml 等）或密钥类文件（.env*、*.pem、*.key、*.p12）。',
@@ -3076,11 +3128,11 @@ export function apply(ctx, rawConfig) {
    * @returns {Promise<{ url: string, number: number }>}
    */
   async function createPullRequest(issue, pipeline, token) {
-    const parts = repoCoordinates(config.autoFix.repoUrl)
+    const parts = repoCoordinates(execution().repoUrl)
     if (!parts || parts.host !== 'github.com') {
       throw new Error('只有 github.com 的仓库支持自动创建 PR')
     }
-    const base = pipeline.baseBranch || config.autoFix.baseBranch || 'main'
+    const base = pipeline.baseBranch || execution().baseBranch || 'main'
     // 先对 issue 标题脱敏再截断，避免 secret 恰好在 120 字符边界被截成无法匹配的半段。
     const safeTitle = scrubSecrets(String(issue.title ?? ''), [token])
     const title = scrubSecrets(`${issue.kind === 'bug' ? 'fix' : 'feat'}(#${issue.id}): ${safeTitle}`.slice(0, 120), [token])
@@ -3129,6 +3181,11 @@ export function apply(ctx, rawConfig) {
    * @returns {Promise<object>} 结果。
    */
   async function publishFix(issueId, options = {}) {
+    return inProject(issueId, 'publish', issue => publishProjectFix(issue, options))
+  }
+
+  async function publishProjectFix(initialIssue, options) {
+    const issueId = initialIssue.id
     const confirmPartial = options.confirmPartial === true
     // lockHeld 仅供 finishVerification 的自动发布使用：它已在调用前同步持有 publishing 锁。
     const lockHeld = options.lockHeld === true
@@ -3137,8 +3194,6 @@ export function apply(ctx, rawConfig) {
     if (issueOperations.has(issueId)) {
       return { ok: false, message: `问题 #${issueId} 正在处理中，不能同时发布` }
     }
-    const initialIssue = loadBoard().issues.find((entry) => entry.id === issueId)
-    if (initialIssue && initialIssue.projectId !== DEFAULT_PROJECT) return collectionOnly
     const initial = initialIssue?.pipeline
     if (!initial) return { ok: false, message: '还没有可推送的修复提交' }
     // 幂等早退早于验证门（保护旧记录已有的 PR / compare 链接）。
@@ -3146,7 +3201,7 @@ export function apply(ctx, rawConfig) {
       return { ok: true, prUrl: initial.prUrl, branch: initial.fixBranch, number: initial.prNumber }
     }
     // 非 api 模式下已经生成过 compare 链接就直接返回；api 模式下允许把 compare 链接补成真正的 PR。
-    if (initial.status === 'pr_ready' && initial.prUrl && config.autoFix.prMode !== 'api') {
+    if (initial.status === 'pr_ready' && initial.prUrl && execution().prMode !== 'api') {
       return { ok: true, prUrl: initial.prUrl, branch: initial.fixBranch }
     }
     if (!lockHeld) {
@@ -3159,7 +3214,7 @@ export function apply(ctx, rawConfig) {
       if (!issue || !pipeline || !pipeline.fixBranch || !pipeline.fixCommit) {
         return { ok: false, message: '还没有可推送的修复提交' }
       }
-      const gate = publishGate(pipeline, { confirmPartial, prMode: config.autoFix.prMode })
+      const gate = publishGate(pipeline, { confirmPartial, prMode: execution().prMode })
       if (!gate.ok) return gate
       if (gate.existing) {
         return {
@@ -3198,14 +3253,14 @@ export function apply(ctx, rawConfig) {
         return failPublish('修复工作区 HEAD 与验证的修复提交不一致，请重新修复并验证')
       }
       try {
-        await runGit(['push', config.autoFix.repoUrl, `HEAD:refs/heads/${pipeline.fixBranch}`], worktree)
+        await runGit(['push', '--', execution().repoUrl, `HEAD:refs/heads/${pipeline.fixBranch}`], worktree)
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         return failPublish(`推送失败：${message}`)
       }
-      const base = pipeline.baseBranch || config.autoFix.baseBranch || 'main'
-      const compare = compareUrl(config.autoFix.repoUrl, base, pipeline.fixBranch)
-      if (config.autoFix.prMode === 'api') {
+      const base = pipeline.baseBranch || execution().baseBranch || 'main'
+      const compare = compareUrl(execution().repoUrl, base, pipeline.fixBranch)
+      if (execution().prMode === 'api') {
         try {
           const token = await resolveGithubToken()
           if (token.length === 0) {
@@ -3252,14 +3307,14 @@ export function apply(ctx, rawConfig) {
    * @param {{analysisId?: string, confirmAssumptions?: boolean}} [options] 仅面板可确认当次分析的假设。
    * @returns {Promise<object>} 结果。
    */
-  async function startFix(id, { analysisId, confirmAssumptions } = {}) {
-    if (!config.autoFix.enabled) return { ok: false, message: '自动修复流水线未启用：请先在设置里打开 autoFix.enabled' }
-    if (config.autoFix.repoUrl.length === 0) return { ok: false, message: '未配置仓库地址（autoFix.repoUrl）' }
+  async function startFix(id, options = {}) {
+    return inProject(id, 'fix', issue => fixProjectIssue(issue, options))
+  }
+
+  async function fixProjectIssue(issue, { analysisId, confirmAssumptions }) {
+    const { id } = issue
     if (publishing.has(id)) return { ok: false, message: `问题 #${id} 的发布正在进行中，不能开始修复` }
     if (issueOperations.has(id)) return { ok: false, message: `问题 #${id} 正在处理中，不能同时开始修复` }
-    const issue = loadBoard().issues.find((entry) => entry.id === id)
-    if (!issue) return { ok: false, message: `没有问题 #${id}` }
-    if (issue.projectId !== DEFAULT_PROJECT) return collectionOnly
     const pipeline = issue.pipeline
     if (!pipeline || !pipeline.worktree) {
       return { ok: false, message: `问题 #${id} 还没有分析结果，请先分析` }
@@ -3297,7 +3352,7 @@ export function apply(ctx, rawConfig) {
     if (!planCheck.ok) {
       return { ok: false, message: `问题 #${id} 的计划不合法，请重新分析：${planCheck.errors.join('；')}` }
     }
-    if (pipeline.spec.repo !== config.autoFix.repoUrl) {
+    if (pipeline.spec.repo !== targetOf(execution())) {
       return { ok: false, message: `问题 #${id} 的规格对应仓库与当前配置不一致，请重新分析` }
     }
     if (pipeline.baseSha && pipeline.spec.baseSha && pipeline.spec.baseSha !== pipeline.baseSha) {
@@ -3961,7 +4016,7 @@ export function apply(ctx, rawConfig) {
         },
       })
       log(ctx, 'info', `问题 #${issueId} 验证完成：${verdict}${reason ? `（${reason}）` : ''}`)
-      if (verdict === 'verified') {
+      if (verdict === 'verified' && execution().repoUrl) {
         try {
           // 已持有 publishing 锁时走内部发布（lockHeld），避免被自己的锁判为“发布正在进行中”。
           const publishResult = publishLockAcquired
@@ -4015,6 +4070,11 @@ export function apply(ctx, rawConfig) {
     let baseline = null
     let sessionId = null
     try {
+      if (!projectFor(loadBoard(), initialIssue)?.ready) {
+        const reason = '自动修复已暂停或项目不可用，本轮未启动验证'
+        await completeVerificationFailure(issueId, token, { startedAt, reason, testRun: fallbackTestRun(), sessionId: null })
+        return { ok: false, message: reason }
+      }
       if (!worktree) {
         const reason = '修复工作区路径缺失，无法验证'
         await completeVerificationFailure(issueId, token, { startedAt, reason, testRun: fallbackTestRun(), sessionId: null })
@@ -4040,7 +4100,7 @@ export function apply(ctx, rawConfig) {
       }
 
       // 1) 插件在修复提交上实际执行管理员配置的测试命令（只来自 config，不拼接任何模型/仓库文本）。
-      const command = config.autoFix.testCommand
+      const command = execution().testCommand
       if (!command) {
         testRun = fallbackTestRun()
       } else {
@@ -4051,7 +4111,7 @@ export function apply(ctx, rawConfig) {
           const rawRun = await testCommandRunner({
             command,
             cwd: worktree,
-            timeoutMs: testCommandTimeoutForTests ?? DEFAULT_TEST_TIMEOUT_MS,
+            timeoutMs: testCommandTimeoutForTests ?? (execution().testTimeoutSec * 1000 || DEFAULT_TEST_TIMEOUT_MS),
           })
           testRun = {
             ...rawRun,
@@ -4219,11 +4279,10 @@ export function apply(ctx, rawConfig) {
     let changed = false
     const now = Date.now()
     const reason = '验证会话中断（插件重载或进程退出）'
-    const command = config.autoFix.testCommand
     for (const issue of board.issues) {
-      if (issue.projectId !== DEFAULT_PROJECT) continue
       const pipeline = issue.pipeline
       if (!pipeline || pipeline.status !== 'verifying') continue
+      const command = pipeline.projectConfig?.testCommand ?? projectFor(board, issue)?.autoFix.testCommand ?? ''
       const existing = pipeline.verification
       const hasTerminal = Boolean(existing
         && ['verified', 'partial', 'failed'].includes(existing.verdict)
@@ -4283,7 +4342,7 @@ export function apply(ctx, rawConfig) {
     }))
     webCtx.effect(() => webServer.register({
       kind: 'exact', path: '/dsh-spec-robot/projects', auth: 'required',
-      handler: projectHandler({ loadBoard, saveBoard, instances, botStore }),
+      handler: projectHandler({ loadBoard, saveBoard, instances, botStore, getAutoFix: () => config.autoFix }),
     }))
     // 当前客户端的 ConfigFormSnapshot 没有密钥标记；仅暴露是否有值，包含环境回退。
     webCtx.effect(() => webServer.register({
@@ -4298,23 +4357,22 @@ export function apply(ctx, rawConfig) {
       kind: 'exact',
       path: config.issueRoute,
       auth: 'required',
-      resource: async () => new Response(JSON.stringify({
-        ...loadBoard(),
-        channelDiagnostics: readChannels(),
-        wecomStatus: status(first('wecom')),
-        feishuStatus: status(first('feishu')),
-        storePath: issueStorePath(),
-        // 面板据此决定是否显示「分析」按钮。
-        autofix: {
-          enabled: config.autoFix.enabled,
-          ready: config.autoFix.enabled && config.autoFix.repoUrl.length > 0,
-        },
-      }), {
-        headers: {
-          'content-type': 'application/json; charset=utf-8',
-          'cache-control': 'no-store',
-        },
-      }),
+      resource: async () => {
+        const board = loadBoard()
+        const { projects } = projectView(board, config.autoFix)
+        return Response.json({
+          ...board, projects,
+          channelDiagnostics: readChannels(),
+          wecomStatus: status(first('wecom')),
+          feishuStatus: status(first('feishu')),
+          storePath: issueStorePath(),
+          // 兼容只识别默认项目的旧面板。
+          autofix: {
+            enabled: config.autoFix.enabled,
+            ready: projects.some(p => p.id === DEFAULT_PROJECT && p.ready),
+          },
+        }, { headers: { 'cache-control': 'no-store' } })
+      },
     }))
     // 面板里的图片证据：只读静态文件，带路径穿越保护。
     webCtx.effect(() => webServer.register({
@@ -4344,6 +4402,7 @@ export function apply(ctx, rawConfig) {
     webCtx.effect(() => webServer.register({
       kind: 'exact',
       path: '/dsh-spec-robot/autofix/check',
+      auth: 'required',
       handler: async (req, res) => {
         const send = (status, payload) => {
           res.writeHead(status, {
@@ -4356,25 +4415,17 @@ export function apply(ctx, rawConfig) {
           send(405, { ok: false, message: '只接受 POST' })
           return
         }
-        let body = {}
         try {
-          const chunks = []
-          for await (const chunk of req) chunks.push(chunk)
-          body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-        } catch {
-          body = {}
-        }
-        try {
-          send(200, await probeRemoteRepo(
-            body?.repoUrl ?? config.autoFix.repoUrl,
-            body?.baseBranch ?? config.autoFix.baseBranch,
-            {
-              deployRef: body?.deployRef ?? config.autoFix.deployRef,
-              tagPattern: body?.tagPattern ?? config.autoFix.tagPattern,
-            },
-          ))
+          const source = validateSource(await readBody(req))
+          await checkLocalSource(source)
+          const result = await probeRemoteRepo(sourceOf(source), source.baseBranch, source)
+          if (source.localPath && source.repoUrl && result.ok) {
+            const remote = await probeRemoteRepo(source.repoUrl, result.details.baseBranch, source)
+            if (!remote.ok) return send(200, { ok: false, message: `发布仓库：${remote.message}` })
+          }
+          send(200, result)
         } catch (error) {
-          send(500, { ok: false, message: error instanceof Error ? error.message : String(error) })
+          send(error instanceof RequestError ? error.code : 400, { ok: false, message: maskUrlSecrets(error.message) })
         }
       },
     }))
@@ -4382,6 +4433,7 @@ export function apply(ctx, rawConfig) {
     webCtx.effect(() => webServer.register({
       kind: 'exact',
       path: '/dsh-spec-robot/analyze',
+      auth: 'required',
       handler: async (req, res) => {
         const send = (status, payload) => {
           res.writeHead(status, {
@@ -4419,6 +4471,7 @@ export function apply(ctx, rawConfig) {
     webCtx.effect(() => webServer.register({
       kind: 'exact',
       path: '/dsh-spec-robot/fix',
+      auth: 'required',
       handler: async (req, res) => {
         const send = (status, payload) => {
           res.writeHead(status, {
@@ -4456,6 +4509,7 @@ export function apply(ctx, rawConfig) {
     webCtx.effect(() => webServer.register({
       kind: 'exact',
       path: '/dsh-spec-robot/publish',
+      auth: 'required',
       handler: async (req, res) => {
         const send = (status, payload) => {
           res.writeHead(status, {
@@ -4507,7 +4561,7 @@ export function apply(ctx, rawConfig) {
    * @returns {Promise<{ approved: boolean, merged: boolean, state?: string } | undefined>}
    */
   async function fetchPrReviewState(issue, token) {
-    const parts = repoCoordinates(config.autoFix.repoUrl)
+    const parts = repoCoordinates(issue.pipeline?.projectConfig?.repoUrl ?? issue.pipeline?.spec?.repo)
     const number = issue.pipeline?.prNumber
     if (!parts || parts.host !== 'github.com' || !number) return undefined
     const headers = {
@@ -4547,7 +4601,6 @@ export function apply(ctx, rawConfig) {
     const board = loadBoard()
     let changed = false
     for (const issue of board.issues) {
-      if (issue.projectId !== DEFAULT_PROJECT) continue
       const pipeline = issue.pipeline
       if (!pipeline) continue
       let next = issue.status
@@ -4567,7 +4620,7 @@ export function apply(ctx, rawConfig) {
   async function syncPrStates() {
     if (prPollBusy) return
     const board = loadBoard()
-    const pending = board.issues.filter((issue) => issue.projectId === DEFAULT_PROJECT && issue.pipeline?.prNumber)
+    const pending = board.issues.filter((issue) => issue.pipeline?.prNumber)
     if (pending.length === 0) return
     prPollBusy = true
     try {
@@ -5000,10 +5053,14 @@ export function apply(ctx, rawConfig) {
         if (!['report', 'fail', 'fix_report', 'verify_report'].includes(action)) {
           return { ok: false, summary: 'action 只能是 report / fail / fix_report / verify_report' }
         }
-        const issue = loadBoard().issues.find((entry) => entry.id === id)
+        const board = loadBoard()
+        const issue = board.issues.find((entry) => entry.id === id)
         if (!issue) return { ok: false, summary: `没有编号为 ${id} 的问题` }
-        if (issue.projectId !== DEFAULT_PROJECT) return { ok: false, summary: collectionOnly.message }
         const pipeline = issue.pipeline ?? {}
+        const policy = pipeline.projectConfig ?? (issue.projectId === DEFAULT_PROJECT ? projectFor(board, issue)?.autoFix : undefined)
+        if (!policy || (pipeline.projectConfig && policy.projectId !== issue.projectId)) {
+          return { ok: false, summary: '缺少匹配的项目执行快照' }
+        }
         const agentId = exec?.agent?.id
 
         if (action === 'report' || action === 'fail') {
@@ -5092,7 +5149,7 @@ export function apply(ctx, rawConfig) {
             ...specResult.value,
             schemaVersion: 1,
             analysisId: pipeline.analysisId,
-            repo: config.autoFix.repoUrl,
+            repo: targetOf(policy),
             baseRef: pipeline.ref ?? '',
             baseSha: pipeline.baseSha ?? '',
             createdAt: now,

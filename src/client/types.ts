@@ -322,6 +322,7 @@ export interface PublishApproval {
 
 /** 一条问题的流水线状态。 */
 export interface IssuePipeline {
+  projectConfig?: ProjectAutoFix & { projectId: string }
   clarification?: string
   status: PipelineStatus
   /** 解析出的版本：tag 名或短提交。 */
@@ -427,15 +428,35 @@ export interface ChannelDiagnostic {
   lastCode: string
 }
 
+export interface ProjectAutoFix {
+  enabled: boolean
+  repoUrl: string
+  localPath: string
+  baseBranch: string
+  deployRef: 'latest-tag' | 'latest-commit' | 'tag-pattern'
+  tagPattern: string
+  autoAnalyze: 'off' | 'high-bug' | 'all'
+  sddMode: 'auto' | 'on' | 'off'
+  testCommand: string
+  testTimeoutSec: number
+  prMode: 'compare-link' | 'api' | 'gh'
+}
+
 export interface Project {
   id: string
   name: string
   archived: boolean
+  key: string
+  description: string
+  autoFix: ProjectAutoFix
+  ready: boolean
+  inherited: boolean
 }
 
 export interface ProjectState {
   projects: Project[]
   botProjects: Record<string, string>
+  enabled?: boolean
 }
 
 export interface Board extends ProjectState {

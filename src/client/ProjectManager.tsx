@@ -1,21 +1,24 @@
 import React, { useEffect, useState } from 'react'
-import { Alert, Button, Drawer, Input, Select, Tag, theme } from 'antd'
-import type { Bot } from './configModel'
+import { Alert, Button, Drawer, Select, Tag, theme } from 'antd'
+import { projectStatus, type Bot } from './configModel'
 import { platformLabel } from './pipelineView'
-import type { ProjectState } from './types'
+import ProjectEditor, { type ProjectSave } from './ProjectEditor'
+import type { Project, ProjectState } from './types'
 
-type Action = { action: 'create'; name: string } | { action: 'rename'; id: string; name: string }
+type Action = ProjectSave
   | { action: 'archive' | 'restore'; id: string } | { action: 'bind'; botId: string; projectId: string }
 
 const row = { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 10 }
 
-export default function ProjectManager({ projects, botProjects, onChange, onClose }: ProjectState & {
+export default function ProjectManager({ projects, botProjects, onChange, onClose, initialProjectId, enabled }: ProjectState & {
+  initialProjectId?: string
   onChange: (state: ProjectState) => void; onClose: () => void
 }) {
   const { token } = theme.useToken()
   const [bots, setBots] = useState<Bot[]>()
   const [botError, setBotError] = useState(false)
-  const [draft, setDraft] = useState({ id: '', name: '' })
+  // 保留打开时的快照；面板轮询不能覆盖正在编辑的草稿。
+  const [editing, setEditing] = useState<Project | 'new' | undefined>(() => projects.find(p => p.id === initialProjectId))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   useEffect(() => {
@@ -41,14 +44,14 @@ export default function ProjectManager({ projects, botProjects, onChange, onClos
     setError('')
     try {
       const response = await fetch('/dsh-spec-robot/projects', {
-        method: 'POST', mode: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(action),
+        method: 'POST', mode: 'same-origin', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify(action),
       })
       const data = await response.json()
       if (!response.ok || !Array.isArray(data?.projects) || !data.botProjects) {
         throw new Error(data?.error || `项目保存失败（HTTP ${response.status}）`)
       }
-      onChange({ projects: data.projects, botProjects: data.botProjects })
-      if (action.action === 'create' || action.action === 'rename') setDraft({ id: '', name: '' })
+      onChange({ projects: data.projects, botProjects: data.botProjects, enabled: data.enabled ?? enabled })
+      setEditing(undefined)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '项目保存失败，请刷新后重试。')
     } finally {
@@ -58,35 +61,36 @@ export default function ProjectManager({ projects, botProjects, onChange, onClos
 
   const options = projects.filter(p => !p.archived).map(p => ({ value: p.id,
     label: p.id === 'default' ? `${p.name}（解除绑定）` : p.name }))
-  return <Drawer open title="项目管理" width={480} onClose={onClose} closable={!busy} maskClosable={!busy} keyboard={!busy}>
-    <p style={{ color: token.colorTextSecondary }}>仅默认项目支持自动修复。归档后仍可筛选历史问题。</p>
-    <form style={row} onSubmit={event => {
-      event.preventDefault()
-      const name = draft.name.trim()
-      if (!name) return setError('请输入项目名称。')
-      void save(draft.id ? { action: 'rename', id: draft.id, name } : { action: 'create', name })
-    }}>
-      <Input aria-label="项目名称" placeholder="项目名称（最多 64 字）" disabled={busy} value={draft.name}
-        onChange={e => setDraft({ ...draft, name: e.target.value })} />
-      <Button type="primary" htmlType="submit" disabled={busy}>{draft.id ? '保存名称' : '新建项目'}</Button>
-      {draft.id && <Button disabled={busy} onClick={() => { setDraft({ id: '', name: '' }); setError('') }}>取消</Button>}
-    </form>
-    {error && <Alert type="error" role="alert" message={error} style={{ marginBottom: 10 }} />}
-    {projects.map(p => <div key={p.id} style={row}>
-      <span style={{ flex: 1, overflowWrap: 'anywhere' }}>{p.name}</span>
-      {p.id === 'default' && <Tag>默认</Tag>}
-      {p.archived && <Tag>已归档</Tag>}
-      <Button size="small" disabled={busy || !!draft.id} onClick={() => { setDraft({ id: p.id, name: p.name }); setError('') }}>改名</Button>
-      {p.id !== 'default' && <Button size="small" disabled={busy || !!draft.id}
-        onClick={() => void save({ action: p.archived ? 'restore' : 'archive', id: p.id })}>{p.archived ? '恢复' : '归档'}</Button>}
-    </div>)}
+  const edit = (p?: Project | 'new') => { setEditing(p); setError('') }
+  const locked = busy || !!editing
+  return <Drawer open title="项目管理" width={520} onClose={onClose} closable={!locked} maskClosable={!locked} keyboard={!locked}
+    extra={<Button type="primary" disabled={locked} onClick={() => edit('new')}>新建项目</Button>}>
+    {editing && <ProjectEditor project={editing === 'new' ? undefined : editing} busy={busy} error={error}
+      enabled={enabled} onSave={save} onCancel={() => edit()} />}
+    {error && !editing && <Alert type="error" role="alert" message={error} style={{ marginBottom: 10 }} />}
+    {projects.map(p => {
+      const source = p.autoFix?.localPath || p.autoFix?.repoUrl
+      const status = projectStatus(p, enabled !== false)
+      return <div key={p.id} style={{ ...row, flexWrap: 'wrap', padding: 12, borderRadius: token.borderRadiusLG,
+        border: `1px solid ${token.colorBorderSecondary}` }}>
+        <strong style={{ flex: '1 1 140px', overflowWrap: 'anywhere' }}>{p.name}{p.key && ` · ${p.key}`}</strong>
+        {p.id === 'default' && <Tag>默认</Tag>}
+        <Tag color={status === '已就绪' ? 'success' : undefined}>{status}</Tag>
+        <Button size="small" disabled={locked} onClick={() => edit(p)}>编辑</Button>
+        {p.id !== 'default' && <Button size="small" disabled={locked}
+          onClick={() => void save({ action: p.archived ? 'restore' : 'archive', id: p.id })}>{p.archived ? '恢复' : '归档'}</Button>}
+        <div style={{ width: '100%', color: token.colorTextSecondary, fontSize: 12, overflowWrap: 'anywhere' }}>
+          {p.inherited && '沿用旧配置 · '}{source ? `${source} · ${p.autoFix.baseBranch || '默认分支'}` : '未设置代码仓库'}
+        </div>
+      </div>
+    })}
     <h3>机器人绑定</h3>
-    <p style={{ color: token.colorTextSecondary }}>选择后立即保存，仅影响新消息。未绑定的机器人使用默认项目。</p>
+    <p style={{ color: token.colorTextSecondary }}>选择后立即保存，仅影响新消息。未绑定的机器人使用默认项目。归档前请先改绑，归档后仍可筛选历史问题。</p>
     {botError ? <Alert type="error" message="机器人列表加载失败，请重新打开项目管理。" />
       : !bots ? '正在加载机器人…' : !bots.length ? '暂无机器人，请先在设置中接入。'
         : bots.map(bot => <div key={bot.id} style={row}>
           <span style={{ flex: 1, overflowWrap: 'anywhere' }}>{platformLabel(bot.platform)} · {bot.name}</span>
-          <Select aria-label={`${bot.name} 的项目`} style={{ width: '52%' }} options={options} disabled={busy}
+          <Select aria-label={`${bot.name} 的项目`} style={{ width: '52%' }} options={options} disabled={locked}
             value={botProjects[bot.id] ?? 'default'} onChange={projectId => void save({ action: 'bind', botId: bot.id, projectId })} />
         </div>)}
   </Drawer>

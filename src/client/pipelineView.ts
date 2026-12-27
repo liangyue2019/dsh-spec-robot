@@ -425,6 +425,20 @@ function canAnalyze(pipeline: IssuePipeline | undefined): boolean {
   return true
 }
 
+/** 012 的 ready 已包含总开关；只有旧 Host 的默认项目可回退到全局 ready。 */
+export function readyProjects(board: Board | null): Set<string> {
+  const ids = new Set<string>()
+  if (!board || board.autofix?.enabled === false) return ids
+  if (board.projects?.some(project => typeof project.ready === 'boolean')) {
+    for (const project of board.projects) {
+      if (project.ready === true && !project.archived) ids.add(project.id)
+    }
+  } else if (board.autofix?.ready === true) {
+    ids.add('default')
+  }
+  return ids
+}
+
 export interface PanelActions {
   analyze: boolean
   fix: boolean
@@ -438,13 +452,16 @@ export interface PanelActions {
  * - `verify_partial` 需要显式确认，`publish` 与 `confirmPartial` 同时为 true（按钮侧只渲染确认按钮）；
  * - 旧 `fixed`/旧 `analyzed` 缺 spec+plan 时不提供修复/发布，只允许重新分析。
  */
-export function panelActions(pipeline: IssuePipeline | undefined | null, autofixReady: boolean, projectId = 'default'): PanelActions {
+export function panelActions(pipeline: IssuePipeline | undefined | null, autofixReady: boolean): PanelActions {
   const none: PanelActions = { analyze: false, fix: false, publish: false, confirmPartial: false }
-  if (!autofixReady || projectId !== 'default') return none
+  if (!autofixReady) return none
   if (!pipeline) return { ...none, analyze: true }
 
   const status = pipeline.status
   if (['preparing', 'analyzing', 'fixing', 'verifying'].includes(status)) return none
+  if (pipeline.projectConfig && !pipeline.projectConfig.repoUrl && ['verified', 'verify_partial'].includes(status)) {
+    return { ...none, analyze: canAnalyze(pipeline) }
+  }
   const structured = hasStructuredAnalysis(pipeline)
   const briefCurrent = briefIsCurrent(pipeline)
   const current = verificationIsCurrent(pipeline)

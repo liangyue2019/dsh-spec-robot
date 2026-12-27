@@ -1099,7 +1099,7 @@ function createPipelineHarness(options = {}) {
     clientSecret: options.clientSecret ?? 'test-secret-value',
     issueStorePath,
     autoFix: {
-      enabled: true,
+      enabled: options.enabled ?? true,
       repoUrl,
       baseBranch: 'main',
       deployRef: 'latest-commit',
@@ -1194,6 +1194,7 @@ function defaultPlan() {
 
 /** 走完分析：analyze → 用绑定的分析 agent 提交合法 spec+plan → analyzed。 */
 async function runAnalysis(h, options = {}) {
+  const id = options.id ?? 1
   const spec = options.spec ?? defaultSpec()
   const plan = options.plan ?? defaultPlan()
   const brief = options.brief ?? {
@@ -1201,16 +1202,17 @@ async function runAnalysis(h, options = {}) {
     featurePaths: [],
     candidates: [],
   }
-  const started = await h.tools.spec_robot_autofix.execute({ action: 'analyze', id: 1 }, {})
+  const started = await h.tools.spec_robot_autofix.execute({ action: 'analyze', id }, {})
   assert(started.ok === true, `analyze 应启动：${started.summary}`)
   const analyzing = await waitFor(async () => {
-    const issue = h.readIssue()
+    const issue = h.readIssue(id)
     return issue?.pipeline?.status === 'analyzing' ? issue : null
   }, 'analyzing')
   assert(analyzing.pipeline.analysisId, 'analysisId 应已写入')
   assert(analyzing.pipeline.analysisAgentId, 'analysisAgentId 应已绑定')
+  await options.beforeReport?.(analyzing)
   const report = await h.tools.spec_robot_issue_pipeline.execute({
-    id: 1,
+    id,
     action: 'report',
     summary: '分析摘要：value 初始为 1',
     files: ['src/app.js:1'],
@@ -1221,7 +1223,7 @@ async function runAnalysis(h, options = {}) {
   }, { agent: { id: analyzing.pipeline.analysisAgentId } })
   assert(report.ok === true, `report 应成功：${report.summary}`)
   const analyzed = await waitFor(async () => {
-    const issue = h.readIssue()
+    const issue = h.readIssue(id)
     return issue?.pipeline?.status === 'analyzed' ? issue : null
   }, 'analyzed')
   assert(analyzed.pipeline.spec?.analysisId, 'spec.analysisId 应写入')
@@ -4566,7 +4568,7 @@ check('004 无待确认问题也拒绝过期分析，兼容仅提交 id 的修�
   } finally { h.cleanup() }
 })
 
-check('011 历史问题默认归属，非默认项目面板与工具均不得启动原仓库流水线', async () => {
+check('011 历史问题默认归属，未配置的非默认项目不得启动原仓库流水线', async () => {
   const h = createPipelineHarness()
   try {
     const response = await h.webServer.routes.get('/dsh-spec-robot/issues').resource()
@@ -4589,6 +4591,179 @@ check('011 历史问题默认归属，非默认项目面板与工具均不得启
     }
     assert.equal(h.controller.sessions.length, 0)
     assert.deepEqual(h.readBoard(), board)
+  } finally { h.cleanup() }
+})
+
+// 012：通过真实项目路由配置，用临时 Git 源代替公网；原 harness 的默认 bare 仓库不做改动。
+function projectPolicy(localPath, overrides = {}) {
+  return { enabled: true, localPath, repoUrl: '', baseBranch: 'main', deployRef: 'latest-commit',
+    tagPattern: '', sddMode: 'off', autoAnalyze: 'off', testCommand: 'test-A', testTimeoutSec: 17,
+    prMode: 'compare-link', ...overrides }
+}
+
+async function saveProject(h, key, autoFix, id) {
+  const result = await h.callRoute('/dsh-spec-robot/projects', {
+    action: id ? 'edit' : 'create', id, name: `项目 ${key}`, key, description: `项目说明 ${key}`, autoFix,
+  })
+  assert.equal(result.status, 200, result.body.error)
+  const project = result.body.projects.find(p => p.key === key)
+  assert.ok(project, `保存后应按标识 ${key} 找到项目`)
+  if (id) assert.equal(project.id, id)
+  return project
+}
+
+function seedProjectIssues(h, ...projects) {
+  const board = h.readBoard()
+  board.issues = projects.map((p, i) => ({ ...board.issues[0], id: i + 1, projectId: p.id }))
+  board.nextId = projects.length + 1
+  writeFileSync(h.issueStorePath, JSON.stringify(board))
+}
+
+check('012 本地仓库检测使用指定来源和分支，不能回落到默认仓库', async () => {
+  const h = createPipelineHarness()
+  try {
+    gitSync(['branch', 'develop'], h.repo.work)
+    const checkRepo = baseBranch => h.callRoute('/dsh-spec-robot/autofix/check', {
+      localPath: h.repo.work, baseBranch, deployRef: 'latest-commit',
+    })
+    const { body } = await checkRepo('develop')
+    assert.equal(body.ok, true, body.message)
+    assert.equal(body.details.baseBranch, 'develop')
+    assert.equal(body.details.resolvedRef, h.baseSha.slice(0, 8))
+    assert.equal((await checkRepo('missing')).body.ok, false)
+  } finally { h.cleanup() }
+})
+
+check('012 同名本地源并发分析按项目隔离；修改来源后本轮回填旧快照，下轮使用新基线', async () => {
+  const h = createPipelineHarness()
+  const other = createRepoFixture()
+  try {
+    gitSync(['switch', '-c', 'develop'], other.work)
+    writeFileSync(join(other.work, 'README.md'), 'project B\n')
+    gitSync(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-am', 'project B'], other.work)
+    const shaB = gitSync(['rev-parse', 'HEAD'], other.work)
+    const policyA = projectPolicy(h.repo.work)
+    const policyB = projectPolicy(other.work, { baseBranch: 'develop', testCommand: 'test-B', sddMode: 'auto' })
+    const a = await saveProject(h, 'A', policyA)
+    const b = await saveProject(h, 'B', policyB)
+    seedProjectIssues(h, a, b)
+    // 两轮必须都已退出才能移除临时仓库和恢复进程环境。
+    const analyses = await Promise.allSettled([
+      runAnalysis(h, { beforeReport: () => saveProject(h, 'A', policyB, a.id) }),
+      runAnalysis(h, { id: 2 }),
+    ])
+    for (const result of analyses) if (result.status === 'rejected') throw result.reason
+    const [first, second] = analyses.map(result => result.value)
+    const pa = first.issue.pipeline, pb = second.issue.pipeline
+    const cache = pipeline => gitSync(['rev-parse', '--path-format=absolute', '--git-common-dir'], pipeline.worktree)
+    assert.notEqual(pa.worktree, pb.worktree)
+    assert.notEqual(cache(pa), cache(pb))
+    for (const [pipeline, project, policy, sha] of [[pa, a, policyA, h.baseSha], [pb, b, policyB, shaB]]) {
+      assert.equal(pipeline.projectConfig.projectId, project.id)
+      assert.equal(pipeline.projectConfig.localPath, policy.localPath)
+      assert.equal(pipeline.projectConfig.baseBranch, policy.baseBranch)
+      assert.equal(pipeline.sdd.mode, policy.sddMode)
+      assert.equal(pipeline.spec.baseSha, sha)
+      assert.equal(join(pipeline.spec.repo), policy.localPath)
+      assert.equal(gitSync(['rev-parse', 'HEAD'], pipeline.worktree), sha)
+      assert.notEqual(pipeline.worktree, policy.localPath)
+    }
+    const next = (await runAnalysis(h)).issue.pipeline
+    assert.notEqual(next.analysisId, pa.analysisId)
+    assert.equal(next.projectConfig.projectId, a.id)
+    assert.equal(next.baseSha, shaB)
+    assert.equal(next.projectConfig.testCommand, policyB.testCommand)
+    assert.notEqual(cache(next), cache(pb), '两个项目即使指向同一来源也必须各用独立缓存')
+    assert.deepEqual(h.readIssue(2).pipeline, pb)
+  } finally { h.cleanup(); removeTempDir(other.root) }
+})
+
+check('012 修改测试策略后修复与验证仍使用旧命令、超时及独立工作区', async () => {
+  const calls = []
+  const h = createPipelineHarness({ testCommand: 'global-test', testHooks: {
+    async runTestCommand(options) {
+      calls.push(options)
+      return { status: 'passed', exitCode: 0, signal: null, timedOut: false, durationMs: 1, outputSummary: '', outputTruncated: false }
+    },
+  } })
+  try {
+    const policy = projectPolicy(h.repo.work)
+    const a = await saveProject(h, 'A', policy)
+    seedProjectIssues(h, a)
+    const { issue } = await runAnalysis(h)
+    await saveProject(h, 'A', { ...policy, testCommand: 'changed', testTimeoutSec: 5 }, a.id)
+    const { verifying } = await runFixToVerifying(h, worktree => {
+      assert.notEqual(worktree, h.repo.work)
+      writeFileSync(join(worktree, 'src', 'app.js'), 'export const value = 2\n')
+    })
+    assert.deepEqual(verifying.pipeline.projectConfig, issue.pipeline.projectConfig)
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].command, policy.testCommand)
+    assert.equal(calls[0].timeoutMs, 17000)
+    assert.equal(calls[0].cwd, issue.pipeline.worktree)
+    assert.equal(gitSync(['status', '--porcelain'], h.repo.work), '')
+    assert.equal(gitSync(['rev-parse', 'HEAD'], h.repo.work), h.baseSha)
+  } finally { h.cleanup() }
+})
+
+check('012 发布仍使用分析时的远程和发布方式，不随编辑转移到新目标', async () => {
+  const h = createPipelineHarness({ githubRepo: true })
+  try {
+    // githubRepo 使用 insteadOf 映射到隔离的本地 bare；新配置改为不可发布的纯本地源。
+    const policy = projectPolicy('', { repoUrl: h.repoUrl, testCommand: 'node --version' })
+    const project = await saveProject(h, 'WEB', policy)
+    seedProjectIssues(h, project)
+    const { verifying, verifySession } = await driveToVerifying(h)
+    await saveProject(h, 'WEB', projectPolicy(h.repo.work, { prMode: 'api' }), project.id)
+    const result = await submitVerificationReport(h, verifying)
+    assert.equal(result.ok, true, result.summary)
+    h.idle(verifySession.sessionId)
+    const done = await waitFor(() => {
+      const p = h.readIssue().pipeline
+      return p.status === 'pr_ready' && p
+    }, '按原始配置离线发布', 15000)
+    assert.equal(done.projectConfig.repoUrl, h.repoUrl)
+    assert.equal(done.projectConfig.prMode, 'compare-link')
+    assert.equal(remoteHasBranch(h.repo.bare, done.fixBranch), true)
+    assert.match(done.prUrl, /github\.com\/o\/r\/compare\//)
+  } finally { h.cleanup() }
+})
+
+check('012 全局停用、项目停用与归档均阻断面板及工具，不启动新会话', async () => {
+  for (const mode of ['global', 'project', 'archive']) {
+    const h = createPipelineHarness({ enabled: mode !== 'global' })
+    try {
+      const project = await saveProject(h, 'A', projectPolicy(h.repo.work, { enabled: mode !== 'project' }))
+      if (mode === 'archive') {
+        const archived = await h.callRoute('/dsh-spec-robot/projects', { action: 'archive', id: project.id })
+        assert.equal(archived.status, 200)
+      }
+      seedProjectIssues(h, project)
+      const before = h.readBoard()
+      const board = await (await h.webServer.routes.get('/dsh-spec-robot/issues').resource()).json()
+      assert.equal(board.projects.find(p => p.id === project.id).ready, false, mode)
+      const route = await h.callRoute('/dsh-spec-robot/analyze', { id: 1 })
+      assert.equal(route.status, 400, mode)
+      const tool = await h.tools.spec_robot_autofix.execute({ id: 1, action: 'analyze' }, {})
+      assert.equal(tool.ok, false, mode)
+      assert.equal(h.controller.sessions.length, 0)
+      assert.deepEqual(h.readBoard(), before)
+    } finally { h.cleanup() }
+  }
+})
+
+check('012 旧库默认项目继承原有仓库并能继续分析', async () => {
+  const h = createPipelineHarness()
+  try {
+    const board = await (await h.webServer.routes.get('/dsh-spec-robot/issues').resource()).json()
+    const legacy = board.projects.find(p => p.id === 'default')
+    assert.equal(legacy.inherited, true)
+    assert.equal(legacy.ready, true)
+    const { issue } = await runAnalysis(h)
+    assert.equal(issue.id, 1)
+    assert.equal(issue.pipeline.projectConfig.projectId, 'default')
+    assert.equal(issue.pipeline.spec.repo, h.repoUrl)
+    assert.equal(issue.pipeline.baseSha, h.baseSha)
   } finally { h.cleanup() }
 })
 

@@ -44,10 +44,24 @@ check('011 项目筛选先于状态计数；清除项目保留来源与状态，
   assert.deepEqual(filterBoard(issues, 'qq', 'done', '').issues, [issues[1], issues[0]])
 })
 
-check('011 仅默认项目可用流水线，即使其他项目有历史验证结果', () => {
-  assert.equal(panelActions(undefined, true, 'default').analyze, true)
-  assert.deepEqual(panelActions(undefined, true, 'other'), ALL_FALSE)
-  assert.deepEqual(panelActions(pipeline(), true, 'other'), ALL_FALSE)
+check('012 旧 Host 无项目就绪信息时只允许默认项目沿用全局状态', () => {
+  const autofix = { enabled: true, ready: true }
+  assert.deepEqual([...view.readyProjects({ autofix })], ['default'])
+  const projects = [{ id: 'default' }, { id: 'other' }]
+  assert.deepEqual([...view.readyProjects({ autofix, projects })], ['default'])
+  assert.equal(view.readyProjects({ projects }).size, 0)
+})
+
+check('012 以各项目 ready 独立控制所有流水线动作，归档、暂停或未知项目均不可执行', () => {
+  const projects = [{ id: 'default', ready: false }, { id: 'other', ready: true }, { id: 'old', ready: true, archived: true }]
+  for (const ready of [true, false]) {
+    const allowed = view.readyProjects({ projects, autofix: { enabled: true, ready } })
+    assert.deepEqual([...allowed], ['other'])
+    assert.equal(panelActions(undefined, allowed.has('other')).analyze, true)
+    assert.equal(panelActions(pipeline(), allowed.has('other')).publish, true)
+    for (const id of ['default', 'old', 'missing']) assert.deepEqual(panelActions(pipeline(), allowed.has(id)), ALL_FALSE)
+  }
+  assert.equal(view.readyProjects({ projects, autofix: { enabled: false, ready: true } }).size, 0)
 })
 
 const since = new Date(2026, 11, 26, 13, 30, 20).getTime()
@@ -405,6 +419,14 @@ check('verify_failed：可重新分析/重新修复，不可发布', () => {
   assert.deepEqual(panelActions(pipeline({ status: 'verify_failed', spec: undefined, plan: undefined }), true), {
     analyze: true, fix: false, publish: false, confirmPartial: false,
   })
+})
+
+check('012 本地源不显示发布或人工发布按钮，允许重新分析', () => {
+  for (const status of ['verified', 'verify_partial']) {
+    const p = pipeline({ status, projectConfig: { localPath: 'local', repoUrl: '' },
+      verification: { ...VERIFIED, verdict: status === 'verified' ? 'verified' : 'partial' } })
+    assert.deepEqual(panelActions(p, true), { analyze: true, fix: false, publish: false, confirmPartial: false })
+  }
 })
 
 check('verified（verification 当前）：只显示发布；过期/缺失不显示发布', () => {

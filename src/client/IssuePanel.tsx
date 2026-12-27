@@ -12,6 +12,7 @@ import {
   sourceLabel,
   sourceOptions,
   panelActions,
+  readyProjects,
   reviewAction,
   reviewItems,
   verificationIsCurrent,
@@ -450,10 +451,10 @@ function IssueCard({ issue, projectName, autofixReady, busyKind, onAnalyze, onRe
   const kind = KIND_META[issue.kind] ?? KIND_META.other
   const status = STATUS_META[issue.status] ?? STATUS_META.open
   const severity = issue.severity ? SEVERITY_META[issue.severity] : undefined
-  const pipeline = (issue.projectId ?? 'default') === 'default' ? issue.pipeline : undefined
+  const pipeline = issue.pipeline
   const media = Array.isArray(issue.media) ? issue.media : []
   // 按钮显隐严格按 pipelineView.panelActions（Host 端仍会再次守门）。
-  const actions = panelActions(pipeline, autofixReady, issue.projectId)
+  const actions = panelActions(pipeline, autofixReady)
   const canAnalyze = actions.analyze
   const canFix = actions.fix
   const [reviewing, setReviewing] = useState(false)
@@ -524,6 +525,11 @@ function IssueCard({ issue, projectName, autofixReady, busyKind, onAnalyze, onRe
           {issue.title}
         </div>
 
+        {pipeline?.projectConfig && <Muted size={12}>
+          本轮仓库：{pipeline.projectConfig.localPath || pipeline.projectConfig.repoUrl}
+          {pipeline.baseBranch && ` · ${pipeline.baseBranch}`}
+          {!pipeline.projectConfig.repoUrl ? ' · 仅本地，不发布' : ` · 发布至 ${pipeline.projectConfig.repoUrl}`}
+        </Muted>}
         <Feedback issue={issue} />
 
         {issue.quote?.text ? (
@@ -659,7 +665,7 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
     return actionError
   }, [load])
 
-  const autofixReady = board?.autofix?.ready === true
+  const ready = readyProjects(board)
 
   return (
     <div style={{ ...colors, height: '100%', display: 'flex', flexDirection: 'column', padding: '14px 20px 0' }}>
@@ -693,8 +699,12 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
         />
       </div>
 
-      <SettingsDrawer ctx={ctx} open={settingsOpen} onClose={() => setSettingsOpen(false)} />
-      {projectsOpen && board && <ProjectManager projects={board.projects} botProjects={board.botProjects}
+      <SettingsDrawer ctx={ctx} open={settingsOpen} onClose={() => {
+        setSettingsOpen(false)
+        projectRevision.current++
+        void load()
+      }} />
+      {projectsOpen && board && <ProjectManager projects={board.projects} botProjects={board.botProjects} enabled={board.autofix?.enabled}
         onClose={() => setProjectsOpen(false)} onChange={state => {
           projectRevision.current++
           setBoard(current => current && { ...current, ...state })
@@ -732,7 +742,7 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
                 key={`${issue.id}:${issue.pipeline?.analysisId ?? ''}`}
                 issue={issue}
                 projectName={projectNames.get(issue.projectId ?? 'default') ?? (issue.projectId || '默认项目')}
-                autofixReady={autofixReady}
+                autofixReady={ready.has(issue.projectId ?? 'default')}
                 busyKind={busy?.id === issue.id ? busy.kind : null}
                 onAnalyze={(id) => { void runAction('analyze', id) }}
                 onReview={({ kind, ...fields }) => runAction(kind, issue.id, fields)}

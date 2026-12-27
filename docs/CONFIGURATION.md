@@ -10,7 +10,7 @@ DSH Spec Robot 通过 DSH 设置页提供常用配置，也可以在 profile 的
 
 ## 机器人列表（010）
 
-机器人单独保存，立即生效；设置页底部保存的是共享设置。名称唯一，同平台账号不可重复，编辑原账号时密码留空保留。群白名单和私聊按实例配置。多实例共用分类模型、问题库与自动修复策略。
+机器人单独保存，立即生效；设置页底部保存的是共享设置。名称唯一，同平台账号不可重复，编辑原账号时密码留空保留。群白名单和私聊按实例配置。多实例共用分类模型、问题库，按所属项目使用自动修复策略。
 
 以下三端的单账号、密钥、启停和消息策略字段仅用于旧配置初始化。首次增删、编辑或启停将三端当前值（含从环境解析的密钥）一起保存到宿主凭据记录，之后即使列表为空也不再读旧值作为连接配置。原配置不会被删除。不要直接删除凭据记录，否则下次启动将重新使用旧配置。
 
@@ -115,15 +115,21 @@ QQBOT_CLIENT_SECRET=你的AppSecret
 
 ## 自动修复
 
+**本机设置**只编辑总开关和自动分析并发。其余策略在「项目管理 → 编辑」或「自动修复 → 项目修复状态 → 配置」维护，点击保存项目立即独立生效。项目配置和历史执行快照保存在本地问题库，不要在仓库 URL、说明或命令中填写任何凭据。项目标识可选，须字母开头、最多 24 位，支持数字、下划线和短横线，保存时转大写并检查唯一性。
+
+旧版默认项目首次编辑前读取旧的共享策略，首次保存项目后不再继承。旧版 `repoUrl` 中的绝对路径编辑时会移至本地路径；若需要发布，须另填远程地址。原共享配置仍保留以便兼容。其他项目默认不启用自动修复。
+
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `autoFix.enabled` | `false` | 是否启用问题流水线；启用时 `repoUrl` 必填 |
+| `autoFix.enabled` | `false` | 本机总开关与项目开关均须开启；启用项目时至少配置一个来源 |
+| `autoFix.localPath` | `''` | 项目本机 Git 根目录绝对路径；优先于远程，仅读取提交，不使用未提交文件 |
+| `autoFix.testTimeoutSec` | `600` | 项目测试命令超时（1–3600 秒，整数） |
 | `autoFix.autoAnalyze` | `all` | 新问题自动分析规则：`all` / `high-bug` / `off` |
 | `autoFix.sddMode` | `auto` | 目标仓库 Spec Kit 文档兼容：`auto`=工作区存在 `.specify/` 才启用；`off`=关闭（不读/不写/不要求 SDD 文档）；`on`=强制启用但不会自动创建 `.specify/`。模式在每次分析开始时快照，修改只影响之后开始的新分析 |
 | `autoFix.maxConcurrent` | `1` | 自动分析的并发上限；手动分析与修复不计入 |
 | `autoFix.repoUrl` | `''` | 目标仓库地址（SSH 或 HTTPS） |
 | `autoFix.baseBranch` | `''` | 基线分支；留空读取 `origin/HEAD`，通常为 `main` |
-| `autoFix.deployRef` | `latest-tag` | 代码来源版本：`latest-tag` / `latest-commit` / `tag-pattern` |
+| `autoFix.deployRef` | `latest-commit` | 新项目取最新提交；旧默认策略保留 `latest-tag`。支持 `latest-tag` / `latest-commit` / `tag-pattern` |
 | `autoFix.tagPattern` | `''` | `tag-pattern` 模式使用的正则；该模式下必填 |
 | `autoFix.prMode` | `compare-link` | `api`=GitHub REST API 创建 draft PR；`compare-link`=推送分支并生成比对链接。`gh` 选项目前在代码中未实现，行为等同 `compare-link` |
 | `autoFix.testCommand` | `''` | 验证阶段由插件在 worktree 中实际执行的命令，例如 `node --test`、`pnpm test`；留空最高只能得到部分验证 |
