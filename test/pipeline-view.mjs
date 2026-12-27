@@ -30,6 +30,26 @@ import {
 const checks = []
 function check(name, fn) { checks.push([name, fn]) }
 
+check('011 项目筛选先于状态计数；清除项目保留来源与状态，旧记录归默认项目', () => {
+  const issues = [
+    { id: 1, platform: 'qq', status: 'done' },
+    { id: 2, platform: 'qq', status: 'done', projectId: 'a' },
+    { id: 3, platform: 'qq', status: 'open', projectId: 'a' },
+    { id: 4, platform: 'wecom', status: 'done', projectId: 'a' },
+  ]
+  const result = filterBoard(issues, 'qq', 'done', 'a')
+  assert.deepEqual(result.counts, { all: 2, open: 1, done: 1, doing: 0, review: 0 })
+  assert.deepEqual(result.issues, [issues[1]])
+  assert.deepEqual(filterBoard(issues, 'qq', 'done', 'default').issues, [issues[0]])
+  assert.deepEqual(filterBoard(issues, 'qq', 'done', '').issues, [issues[1], issues[0]])
+})
+
+check('011 仅默认项目可用流水线，即使其他项目有历史验证结果', () => {
+  assert.equal(panelActions(undefined, true, 'default').analyze, true)
+  assert.deepEqual(panelActions(undefined, true, 'other'), ALL_FALSE)
+  assert.deepEqual(panelActions(pipeline(), true, 'other'), ALL_FALSE)
+})
+
 const since = new Date(2026, 11, 26, 13, 30, 20).getTime()
 const emptyStats = {
   startedAt: since, received: 0, lastReceivedAt: 0, lastType: '', parsed: 0, parseFailed: 0,

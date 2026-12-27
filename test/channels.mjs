@@ -45,6 +45,21 @@ test('同号消息按平台、账号、类型和目标隔离，覆盖伪造来�
   await router.stop()
 })
 
+test('项目在入队时确定，改绑不影响已收到的消息', async () => {
+  const bot = channel('qq')
+  let project = 'first'
+  const seen = []
+  const router = createChannelRouter({ adapters: [bot], resolveProject: () => project,
+    processMessage(message) { seen.push(message.projectId) }, onError(_, __, error) { throw error } })
+  await router.start()
+  const first = bot.receive({ ...inbound, projectId: 'spoof' })
+  project = 'second'
+  const second = bot.receive({ ...inbound, eventId: '43' })
+  await Promise.all([first, second])
+  assert.deepEqual(seen, ['first', 'second'])
+  await router.stop()
+})
+
 test('单会话严格串行，其他会话独立推进，失败后可继续', async () => {
   const a = channel('qq')
   const blocked = Promise.withResolvers()

@@ -13,6 +13,7 @@
   "files": [
     "index.js",
     "bots.js",
+    "projects.js",
     "channels.js",
     "diagnostics.js",
     "feishu.js",

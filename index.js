@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url'
 import Schema from '@deepseek-ai/schemastery'
 import { createChannelRouter } from './channels.js'
 import { createBotStore } from './bots.js'
+import { collectionOnly, DEFAULT_PROJECT, projectHandler, withProjects } from './projects.js'
 import { createDiagnostics, renderDiagnostics } from './diagnostics.js'
 import { createWecomAdapter } from './wecom.js'
 import { downloadWecomImage } from './wecomMedia.js'
@@ -1606,15 +1607,15 @@ export function apply(ctx, rawConfig) {
     return resolveDataPaths().issues
   }
 
-  /** 读取问题库；文件缺失或损坏时返回空库。 */
+  /** 只有首次使用才初始化空库；读取异常时不能丢弃已有项目和机器人绑定。 */
   function loadBoard() {
     try {
       const parsed = JSON.parse(readFileSync(issueStorePath(), 'utf8'))
-      if (parsed && Array.isArray(parsed.issues) && typeof parsed.nextId === 'number') return parsed
-    } catch {
-      // 首次运行或文件损坏，重建空库。
+      if (parsed && Array.isArray(parsed.issues) && typeof parsed.nextId === 'number') return withProjects(parsed)
+    } catch (error) {
+      if (error.code === 'ENOENT') return withProjects({ nextId: 1, issues: [] })
     }
-    return { nextId: 1, issues: [] }
+    throw new Error('问题库读取失败，请检查文件格式、项目绑定和读取权限。')
   }
 
   /** 写回问题库（整文件覆盖，数据量小）。 */
@@ -1840,6 +1841,7 @@ export function apply(ctx, rawConfig) {
     const kind = config.issueKinds.includes(verdict.kind) ? verdict.kind : 'other'
     const severity = kind === 'bug' ? normalizeSeverity(verdict.severity) : 'low'
     const issue = addIssue({
+      projectId: message.projectId ?? DEFAULT_PROJECT,
       kind,
       severity,
       title: str(verdict.title) || promptText.slice(0, 30),
@@ -2450,6 +2452,7 @@ export function apply(ctx, rawConfig) {
     if (issueOperations.has(id)) return { ok: false, message: `问题 #${id} 正在处理中，不能同时重新分析` }
     const issue = loadBoard().issues.find((entry) => entry.id === id)
     if (!issue) return { ok: false, message: `没有问题 #${id}` }
+    if (issue.projectId !== DEFAULT_PROJECT) return collectionOnly
     const previous = issue.pipeline ?? {}
     const clarification = typeof options.clarification === 'string' ? options.clarification.trim() : ''
     if (options.clarification !== undefined && (!clarification || clarification.length > 1000)) {
@@ -2593,6 +2596,7 @@ export function apply(ctx, rawConfig) {
    * @param {object} issue 刚登记的问题。
    */
   function enqueueAutoAnalysis(issue) {
+    if (issue.projectId !== DEFAULT_PROJECT) return
     if (!config.autoFix.enabled || config.autoFix.repoUrl.length === 0) return
     const rule = config.autoFix.autoAnalyze
     if (rule === 'off') return
@@ -3134,6 +3138,7 @@ export function apply(ctx, rawConfig) {
       return { ok: false, message: `问题 #${issueId} 正在处理中，不能同时发布` }
     }
     const initialIssue = loadBoard().issues.find((entry) => entry.id === issueId)
+    if (initialIssue && initialIssue.projectId !== DEFAULT_PROJECT) return collectionOnly
     const initial = initialIssue?.pipeline
     if (!initial) return { ok: false, message: '还没有可推送的修复提交' }
     // 幂等早退早于验证门（保护旧记录已有的 PR / compare 链接）。
@@ -3254,6 +3259,7 @@ export function apply(ctx, rawConfig) {
     if (issueOperations.has(id)) return { ok: false, message: `问题 #${id} 正在处理中，不能同时开始修复` }
     const issue = loadBoard().issues.find((entry) => entry.id === id)
     if (!issue) return { ok: false, message: `没有问题 #${id}` }
+    if (issue.projectId !== DEFAULT_PROJECT) return collectionOnly
     const pipeline = issue.pipeline
     if (!pipeline || !pipeline.worktree) {
       return { ok: false, message: `问题 #${id} 还没有分析结果，请先分析` }
@@ -4215,6 +4221,7 @@ export function apply(ctx, rawConfig) {
     const reason = '验证会话中断（插件重载或进程退出）'
     const command = config.autoFix.testCommand
     for (const issue of board.issues) {
+      if (issue.projectId !== DEFAULT_PROJECT) continue
       const pipeline = issue.pipeline
       if (!pipeline || pipeline.status !== 'verifying') continue
       const existing = pipeline.verification
@@ -4274,6 +4281,10 @@ export function apply(ctx, rawConfig) {
     webCtx.effect(() => webServer.register({
       kind: 'exact', path: '/dsh-spec-robot/bots', auth: 'required', handler: botStore.handler,
     }))
+    webCtx.effect(() => webServer.register({
+      kind: 'exact', path: '/dsh-spec-robot/projects', auth: 'required',
+      handler: projectHandler({ loadBoard, saveBoard, instances, botStore }),
+    }))
     // 当前客户端的 ConfigFormSnapshot 没有密钥标记；仅暴露是否有值，包含环境回退。
     webCtx.effect(() => webServer.register({
       kind: 'exact', path: '/dsh-spec-robot/credential-state', auth: 'required',
@@ -4286,6 +4297,7 @@ export function apply(ctx, rawConfig) {
     webCtx.effect(() => webServer.register({
       kind: 'exact',
       path: config.issueRoute,
+      auth: 'required',
       resource: async () => new Response(JSON.stringify({
         ...loadBoard(),
         channelDiagnostics: readChannels(),
@@ -4535,6 +4547,7 @@ export function apply(ctx, rawConfig) {
     const board = loadBoard()
     let changed = false
     for (const issue of board.issues) {
+      if (issue.projectId !== DEFAULT_PROJECT) continue
       const pipeline = issue.pipeline
       if (!pipeline) continue
       let next = issue.status
@@ -4554,7 +4567,7 @@ export function apply(ctx, rawConfig) {
   async function syncPrStates() {
     if (prPollBusy) return
     const board = loadBoard()
-    const pending = board.issues.filter((issue) => issue.pipeline?.prNumber)
+    const pending = board.issues.filter((issue) => issue.projectId === DEFAULT_PROJECT && issue.pipeline?.prNumber)
     if (pending.length === 0) return
     prPollBusy = true
     try {
@@ -4641,6 +4654,11 @@ export function apply(ctx, rawConfig) {
     channelDiagnostics.set(adapter, item.stats)
     item.router = createChannelRouter({
       adapters: [adapter], report: item.metrics.report,
+      resolveProject() {
+        if (!config.issueMode) return DEFAULT_PROJECT
+        const { botProjects } = loadBoard()
+        return Object.hasOwn(botProjects, bot.id) ? botProjects[bot.id] : DEFAULT_PROJECT
+      },
       processMessage(message) {
         if (!message.text && !message.attachments?.length) return record('filtered', 'empty')
         item.lastInbound?.set(message.conversation, message.eventId)
@@ -4817,9 +4835,10 @@ export function apply(ctx, rawConfig) {
         const kind = str(args?.kind)
         const issues = kind ? board.issues.filter((issue) => issue.kind === kind) : board.issues
         if (issues.length === 0) return { ok: true, count: 0, summary: '问题面板里还没有条目' }
+        const names = new Map(board.projects.map(p => [p.id, p.name]))
         const lines = issues.map((issue) => {
           const label = KIND_LABELS[issue.kind] ?? issue.kind
-          return `#${issue.id} [${issue.status}] ${label} · ${issue.title}`
+          return `#${issue.id} [${issue.status}] ${label} · ${issue.title} [${names.get(issue.projectId) ?? '未知项目'}]`
         })
         return { ok: true, count: issues.length, summary: lines.join('\n') }
       },
@@ -4983,6 +5002,7 @@ export function apply(ctx, rawConfig) {
         }
         const issue = loadBoard().issues.find((entry) => entry.id === id)
         if (!issue) return { ok: false, summary: `没有编号为 ${id} 的问题` }
+        if (issue.projectId !== DEFAULT_PROJECT) return { ok: false, summary: collectionOnly.message }
         const pipeline = issue.pipeline ?? {}
         const agentId = exec?.agent?.id
 

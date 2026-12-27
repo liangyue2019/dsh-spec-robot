@@ -141,8 +141,8 @@ async function withChannelFixture(run) {
         board: async () => (await routes.get('/dsh-spec-robot/issues').resource()).json(),
         credentialState: async () => (await routes.get('/dsh-spec-robot/credential-state').resource()).json(),
         media: url => routes.get('/dsh-spec-robot/media').resource(new Request(`http://localhost${url}`)),
-        async bots(body) {
-          const route = routes.get('/dsh-spec-robot/bots')
+        async request(endpoint, body) {
+          const route = routes.get(`/dsh-spec-robot/${endpoint}`)
           assert.equal(route?.auth, 'required')
           const req = Readable.from(body ? [Buffer.from(JSON.stringify(body))] : [])
           Object.assign(req, { url: route.path, method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json' } })
@@ -151,6 +151,17 @@ async function withChannelFixture(run) {
             writeHead(code) { status = code; return this },
             end(data) { response = JSON.parse(data) },
           })
+          return { status, response }
+        },
+        async projects(body, expected = 200) {
+          const { status, response } = await fixture.request('projects', body)
+          assert.equal(status, expected, `projects ${body.action} ${status}: ${response?.error}`)
+          if (expected === 400) assert.ok(response.error?.trim())
+          else assert.ok(Array.isArray(response.projects) && response.botProjects)
+          return response
+        },
+        async bots(body) {
+          const { status, response } = await fixture.request('bots', body)
           assert.ok(status >= 200 && status < 300, `bots ${status}: ${response?.error}`)
           assert.ok(response.bots.every(bot => !('secret' in bot)))
           return response
@@ -256,6 +267,57 @@ function emitWecom(client, msgid) {
       msgtype: 'text', text: { content: '登录报错，页面崩溃' } },
   })
 }
+
+check('011 项目名称校验、改名、归档与恢复保持身份，非法操作不落库', () => withWecomPair(async (f, first) => {
+  const created = await f.projects({ action: 'create', name: ' Mall ' })
+  const { id } = created.projects.find(p => p.name === 'Mall')
+  assert.match(id, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i)
+  for (const name of ['  ', 'MALL', 'a'.repeat(65)]) await f.projects({ action: 'create', name }, 400)
+  await f.projects({ action: 'archive', id: 'default' }, 400)
+  await f.projects({ action: 'bind', botId: 'missing', projectId: id }, 400)
+  await f.projects({ action: 'bind', botId: first.id, projectId: 'missing' }, 400)
+  assert.deepEqual((await f.board()).projects, created.projects)
+  await f.projects({ action: 'rename', id, name: '商城' })
+  await f.projects({ action: 'archive', id })
+  await f.projects({ action: 'bind', botId: first.id, projectId: id }, 400)
+  const archived = await f.board()
+  assert.equal(archived.projects.find(p => p.id === id).archived, true)
+  assert.deepEqual(archived.botProjects, {})
+  await f.projects({ action: 'restore', id })
+  const restored = (await f.board()).projects.find(p => p.id === id)
+  assert.deepEqual([restored.name, restored.archived], ['商城', false])
+}))
+
+check('011 双企微互换项目后仅新问题改归属，解除绑定回默认，归档保留历史', () => withWecomPair(async (f, first, second) => {
+  const create = async name => (await f.projects({ action: 'create', name })).projects.find(p => p.name === name).id
+  const a = await create('商城'), b = await create('后台')
+  const bind = (bot, projectId) => f.projects({ action: 'bind', botId: bot.id, projectId })
+  const collect = async msgid => {
+    for (const client of f.clients) emitWecom(client, msgid)
+    await new Promise(resolve => setImmediate(resolve))
+    return (await f.board()).issues.sort((x, y) => x.id - y.id)
+  }
+  await bind(first, a)
+  await bind(second, b)
+  await f.projects({ action: 'archive', id: a }, 400)
+  assert.deepEqual((await f.board()).botProjects, { [first.id]: a, [second.id]: b })
+  const before = await collect('before')
+  assert.equal(before.length, 2)
+  await bind(first, b)
+  await bind(second, a)
+  const after = await collect('after')
+  assert.deepEqual(after.slice(0, 2), before)
+  assert.deepEqual(after.map(i => i.id), [1, 2, 3, 4])
+  for (const [bot, expected] of [[first, [a, b]], [second, [b, a]]]) {
+    assert.deepEqual(after.filter(i => i.botId === bot.id).map(i => i.projectId), expected)
+  }
+  await bind(second, 'default')
+  await f.projects({ action: 'archive', id: a })
+  assert.deepEqual((await f.board()).botProjects, { [first.id]: b })
+  const latest = await collect('unbound')
+  assert.deepEqual(latest.slice(0, 4), after)
+  assert.equal(latest.slice(4).find(i => i.botId === second.id).projectId, 'default')
+}))
 
 check('010 企微双实例收发、去重、问题来源与诊断独立', () => withWecomPair(async (f, first, second) => {
   const [a, b] = f.clients
@@ -496,7 +558,7 @@ check('006 停用已配置 QQ 仍可读取旧库，双渠道同号各登记回�
     const msg = { kind: 'group', target: 'x', conversation: 'group:x', eventId: '123', text: '登录报错，页面崩溃', attachments: [], sender: 'u' }
     await Promise.all(adapters.flatMap(adapter => [adapter.receive(msg), adapter.receive(msg)]))
     const { issues } = JSON.parse(readFileSync(issueStorePath, 'utf8'))
-    assert.deepEqual(issues[0], old)
+    assert.deepEqual(issues[0], { ...old, projectId: 'default' })
     assert.deepEqual(issues.slice(1).map(i => i.platform).sort(), ['first', 'second'])
     assert.ok(issues.slice(1).every(i => i.accountId === 'bot' && i.conversation === 'group:x' && !i.qqMsgId))
     assert.deepEqual(replies.map(([p]) => p).sort(), ['first', 'second'])
@@ -1083,6 +1145,7 @@ function createPipelineHarness(options = {}) {
       if (!route || typeof route.handler !== 'function') throw new Error(`没有找到 POST 路由 ${path}`)
       const req = {
         method: 'POST',
+        headers: { 'content-type': 'application/json' },
         async *[Symbol.asyncIterator]() {
           yield Buffer.from(JSON.stringify(body ?? {}))
         },
@@ -4503,6 +4566,32 @@ check('004 无待确认问题也拒绝过期分析，兼容仅提交 id 的修�
   } finally { h.cleanup() }
 })
 
+check('011 历史问题默认归属，非默认项目面板与工具均不得启动原仓库流水线', async () => {
+  const h = createPipelineHarness()
+  try {
+    const response = await h.webServer.routes.get('/dsh-spec-robot/issues').resource()
+    const [legacy] = (await response.json()).issues
+    assert.deepEqual([legacy.id, legacy.status, legacy.projectId], [1, 'open', 'default'])
+    const created = await h.callRoute('/dsh-spec-robot/projects', { action: 'create', name: '其他项目' })
+    assert.equal(created.status, 200)
+    const projectId = created.body.projects.find(p => p.name === '其他项目').id
+    const board = h.readBoard()
+    board.issues.push({ ...board.issues[0], id: 2, projectId })
+    board.nextId = 3
+    writeFileSync(h.issueStorePath, JSON.stringify(board))
+    for (const action of ['analyze', 'fix', 'publish']) {
+      const result = await h.callRoute(`/dsh-spec-robot/${action}`, { id: 2 })
+      assert.equal(result.status, 400)
+      assert.match(result.body.message, /项目/)
+      const tool = await h.tools.spec_robot_autofix.execute({ action, id: 2 }, {})
+      assert.equal(tool.ok, false)
+      assert.match(tool.summary, /项目/)
+    }
+    assert.equal(h.controller.sessions.length, 0)
+    assert.deepEqual(h.readBoard(), board)
+  } finally { h.cleanup() }
+})
+
 check('004 补充分析校验代次和 UTF-16 长度，面板可追溯，原文不变、不授权修复', async () => {
   const h = createPipelineHarness()
   try {
@@ -4535,7 +4624,7 @@ check('004 补充分析校验代次和 UTF-16 长度，面板可追溯，原文�
       { agent: { id: next.analysisAgentId } })
     assert.equal(report.ok, true, report.summary)
     assert.deepEqual([...h.webServer.routes.keys()].sort(), [
-      '/dsh-spec-robot/bots', '/dsh-spec-robot/credential-state',
+      '/dsh-spec-robot/bots', '/dsh-spec-robot/credential-state', '/dsh-spec-robot/projects',
       '/dsh-spec-robot/issues', '/dsh-spec-robot/media', '/dsh-spec-robot/autofix/check',
       '/dsh-spec-robot/analyze', '/dsh-spec-robot/fix', '/dsh-spec-robot/publish',
     ].sort())

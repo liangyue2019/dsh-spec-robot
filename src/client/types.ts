@@ -86,6 +86,7 @@ export interface IssueQuote {
 }
 
 export interface Issue {
+  projectId?: string
   id: number
   kind: IssueKind
   severity?: IssueSeverity
@@ -426,7 +427,18 @@ export interface ChannelDiagnostic {
   lastCode: string
 }
 
-export interface Board {
+export interface Project {
+  id: string
+  name: string
+  archived: boolean
+}
+
+export interface ProjectState {
+  projects: Project[]
+  botProjects: Record<string, string>
+}
+
+export interface Board extends ProjectState {
   nextId: number
   issues: Issue[]
   channelDiagnostics?: ChannelDiagnostic[]

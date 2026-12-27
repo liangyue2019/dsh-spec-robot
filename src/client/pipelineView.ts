@@ -97,11 +97,12 @@ export function platformLabel(platform?: string): string {
 export const sourceOptions = ['qq', 'feishu', 'wecom'].map(value => ({ value, label: platformLabel(value) }))
 
 /** 同一平台的所有机器人合并计数，清空来源后显示全部。 */
-export function filterBoard(all: readonly Issue[], source: string, status: IssueStatus | 'all') {
+export function filterBoard(all: readonly Issue[], source: string, status: IssueStatus | 'all', projectId = '') {
   const counts = { all: 0, open: 0, doing: 0, review: 0, done: 0 }
   const issues: Issue[] = []
   for (let i = all.length - 1; i >= 0; i--) {
     const issue = all[i]
+    if (projectId && projectId !== (issue.projectId ?? 'default')) continue
     if (source && source !== platformKey(issue.platform)) continue
     counts.all++
     counts[issue.status]++
@@ -437,9 +438,9 @@ export interface PanelActions {
  * - `verify_partial` 需要显式确认，`publish` 与 `confirmPartial` 同时为 true（按钮侧只渲染确认按钮）；
  * - 旧 `fixed`/旧 `analyzed` 缺 spec+plan 时不提供修复/发布，只允许重新分析。
  */
-export function panelActions(pipeline: IssuePipeline | undefined | null, autofixReady: boolean): PanelActions {
+export function panelActions(pipeline: IssuePipeline | undefined | null, autofixReady: boolean, projectId = 'default'): PanelActions {
   const none: PanelActions = { analyze: false, fix: false, publish: false, confirmPartial: false }
-  if (!autofixReady) return none
+  if (!autofixReady || projectId !== 'default') return none
   if (!pipeline) return { ...none, analyze: true }
 
   const status = pipeline.status

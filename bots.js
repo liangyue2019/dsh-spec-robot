@@ -5,7 +5,7 @@ const recordKey = 'dsh-spec-robot/instances'
 const platforms = ['qq', 'wecom', 'feishu']
 const configured = bot => Boolean(bot.accountId && bot.secret)
 
-class RequestError extends Error {
+export class RequestError extends Error {
   constructor(message, code = 400) {
     super(message)
     this.code = code
@@ -68,7 +68,7 @@ function change(bots, body) {
   throw new RequestError('机器人操作或参数无效。')
 }
 
-async function readBody(req) {
+export async function readBody(req) {
   if (req.headers?.['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     throw new RequestError('请提交 JSON 数据。', 415)
   }
@@ -157,5 +157,5 @@ export function createBotStore({ credentials, legacy, apply, status, diagnostic,
     }
   }
 
-  return { start, handler }
+  return { start, handler, available: () => bots !== undefined }
 }

@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useId, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Card, Empty, Image, Segmented, Select, Space, Spin, Tag, theme } from 'antd'
 import { Feedback, ReviewDialog, SourceInfo } from './Review'
 import type { ReviewAction } from './pipelineView'
 import { SettingOutlined } from '@ant-design/icons'
 import SettingsDrawer from './SettingsDrawer'
+import ProjectManager from './ProjectManager'
 import { SpecChangesBlock, SpecChangesDrawer } from './SpecChanges'
 import {
   briefSummary,
@@ -436,8 +437,9 @@ function PipelineBlock({ pipeline, children }: { pipeline: IssuePipeline; childr
 }
 
 /** 一条问题：antd Card。 */
-function IssueCard({ issue, autofixReady, busyKind, onAnalyze, onReview, onPublish, onPublishConfirm }: {
+function IssueCard({ issue, projectName, autofixReady, busyKind, onAnalyze, onReview, onPublish, onPublishConfirm }: {
   issue: Issue
+  projectName: string
   autofixReady: boolean
   busyKind: 'analyze' | 'fix' | 'publish' | 'publish-confirm' | null
   onAnalyze: (id: number) => void
@@ -448,10 +450,10 @@ function IssueCard({ issue, autofixReady, busyKind, onAnalyze, onReview, onPubli
   const kind = KIND_META[issue.kind] ?? KIND_META.other
   const status = STATUS_META[issue.status] ?? STATUS_META.open
   const severity = issue.severity ? SEVERITY_META[issue.severity] : undefined
-  const pipeline = issue.pipeline
+  const pipeline = (issue.projectId ?? 'default') === 'default' ? issue.pipeline : undefined
   const media = Array.isArray(issue.media) ? issue.media : []
   // 按钮显隐严格按 pipelineView.panelActions（Host 端仍会再次守门）。
-  const actions = panelActions(pipeline, autofixReady)
+  const actions = panelActions(pipeline, autofixReady, issue.projectId)
   const canAnalyze = actions.analyze
   const canFix = actions.fix
   const [reviewing, setReviewing] = useState(false)
@@ -480,6 +482,7 @@ function IssueCard({ issue, autofixReady, busyKind, onAnalyze, onReview, onPubli
       title={(
         <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
           <strong style={{ color: 'var(--spec-robot-number)', fontWeight: 700 }}>#{issue.id}</strong>
+          <Tag color="geekblue" style={{ maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{projectName}</Tag>
           <Tag style={{ maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{sourceLabel(issue)}</Tag>
           <Tag color={kind.color} style={{ marginInlineEnd: 0 }}>{kind.label}</Tag>
           {issue.kind === 'bug' && severity ? (
@@ -582,15 +585,22 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
   const [loading, setLoading] = useState(false)
   const [filter, setFilter] = useState<Filter>('all')
   const [source, setSource] = useState('')
+  const [projectId, setProjectId] = useState('')
+  const [projectsOpen, setProjectsOpen] = useState(false)
+  const projectRevision = useRef(0)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [busy, setBusy] = useState<{ id: number; kind: 'analyze' | 'fix' | 'publish' | 'publish-confirm' } | null>(null)
 
   const load = useCallback(async (keepError = false) => {
+    const revision = projectRevision.current
     setLoading(true)
     try {
       const response = await fetch(ISSUE_ROUTE, { cache: 'no-store' })
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      setBoard((await response.json()) as Board)
+      const next = await response.json() as Board
+      // 轮询开始后如果保存过项目，忽略这份旧快照。
+      if (revision !== projectRevision.current) return
+      setBoard(next)
       if (!keepError) setError('')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -611,8 +621,9 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
   }, [load])
 
   const { counts, issues } = useMemo(() => (
-    filterBoard(Array.isArray(board?.issues) ? board.issues : [], source, filter)
-  ), [board, source, filter])
+    filterBoard(Array.isArray(board?.issues) ? board.issues : [], source, filter, projectId)
+  ), [board, source, filter, projectId])
+  const projectNames = new Map((board?.projects ?? []).map(p => [p.id, p.archived ? `${p.name}（已归档）` : p.name]))
 
   const segments = FILTERS.map((value) => ({
     value,
@@ -656,6 +667,9 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
         <span style={{ fontSize: 15, fontWeight: 600, color: INK }}>问题面板</span>
         <Muted>共 {counts.all} 条</Muted>
+        <Select size="small" aria-label="筛选项目" style={{ width: 150 }} allowClear showSearch optionFilterProp="label"
+          placeholder="全部项目" value={projectId || undefined} onChange={value => setProjectId(value ?? '')}
+          options={Array.from(projectNames, ([value, label]) => ({ value, label }))} />
         <Select
           size="small"
           aria-label="筛选问题来源"
@@ -667,6 +681,7 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
           options={sourceOptions}
         />
         <span style={{ flex: 1 }} />
+        <Button size="small" disabled={!board?.projects} onClick={() => setProjectsOpen(true)}>项目管理</Button>
         <Button size="small" onClick={() => void load()} loading={loading}>刷新</Button>
         <Button
           size="small"
@@ -679,6 +694,11 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
       </div>
 
       <SettingsDrawer ctx={ctx} open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      {projectsOpen && board && <ProjectManager projects={board.projects} botProjects={board.botProjects}
+        onClose={() => setProjectsOpen(false)} onChange={state => {
+          projectRevision.current++
+          setBoard(current => current && { ...current, ...state })
+        }} />}
 
       <Segmented
         options={segments}
@@ -691,7 +711,7 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
         {error && <Alert type="error" showIcon message="操作或加载失败" description={error} />}
         {board === null && error ? null : board === null ? (
           <div style={{ padding: 24, textAlign: 'center' }}><Spin /></div>
-        ) : !board.issues?.length && !source ? (
+        ) : !board.issues?.length && !source && !projectId ? (
           <Empty
             description={
               <span>
@@ -702,8 +722,8 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
             }
           />
         ) : issues.length === 0 ? (
-          <Empty description="没有符合当前来源和状态的问题">
-            <Button size="small" onClick={() => { setSource(''); setFilter('all') }}>清除筛选</Button>
+          <Empty description="没有符合当前筛选条件的问题">
+            <Button size="small" onClick={() => { setProjectId(''); setSource(''); setFilter('all') }}>清除全部筛选</Button>
           </Empty>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -711,6 +731,7 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
               <IssueCard
                 key={`${issue.id}:${issue.pipeline?.analysisId ?? ''}`}
                 issue={issue}
+                projectName={projectNames.get(issue.projectId ?? 'default') ?? (issue.projectId || '默认项目')}
                 autofixReady={autofixReady}
                 busyKind={busy?.id === issue.id ? busy.kind : null}
                 onAnalyze={(id) => { void runAction('analyze', id) }}

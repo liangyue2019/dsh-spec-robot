@@ -2,7 +2,7 @@ const WINDOW = 2048
 const nonempty = value => typeof value === 'string' && value.trim() !== ''
 
 // Host 传入已启用、凭据齐全的适配器。每次启动独占一组回调，停用后旧回调永久失效。
-export function createChannelRouter({ adapters, processMessage, onError, report = () => {} }) {
+export function createChannelRouter({ adapters, processMessage, resolveProject, onError, report = () => {} }) {
   let running
 
   function start() {
@@ -25,6 +25,11 @@ export function createChannelRouter({ adapters, processMessage, onError, report 
         const route = [platform, accountId, kind, target]
         const routeKey = JSON.stringify(route)
         const message = { ...input, platform, accountId, routeKey }
+        // 归属由本机配置决定，且不能被等待中的前一条消息或之后的改绑改变。
+        if (resolveProject) {
+          try { message.projectId = resolveProject() }
+          catch (error) { return onError(adapter, 'project', error) }
+        }
 
         // 策略也在队列内执行，异步检查不会改变同一会话的处理顺序。
         const previous = queues.get(routeKey) ?? Promise.resolve()
