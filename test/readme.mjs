@@ -1,6 +1,10 @@
 import test from 'node:test'
+import fs from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
+import { promisify } from 'node:util'
+import { pathToFileURL } from 'node:url'
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -72,4 +76,70 @@ test('014 远程协议限制阻止 file 重写且清理临时目录，错误不�
     return true
   })
   assert.deepEqual(readdirSync(root), before)
+})
+
+function locked(t) {
+  const { root, env } = fixture(t)
+  const remove = fs.rm
+  const paths = []
+  t.mock.method(fs, 'rm', async (path, options) => {
+    paths.push(path)
+    if (paths.length === 1) throw Object.assign(new Error('private path'), { code: 'EBUSY' })
+    return remove(path, options)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const warnings = t.mock.method(console, 'warn', () => {})
+  const read = run => readProjectReadme({ repoUrl: 'git@example.invalid:private/app.git' }, env, root, run)
+  return { read, paths, warnings }
+}
+
+test('014 清理冲突不覆盖读取结果，稍后仅重试本次目录', async t => {
+  const { read, paths, warnings } = locked(t)
+  const calls = []
+  const run = async (_, args) => {
+    calls.push(args)
+    const text = args[0] === 'ls-tree' ? `100644 blob ${'a'.repeat(40)}\tREADME.md\0`
+      : args[0] === 'cat-file' ? args[1] === '-s' ? '4' : 'demo' : ''
+    return { stdout: Buffer.from(text) }
+  }
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  assert.equal(await read(run), 'demo')
+  const fetch = calls.find(args => args[0] === 'fetch')
+  assert.equal(fetch.at(-1), 'HEAD')
+  assert.ok(fetch.includes('--filter=blob:none'))
+  assert.equal(paths.length, 1)
+  assert.match(warnings.mock.calls[0].arguments.join(' '), /EBUSY/)
+  assert.doesNotMatch(warnings.mock.calls[0].arguments.join(' '), /private/)
+  t.mock.timers.tick(10000)
+  assert.deepEqual(paths, [paths[0], paths[0]])
+  await fs.rm.mock.calls[1].result
+})
+
+test('014 清理失败不掩盖 SSH 错误，不泄露 Git 原文', async t => {
+  const { read } = locked(t)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await assert.rejects(read(async () => { throw { stderr: Buffer.from('private: Permission denied (publickey).') } }),
+    error => error instanceof ReadmeError && /SSH/.test(error.message) && !error.message.includes('private'))
+})
+
+test('014 离线远端支持过滤时能补取 README，不下载无关 blob', async t => {
+  const { root, localPath, commit, git, env } = fixture(t)
+  commit('README.md', 'remote example')
+  commit('other', 'unused')
+  git('config', 'uploadpack.allowFilter', 'true')
+  git('config', 'uploadpack.allowAnySHA1InWant', 'true')
+  const other = git('rev-parse', 'HEAD:other')
+  const run = async (file, args, options) => {
+    assert.equal(options.env.GIT_ALLOW_PROTOCOL, 'https:ssh')
+    // 仅测试夹具允许 file，避免联网。
+    const local = { ...options, env: { ...options.env, GIT_ALLOW_PROTOCOL: 'file' } }
+    const result = await promisify(execFile)(file, args, local)
+    if (args[0] === 'cat-file' && args[1] === 'blob') {
+      const objects = execFileSync('git', ['cat-file', '--batch-all-objects', '--batch-check'], local)
+      assert.ok(!objects.toString().includes(other))
+    }
+    return result
+  }
+  assert.equal(await readProjectReadme({ repoUrl: pathToFileURL(localPath).href }, env, root, run), 'remote example')
 })
