@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "DSH Spec Robot",
-    "description": "Formerly QQ bot. Collect feedback from QQ, review specs, fix code, verify changes independently, and open draft pull requests in DeepSeek Harness.",
+    "description": "Collect feedback from QQ, WeCom, and Feishu group chats and track issues by project. After reviewing the spec, you can have AI fix the code, independently verify the changes, and open a draft pull request.",
     "detail": "docs/DETAIL.md"
   }
 }

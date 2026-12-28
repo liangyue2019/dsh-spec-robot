@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "DSH Spec Robot",
-    "description": "原「QQ 机器人」。从 QQ 收集用户反馈，在 DeepSeek Harness 中审阅规格、修复代码、独立验证并创建草稿 PR。",
+    "description": "从 QQ、企业微信和飞书群聊收集反馈，在「问题面板」按项目跟踪进度。审阅规格后，可让 AI 修复代码、独立验证并创建草稿 PR。",
     "detail": "docs/DETAIL.md"
   }
 }
