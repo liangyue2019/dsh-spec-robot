@@ -6,6 +6,7 @@ import { SettingOutlined } from '@ant-design/icons'
 import SettingsDrawer from './SettingsDrawer'
 import AssignProject from './AssignProject'
 import ProjectManager from './ProjectManager'
+import { panelIssues, panelProjects, type Panel } from './panelModel'
 import { SpecChangesBlock, SpecChangesDrawer } from './SpecChanges'
 import {
   assignmentOptions,
@@ -584,8 +585,27 @@ function IssueCard({ issue, projectName, assignment, autofixReady, busyKind, onA
   )
 }
 
-/** 面板正文。 */
-export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
+type PanelProps = { ctx?: ClientContext; panel: Panel; panelMenu: React.ReactNode }
+
+function readFilters(key: string): { filter: Filter; source: string; projectId: string } {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key) ?? 'null')
+    return {
+      filter: FILTERS.includes(saved?.filter) ? saved.filter : 'all',
+      source: sourceOptions.some(option => option.value === saved?.source) ? saved.source : '',
+      projectId: typeof saved?.projectId === 'string' ? saved.projectId : '',
+    }
+  } catch {
+    return { filter: 'all', source: '', projectId: '' }
+  }
+}
+
+/** 切换页面时重置临时操作状态，筛选仅按稳定的面板 ID 在当前窗口保留。 */
+export default function IssuePanel(props: PanelProps) {
+  return <PanelContent key={props.panel.id} {...props} />
+}
+
+function PanelContent({ ctx, panel, panelMenu }: PanelProps) {
   const { token } = theme.useToken()
   const colors = {
     '--spec-robot-text': token.colorText,
@@ -597,9 +617,11 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
   const [board, setBoard] = useState<Board | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
-  const [filter, setFilter] = useState<Filter>('all')
-  const [source, setSource] = useState('')
-  const [projectId, setProjectId] = useState('')
+  const filterKey = `dsh-spec-robot:filters:${panel.id}`
+  const [initial] = useState(() => readFilters(filterKey))
+  const [filter, setFilter] = useState<Filter>(initial.filter)
+  const [source, setSource] = useState(initial.source)
+  const [selection, setProjectId] = useState(initial.projectId)
   const [assigned, setAssigned] = useState('')
   const [projectsOpen, setProjectsOpen] = useState(false)
   const projectRevision = useRef(0)
@@ -635,14 +657,27 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
     }
   }, [load])
 
+  // 先按面板限定数据，再做交互式筛选。清空筛选不会恢复面板外的项目。
+  const scopedIssues = useMemo(() => panelIssues(panel, Array.isArray(board?.issues) ? board.issues : []), [panel, board])
+  const projects = panelProjects(panel, board?.projects ?? [])
+  const projectNames = new Map(projects.map(p => [p.id, p.archived ? `${p.name}（已归档）` : p.name]))
+  const boardLoaded = board !== null
+  const validSelection = selection === UNASSIGNED ? panel.includeUnassigned : projectNames.has(selection)
+  const projectId = validSelection ? selection : ''
+  useEffect(() => {
+    if (!boardLoaded) return
+    if (selection !== projectId) setProjectId(projectId)
+    try { sessionStorage.setItem(filterKey, JSON.stringify({ filter, source, projectId })) }
+    catch { /* 隐私模式禁用存储时仍保留本次打开期间的筛选。 */ }
+  }, [boardLoaded, filterKey, filter, source, selection, projectId])
   const { counts, issues, unassigned } = useMemo(() => (
-    filterBoard(Array.isArray(board?.issues) ? board.issues : [], source, filter, projectId)
-  ), [board, source, filter, projectId])
-  const projectNames = new Map((board?.projects ?? []).map(p => [p.id, p.archived ? `${p.name}（已归档）` : p.name]))
+    filterBoard(scopedIssues, source, filter, projectId)
+  ), [scopedIssues, source, filter, projectId])
+  // 面板是视图，不是权限边界；人工分配仍可选择全部活动项目。
   const targets = assignmentOptions(board?.projects)
   const pendingLabel = `待分配 ${unassigned}`
   const filters = Array.from(projectNames, ([value, label]) => ({ value, label }))
-  if (board?.botRoutes || unassigned || projectId === UNASSIGNED) filters.unshift({ value: UNASSIGNED, label: pendingLabel })
+  if (panel.includeUnassigned && (board?.botRoutes || unassigned || projectId === UNASSIGNED)) filters.unshift({ value: UNASSIGNED, label: pendingLabel })
 
   function onAssigned(updated: Issue, name: string) {
     projectRevision.current++
@@ -691,10 +726,12 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
     <div style={{ ...colors, height: '100%', display: 'flex', flexDirection: 'column', padding: '14px 20px 0' }}>
       <style>{'@container (max-width: 400px) { .spec-robot-ac-row > .spec-robot-ac-text { grid-column: 1 / -1; grid-row: 2 } }'}</style>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
-        <span style={{ fontSize: 15, fontWeight: 600, color: INK }}>问题面板</span>
+        <span style={{ fontSize: 15, fontWeight: 600, color: INK, overflowWrap: 'anywhere' }}>{panel.pageTitle || panel.title}</span>
+        {panelMenu}
         <Muted>共 {counts.all} 条</Muted>
         <Select size="small" aria-label="筛选项目" style={{ width: 150 }} allowClear showSearch optionFilterProp="label"
-          placeholder="全部项目" value={projectId || undefined} onChange={value => setProjectId(value ?? '')}
+          placeholder={panel.projectIds === null ? '全部项目' : panel.projectIds.length ? '本面板项目' : '仅待分配'}
+          value={projectId || undefined} onChange={value => setProjectId(value ?? '')}
           options={filters} />
         <Select
           size="small"
@@ -744,16 +781,8 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
         {error && <Alert type="error" showIcon message="操作或加载失败" description={error} />}
         {board === null && error ? null : board === null ? (
           <div style={{ padding: 24, textAlign: 'center' }}><Spin /></div>
-        ) : !board.issues?.length && !source && !projectId ? (
-          <Empty
-            description={
-              <span>
-                还没有登记的问题。
-                <br />
-                通过已接入的消息渠道提交问题或建议，即可在这里查看和管理。
-              </span>
-            }
-          />
+        ) : !scopedIssues.length ? (
+          <Empty description={panel.projectIds?.length === 0 ? '暂无待分配问题' : '本面板范围内暂无问题。通过已接入的消息渠道提交反馈后，可在这里查看。'} />
         ) : issues.length === 0 ? (
           <Empty description="没有符合当前筛选条件的问题">
             <Button size="small" onClick={() => { setProjectId(''); setSource(''); setFilter('all') }}>清除全部筛选</Button>
