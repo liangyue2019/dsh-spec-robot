@@ -44,6 +44,29 @@ check('011 项目筛选先于状态计数；清除项目保留来源与状态，
   assert.deepEqual(filterBoard(issues, 'qq', 'done', '').issues, [issues[1], issues[0]])
 })
 
+check('018 重新识别必须核对整条原始问题、宿主能力和操作状态', () => {
+  const issue = { id: 12, projectId: null, status: 'open' }
+  const board = { rematchSupported: true, issues: [issue] }
+  assert.equal(view.rematchBlock(board, 12, false), '')
+  assert.match(view.rematchBlock({ issues: [issue] }, 12, false), /重载/)
+  assert.match(view.rematchBlock(board, 12, true), /操作/)
+  assert.ok(view.rematchBlock(board, 11, false))
+  const left = { projectId: 'ui', status: 'open' }, right = { projectId: 'api', status: 'open' }
+  for (const progress of [{ status: 'doing' }, { status: 'done' }, { pipeline: { status: 'failed' } }]) {
+    assert.ok(view.rematchBlock({ ...board, issues: [{ ...issue, ...progress }] }, 12, false))
+    const multi = { ...issue, projectId: 'ui', tasks: [left, { ...right, ...progress }] }
+    assert.ok(view.rematchBlock({ ...board, issues: [multi] }, 12, false))
+  }
+  assert.equal(view.rematchBlock({ ...board, issues: [{ ...issue, projectId: 'ui', tasks: [left, right] }] }, 12, false), '')
+})
+
+check('018 诊断不把缺失或异常分数当成零，保留低于门槛的真实分数', () => {
+  for (const score of [undefined, null, -1, NaN, Infinity, '0.85', 1.1]) assert.equal(view.confidenceLabel(score), '')
+  assert.equal(view.confidenceLabel(0), '0%')
+  assert.equal(view.confidenceLabel(0.849), '84.9%')
+  assert.equal(view.confidenceLabel(0.85), '85%')
+})
+
 check('017 操作载荷按具体项目定位，确认发布不影响普通提交与旧记录', () => {
   const target = { id: 11, projectId: 'backend' }
   assert.deepEqual(view.actionBody('analyze', target), target)
@@ -1049,8 +1072,10 @@ check('UI 源码契约（IssuePanel）：旧 001 也统一紧凑折叠；详情/
   assert.equal((panel.match(/<SpecBlock spec=\{pipeline\.spec\}/g) ?? []).length, 1,
     'SpecBlock 只在分析详情内渲染一次')
   assert.equal((panel.match(/<PlanBlock plan=\{pipeline\.plan\} \/>/g) ?? []).length, 1)
-  // 没有新增 fetch 调用点（现有仅面板加载与 runAction 两处）。
-  assert.equal((panel.match(/fetch\(/g) ?? []).length, 2)
+  // 018 新增整条问题的重新识别，不让诊断展示或任务折叠各自触发额外请求。
+  assert.equal((panel.match(/fetch\(/g) ?? []).length, 3)
+  assert.equal(panel.split("fetch('/dsh-spec-robot/rematch'").length - 1, 1)
+  assert.ok(panel.includes('body: JSON.stringify({ id })'))
 })
 
 check('UI 源码契约（SpecChanges + IssuePanel）：只读组件、Drawer 属性/关闭方式、受 hasChanges 保护、按钮同行与接线', () => {

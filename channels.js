@@ -4,9 +4,12 @@ const nonempty = value => typeof value === 'string' && value.trim() !== ''
 // 只解析正文的独立 #KEY，不解析引用、URL 锚点和 #123 问题号。
 // 群规则只缩小候选范围，不能扩大绑定或替代适配器的白名单。
 export function routeIssue(projects, route, message) {
-  const pending = routingReason => ({ projectId: null, routingReason })
   const group = message.kind === 'group' && route.groups.find(g => g.groupId === message.target)
   const candidates = group ? group.projectIds.filter(id => route.projectIds.includes(id)) : route.projectIds
+  const active = new Map(projects.filter(p => !p.archived).map(p => [p.id, p]))
+  const allowed = candidates.map(id => active.get(id)).filter(Boolean)
+  const routingOptions = allowed.map(({ id, name }) => ({ id, name }))
+  const pending = routingReason => ({ projectId: null, routingReason, routingOptions })
   if (!candidates.length) return pending('unbound')
   const tags = String(message.text ?? '').matchAll(/(?:^|[\s，。；：、（(])#([A-Za-z][^\s，。；：、！？（）(),:;!?]*)/g)
   const keys = new Set(Array.from(tags, match => match[1].toUpperCase()))
@@ -14,14 +17,14 @@ export function routeIssue(projects, route, message) {
   if (keys.size) {
     const target = projects.find(p => !p.archived && keys.has(p.key))
     if (!target) return pending('unknown-key')
-    return candidates.includes(target.id) ? { projectId: target.id } : pending('out-of-scope')
+    return candidates.includes(target.id) ? { projectId: target.id, routingRule: 'explicit', routingOptions } : pending('out-of-scope')
   }
-  if (candidates.length === 1) return { projectId: candidates[0] }
+  if (candidates.length === 1) return { projectId: candidates[0], routingRule: 'unique', routingOptions }
   // 多候选先智能分配，项目默认值只在无可靠匹配时回退。入队时冻结允许发送的资料。
-  const result = candidates.includes(route.defaultProjectId) ? { projectId: route.defaultProjectId } : pending('ambiguous')
+  const result = candidates.includes(route.defaultProjectId) ? { projectId: route.defaultProjectId, routingOptions } : pending('ambiguous')
+  result.routingRule = 'multiple'
   if (nonempty(message.text)) {
-    const active = new Map(projects.filter(p => !p.archived).map(p => [p.id, p]))
-    const snapshot = candidates.map(id => active.get(id)).filter(Boolean).map(({ id, name, key, description }) => ({
+    const snapshot = allowed.map(({ id, name, key, description }) => ({
       id, name: name ?? '', key: key ?? '', description: description?.trim() ?? '',
     }))
     if (snapshot.some(p => p.description)) result.candidates = snapshot
@@ -59,6 +62,8 @@ export function createChannelRouter({ adapters, processMessage, resolveProject, 
             const decision = resolveProject(message)
             message.projectId = typeof decision === 'string' ? decision : decision.projectId
             message.routingReason = decision.routingReason
+            message.routingRule = decision.routingRule
+            message.routingOptions = decision.routingOptions
             message.candidates = decision.candidates
           }
           catch (error) { return onError(adapter, 'project', error) }

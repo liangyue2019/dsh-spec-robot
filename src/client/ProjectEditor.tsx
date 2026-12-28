@@ -174,7 +174,7 @@ export default function ProjectEditor({ project, bots, botError, state, busy, en
         <Input.TextArea aria-label="项目说明" disabled={busy} value={draft.description} maxLength={500}
           autoSize={{ minRows: 2, maxRows: 4 }} placeholder="描述项目用途、功能和特有术语，最多 500 字"
           onChange={e => { cancelGeneration(); setDraft({ ...draft, description: e.target.value }) }} />
-        <span style={muted}>{!hasSource && '请先在下方填写仓库地址或本地路径。'}生成时会向问题分类模型发送基线 README 摘选。保存后，智能归属会向该模型发送项目说明和反馈正文，以及候选项目的名称和标识。请勿包含凭据或敏感信息。</span>
+        <span style={muted}>{!hasSource && '请先在下方填写仓库地址或本地路径。'}生成时会向问题分类模型发送基线 README 摘选。智能归属及重新识别会向该模型发送项目说明和反馈正文、归纳标题、摘要、问题类型，以及候选项目的名称和标识。请勿包含凭据或敏感信息。</span>
         {generationStatus && <span role="status" style={{ ...muted, color: generationStatus.state === 'error' ? token.colorErrorText : token.colorTextSecondary }}>{generationStatus.message}</span>}
       </div>
       {!project?.archived && <div style={field}>关联机器人

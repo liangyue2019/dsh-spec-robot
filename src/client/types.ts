@@ -93,7 +93,18 @@ export interface ProjectTask {
   updatedAt?: number
 }
 
+export interface RoutingDiagnostic {
+  at: number
+  elapsedMs: number
+  manual: boolean
+  attempted: boolean
+  outcome: 'matched' | 'pending' | 'fallback' | 'unchanged' | 'direct'
+  reason: string
+  candidates: { projectId: string; name: string; confidence?: number; assignment?: string }[]
+}
+
 export interface Issue {
+  routingDiagnostic?: RoutingDiagnostic
   projectId?: string | null
   assignment?: string
   tasks?: ProjectTask[]
@@ -482,6 +493,7 @@ export interface ProjectState {
 }
 
 export interface Board extends ProjectState {
+  rematchSupported?: boolean
   nextId: number
   issues: Issue[]
   channelDiagnostics?: ChannelDiagnostic[]

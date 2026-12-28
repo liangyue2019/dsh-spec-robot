@@ -147,6 +147,24 @@ export type ReviewAction =
 
 export type ActionKind = 'analyze' | 'fix' | 'publish' | 'publish-confirm'
 
+/** 重新识别会替换整条问题的归属，不能用单项目面板裁剪后的 tasks 判断。 */
+export function rematchBlock(board: Board | null, id: number, busy: boolean) {
+  if (board?.rematchSupported !== true) return '当前服务不支持重新识别，请重载插件后刷新。'
+  const original = board.issues.find(issue => issue.id === id)
+  if (!original) return '找不到原问题，请刷新。'
+  if (busy) return '该问题有操作正在进行，请稍后再试。'
+  if (original.status !== 'open' || original.pipeline || original.tasks?.some(task => task.status !== 'open' || task.pipeline)) {
+    return '仅当问题及全部任务均待处理、尚未启动代码分析时，才能重新识别。'
+  }
+  return ''
+}
+
+export function confidenceLabel(value?: number) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) return ''
+  if (value < .85 && value > .8499) return '<85%'
+  return `${Number((value * 100).toFixed(2))}%`
+}
+
 /** 禁止从父项的兼容字段推断操作目标，必须传入任务投影或单项目问题。 */
 export function actionBody(kind: ActionKind, issue: Pick<Issue, 'id' | 'projectId' | 'tasks'>, fields = {}) {
   if (issue.tasks || issue.projectId === null) throw new Error('请先选择项目任务。')

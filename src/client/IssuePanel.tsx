@@ -12,6 +12,7 @@ import {
   actionBody,
   assignmentOptions,
   briefSummary,
+  confidenceLabel,
   filterBoard,
   issueReady,
   UNASSIGNED,
@@ -19,6 +20,7 @@ import {
   sourceOptions,
   panelActions,
   readyProjects,
+  rematchBlock,
   reviewAction,
   reviewItems,
   verificationIsCurrent,
@@ -443,6 +445,31 @@ function PipelineBlock({ pipeline, children }: { pipeline: IssuePipeline; childr
   )
 }
 
+function RoutingInfo({ issue, block, loading, onRematch }: {
+  issue: Issue; block: string; loading: boolean; onRematch: () => void
+}) {
+  const d = issue.routingDiagnostic
+  const outcome = d && ({ matched: '智能匹配成功', direct: '规则直接归属', fallback: '默认项目兜底',
+    pending: '当时未匹配', unchanged: '保留原归属' })[d.outcome]
+  return <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'baseline' }}>
+    <details style={{ flex: '1 1 210px', fontSize: 12, color: INK_SECONDARY, lineHeight: 1.7 }}>
+      <summary style={{ cursor: 'pointer' }}>匹配诊断 · {outcome || '暂无记录'}</summary>
+      {!d ? '此问题未保存匹配诊断，无法还原当时的判断。' : <>
+        <div>{d.reason}</div>
+        <div>{new Date(d.at).toLocaleString()} · {d.manual ? '手动重新识别' : '收件时判断'} · {d.attempted ? '已尝试智能匹配' : '未调用模型'} · {d.elapsedMs} 毫秒</div>
+        {!!d.candidates?.length && <div>候选项目（模型置信度不代表准确率）：</div>}
+        {d.candidates?.map(candidate => {
+          const score = confidenceLabel(candidate.confidence)
+          return <div key={candidate.projectId}><b>{candidate.name}</b>{score && ` · ${score}`}{candidate.assignment && `：${candidate.assignment}`}</div>
+        })}
+      </>}
+      {block && !loading && <div>无法重新识别：{block}</div>}
+    </details>
+    <Button size="small" title={block || '按当前机器人及群范围重新判断整条问题的归属'}
+      aria-label={`重新识别问题 #${issue.id} 的项目归属`} loading={loading} disabled={!!block || loading} onClick={onRematch}>重新识别</Button>
+  </div>
+}
+
 /** 一条问题只展示一次编号、原始反馈和附件。 */
 function IssueCard({ issue, label, buttons, children }: {
   issue: Issue; label: string; buttons?: React.ReactNode; children: React.ReactNode
@@ -485,11 +512,13 @@ function IssueCard({ issue, label, buttons, children }: {
   </Card>
 }
 
-function TaskContent({ issue, nested, projectName, assignment, autofixReady, analysisReady, analysisHint, busyKind, actionError, onAnalyze, onReview, onPublish, onPublishConfirm }: {
+function TaskContent({ issue, nested, projectName, assignment, routing, rematching, autofixReady, analysisReady, analysisHint, busyKind, actionError, onAnalyze, onReview, onPublish, onPublishConfirm }: {
   issue: Issue
   nested: boolean
   projectName: string
   assignment?: React.ReactNode
+  routing?: React.ReactNode
+  rematching: boolean
   autofixReady: boolean
   analysisReady: boolean
   analysisHint?: string
@@ -521,7 +550,7 @@ function TaskContent({ issue, nested, projectName, assignment, autofixReady, ana
   }
   const canPublish = actions.publish && !actions.confirmPartial
   const canConfirmPartial = actions.confirmPartial
-  const busy = busyKind !== null
+  const busy = busyKind !== null || rematching
   const analyzeLabel = pipeline && pipeline.status !== 'failed' ? '重新分析' : '分析'
 
   const buttons = canAnalyze || canFix || canPublish || canConfirmPartial
@@ -551,6 +580,7 @@ function TaskContent({ issue, nested, projectName, assignment, autofixReady, ana
         )
         : null
   const content = <>
+        {routing}
         {issue.assignment && <div style={{ whiteSpace: 'pre-line' }}><b>项目分工：</b>{issue.assignment}</div>}
         {actionError && <Alert type="error" role="alert" showIcon message={actionError} />}
         {analysisHint && (!pipeline || pipeline.status === 'failed') && <Muted size={12}>{analysisHint}</Muted>}
@@ -627,6 +657,10 @@ function PanelContent({ ctx, panel, panelMenu, onPanelChange }: PanelProps) {
   const [source, setSource] = useState(initial.source)
   const [selection, setProjectId] = useState(initial.projectId)
   const [assigned, setAssigned] = useState('')
+  const [routingNotice, setRoutingNotice] = useState<{ type: 'warning' | 'success' | 'error'; message: string }>()
+  const [assigning, setAssigning] = useState<Record<number, boolean>>({})
+  const routingLock = useRef<number>()
+  const [rematching, setRematching] = useState<number>()
   const [projectsOpen, setProjectsOpen] = useState(false)
   const projectRevision = useRef(0)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -689,9 +723,51 @@ function PanelContent({ ctx, panel, panelMenu, onPanelChange }: PanelProps) {
 
   function onAssigned(updated: Issue, name: string) {
     projectRevision.current++
+    setRoutingNotice(undefined)
     setAssigned(`问题 #${updated.id} 已分配至 ${name}`)
     setBoard(current => current && { ...current, issues: current.issues.map(i => i.id === updated.id ? updated : i) })
     void load()
+  }
+
+  function routingInfo(issue: Issue) {
+    const { id } = issue
+    const blocked = rematchBlock(board, id, !!assigning[id] || Object.keys(busy).some(key => key.startsWith(`${id}:`)))
+    const block = blocked || (rematching !== undefined ? '已有重新识别操作正在进行。' : '')
+    return <RoutingInfo issue={issue} block={block} loading={rematching === id} onRematch={() => {
+      if (block || routingLock.current !== undefined) return
+      if (issue.projectId !== null && !window.confirm(`重新识别问题 #${id}？\n匹配成功会替换整条问题的项目归属与全部分工，包括当前面板外的任务。未匹配则保留原归属。不会自动启动代码分析。`)) return
+      void rematch(id)
+    }} />
+  }
+
+  async function rematch(id: number) {
+    routingLock.current = id
+    setRematching(id)
+    setAssigned('')
+    setRoutingNotice(undefined)
+    try {
+      const response = await fetch('/dsh-spec-robot/rematch', {
+        method: 'POST', mode: 'same-origin', redirect: 'error', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id }),
+      })
+      const result = await response.json() as { ok?: boolean; matched?: boolean; issue?: Issue; message?: string }
+      const updated = result.issue
+      if (!response.ok || !result.ok || updated?.id !== id || typeof result.matched !== 'boolean') {
+        throw new Error(result.message || `结果未确认（HTTP ${response.status}），请刷新后核对。`)
+      }
+      projectRevision.current++
+      setBoard(current => current && { ...current, issues: current.issues.map(item => item.id === id ? updated : item) })
+      const visible = filterBoard(panelIssues(panel, [updated]), source, filter, projectId).issues.length > 0
+      const notice = result.message || `#${id} ${result.matched ? '已更新项目归属。' : '未匹配，保留原归属。'}`
+      setRoutingNotice({ type: result.matched ? 'success' : 'warning',
+        message: `${notice}${visible ? '' : ' 已不在当前面板或筛选范围，请切换视图查看。'}` })
+    } catch (cause) {
+      setRoutingNotice({ type: 'error', message: `问题 #${id} 重新识别失败：${cause instanceof Error ? cause.message : '请刷新后重试。'}` })
+    } finally {
+      routingLock.current = undefined
+      setRematching(undefined)
+      void load()
+    }
   }
 
   const segments = FILTERS.map((value) => ({
@@ -701,6 +777,7 @@ function PanelContent({ ctx, panel, panelMenu, onPanelChange }: PanelProps) {
 
   /** POST 一个流水线动作，结束后立即刷新面板。 */
   const runAction = useCallback(async (kind: ActionKind, issue: Issue, fields = {}) => {
+    if (routingLock.current === issue.id) return '项目归属正在重新识别，请稍后再试。'
     const key = `${issue.id}:${issue.projectId ?? 'default'}`
     setBusy(current => ({ ...current, [key]: kind }))
     setActionErrors(current => ({ ...current, [key]: '' }))
@@ -744,12 +821,14 @@ function PanelContent({ ctx, panel, panelMenu, onPanelChange }: PanelProps) {
     const project = issue.projectId ?? 'default'
     const key = `${issue.id}:${project}`
     return <TaskContent key={`${key}:${issue.pipeline?.analysisId ?? ''}`} issue={issue} nested={nested}
+      routing={nested ? undefined : routingInfo(issue)} rematching={rematching === issue.id}
       projectName={issue.projectId === null ? '待分配' : projectNames.get(project) ?? (issue.projectId || '默认项目')}
       autofixReady={issueReady(ready, issue.projectId)}
       analysisReady={issueReady(analysisReady, issue.projectId)}
       analysisHint={issue.projectId === null ? undefined : hints.get(project)}
       assignment={issue.projectId === null && (board?.botRoutes && !issue.pipeline
-        ? <AssignProject issue={issue} options={targets} onAssigned={onAssigned} />
+        ? <AssignProject issue={issue} options={targets} onAssigned={onAssigned} disabled={rematching === issue.id}
+          onSaving={saving => setAssigning(current => ({ ...current, [issue.id]: saving }))} />
         : <Muted>无法分配此问题，请核对流水线状态和插件版本。</Muted>)}
       busyKind={busy[key] ?? null} actionError={actionErrors[key]}
       onAnalyze={() => { void runAction('analyze', issue) }}
@@ -815,6 +894,8 @@ function PanelContent({ ctx, panel, panelMenu, onPanelChange }: PanelProps) {
       />
 
       {assigned && <Alert type="success" role="status" message={assigned} closable afterClose={() => setAssigned('')} style={{ marginBottom: 8 }} />}
+      {routingNotice && <Alert role={routingNotice.type === 'error' ? 'alert' : 'status'} {...routingNotice} showIcon closable
+        onClose={() => setRoutingNotice(undefined)} style={{ marginBottom: 8, overflowWrap: 'anywhere' }} />}
       <div style={{ flex: 1, overflowY: 'auto', paddingBottom: 12 }}>
         {error && <Alert type="error" showIcon message="操作或加载失败" description={error} />}
         {board === null && error ? null : board === null ? (
@@ -835,6 +916,7 @@ function PanelContent({ ctx, panel, panelMenu, onPanelChange }: PanelProps) {
                 ['failed', 'fix_failed', 'verify_failed'].includes(task.pipeline?.status ?? '')).length
               const content = tasks.map(task => taskContent({ ...shared, ...task }, true))
               return <IssueCard key={issue.id} issue={issue} label={names.join('、')}>
+                {routingInfo(issue)}
                 {tasks.length === 1 ? content : <details>
                   <summary style={{ cursor: 'pointer', color: INK }}>
                     项目任务 · 已完成 {tasks.filter(task => task.status === 'done').length}/{tasks.length}

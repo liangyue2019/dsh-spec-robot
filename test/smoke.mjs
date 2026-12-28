@@ -422,6 +422,157 @@ check('017 跨端反馈一次登记一次回复，按群候选分工，拒绝越
   } finally { restore() }
 }))
 
+// 真实消息含错别字，归纳标题和摘要才明确新需求；候选说明只描述现有职责。
+function withLoginRouting(run) {
+  return withWecomPair(async (f, first) => {
+    const create = async (name, key, description) => (await f.projects({ action: 'create', name, key, description })).projects.find(p => p.key === key).id
+    const ui = await create('前端', 'UI', '负责登录页面与交互')
+    const api = await create('服务', 'API', '负责用户认证与账号绑定')
+    const route = (ids = [ui, api], defaultProjectId = null) => f.projects({ action: 'route', botId: first.id,
+      projectIds: [ui, api, 'default'], groups: [{ groupId: 'g', projectIds: ids }], defaultProjectId })
+    await route()
+    const pair = [{ choice: 1, confidence: 0.91, assignment: '展示登录二维码' },
+      { choice: 2, confidence: 0.88, assignment: '处理授权回调并签发登录凭证' }]
+    const source = '怎么没有威信扫码登陆'
+    const verdict = { isIssue: true, title: '增加微信扫码登录功能', summary: '希望支持微信扫码登录入口', kind: 'optimization' }
+    const calls = []
+    let answer = () => ({ matches: pair }), agents = 0
+    f.ctx.agents.create = async () => { agents++; throw new Error('不应启动代码任务') }
+    const restore = mockProjectModel(f, (system, text) => {
+      if (!system.includes('项目匹配')) return verdict
+      calls.push({ system, input: JSON.parse(JSON.parse(text)[0].content[0].text) })
+      return answer()
+    })
+    async function send(text = source) {
+      const n = f.replies.length + 1
+      emitWecom(f.clients[0], `login-${n}`, text)
+      await waitFor(() => f.replies.length >= n, `登录需求回复 ${n}`, 1500)
+      const board = await f.board()
+      assert.equal(board.issues.length, n)
+      return board.issues.at(-1)
+    }
+    try {
+      await run({ f, ui, api, route, pair, source, verdict, calls, send, respond(fn) { answer = fn } })
+      assert.equal(agents, 0)
+      assert.equal(f.replies.length, (await f.board()).issues.length)
+    } finally { restore() }
+  })
+}
+
+check('018 错字原文与需求归纳共同判断新增功能的职责，诊断仅含群内候选和分工', () => withLoginRouting(async ({ f, ui, api, pair, source, verdict, calls, send }) => {
+  const issue = await send()
+  assert.equal(calls.length, 1)
+  const [{ system, input }] = calls
+  assert.equal(input.feedback, source)
+  for (const field of ['title', 'summary', 'kind']) assert.equal(input[field], verdict[field], field)
+  assert.match(system, /新增|新需求|新功能/)
+  assert.match(system, /职责|分工/)
+  assert.deepEqual(issue.tasks.map(t => t.projectId), [ui, api])
+  assert.equal((await f.board()).rematchSupported, true)
+  const d = issue.routingDiagnostic
+  assert.deepEqual([d.outcome, d.attempted, d.manual], ['matched', true, false])
+  assert.ok(d.at > 0 && d.elapsedMs >= 0 && d.reason.trim())
+  assert.deepEqual(d.candidates.map(c => [c.projectId, c.name, c.confidence, c.assignment]),
+    pair.map((p, i) => [i ? api : ui, i ? '服务' : '前端', p.confidence, p.assignment]))
+  assert.doesNotMatch(JSON.stringify(d), /登录页面与交互|负责用户认证|威信扫码/)
+}))
+
+check('018 低分、异常、默认兜底和直接归属可区分，错误细节与模型原文不落库', () => withLoginRouting(async ({ f, ui, api, route, pair, calls, send, respond }) => {
+  respond(() => ({ matches: [{ ...pair[0], confidence: 0.7 }], raw: '禁止记录模型原文' }))
+  const low = await send()
+  assert.equal(low.projectId, null)
+  assert.equal(low.routingDiagnostic.outcome, 'pending')
+  assert.equal(low.routingDiagnostic.candidates[0].confidence, 0.7)
+  assert.match(low.routingDiagnostic.reason, /置信|分数|阈值|低于/)
+  respond(() => { throw new Error('禁止记录内部错误') })
+  const failed = await send()
+  assert.equal(failed.routingDiagnostic.outcome, 'pending')
+  assert.equal(failed.routingDiagnostic.attempted, true)
+  assert.match(failed.routingDiagnostic.reason, /异常|失败|不可用/)
+  await route([ui, api], api)
+  const fallback = await send()
+  assert.equal(fallback.projectId, api)
+  assert.equal(fallback.routingDiagnostic.outcome, 'fallback')
+  const direct = await send('#UI 调整登录页')
+  assert.equal(direct.projectId, ui)
+  assert.equal(direct.routingDiagnostic.outcome, 'direct')
+  assert.equal(direct.routingDiagnostic.attempted, false)
+  assert.equal(calls.length, 3)
+  assert.doesNotMatch(JSON.stringify([await f.board(), f.ctx.logs]), /禁止记录模型原文|禁止记录内部错误/)
+}))
+
+check('018 历史人工分配可重新识别，未命中保留归属，仅替换最近诊断，工具与鉴权入口一致', () => withLoginRouting(async ({ f, api, ui, pair, send, respond }) => {
+  respond(() => ({ matches: [] }))
+  const { id } = await send()
+  const { issue } = await f.projects({ action: 'assign', id, projectId: api })
+  const board = await f.board()
+  const stored = JSON.parse(readFileSync(board.storePath, 'utf8'))
+  delete stored.issues[0].routingDiagnostic // 模拟 018 之前的记录
+  writeFileSync(board.storePath, JSON.stringify(stored))
+  assert.equal((await f.request('rematch')).status, 405)
+  assert.equal((await f.request('rematch', { id: 0 })).status, 400)
+  respond(() => ({ matches: pair }))
+  const { status, response } = await f.request('rematch', { id })
+  assert.equal(status, 200, response.message)
+  assert.ok(response.ok && response.matched)
+  const multi = response.issue
+  assert.deepEqual(multi.tasks.map(t => t.projectId), [ui, api])
+  assert.ok(multi.routingDiagnostic.manual)
+  for (const key of ['id', 'sourceText', 'createdAt', 'media', 'messageId', 'botId', 'conversation']) assert.deepEqual(multi[key], issue[key], key)
+  respond(() => ({ matches: [] }))
+  const retry = await f.request('rematch', { id })
+  assert.ok(retry.response.ok && !retry.response.matched)
+  assert.equal(retry.response.issue.routingDiagnostic.outcome, 'unchanged')
+  assert.deepEqual(retry.response.issue.tasks, multi.tasks)
+  respond(() => ({ matches: [pair[1]] }))
+  const tool = f.ctx.registered.find(t => t.name === 'spec_robot_issues')
+  assert.ok(tool.parameters.properties.action.enum.includes('rematch'))
+  const result = await tool.execute({ action: 'rematch', id }, {})
+  assert.ok(result.ok, result.summary)
+  const [single] = (await f.board()).issues
+  assert.equal(single.projectId, api)
+  assert.equal(single.tasks, undefined)
+  assert.equal(single.assignment, pair[1].assignment)
+  assert.equal(single.routingDiagnostic.outcome, 'matched')
+  assert.equal(single.routingDiagnostic.candidates[0].confidence, undefined)
+  assert.equal(single.pipeline, undefined)
+  assert.equal(f.replies.length, 1)
+}))
+
+check('018 重新识别拒绝并发、过期候选和人工改派，不覆盖已有任务进度', () => withLoginRouting(async ({ f, ui, api, pair, route, calls, send, respond }) => {
+  respond(() => ({ matches: [] }))
+  const { id } = await send()
+  const retry = () => f.request('rematch', { id })
+  let release
+  respond(() => new Promise(resolve => { release = () => resolve({ matches: pair }) }))
+  const first = retry()
+  await Promise.race([waitFor(() => release, '重新识别进入模型', 1500), first.then(() => assert.fail('未进入模型'))])
+  try {
+    assert.equal((await retry()).status, 409)
+    await f.projects({ action: 'assign', id, projectId: api })
+  } finally { release() }
+  const before = (await f.board()).issues
+  assert.equal((await first).status, 409)
+  assert.deepEqual((await f.board()).issues, before)
+  respond(async () => { await route([ui]); return { matches: pair } })
+  assert.equal((await retry()).status, 409)
+  assert.deepEqual((await f.board()).issues, before)
+  await route()
+  respond(() => ({ matches: pair }))
+  assert.equal((await retry()).status, 200)
+  const board = await f.board()
+  const stored = JSON.parse(readFileSync(board.storePath, 'utf8'))
+  const count = calls.length
+  for (const change of [{ status: 'doing' }, { pipeline: { status: 'failed' } }]) {
+    const copy = structuredClone(stored)
+    Object.assign(copy.issues[0].tasks[1], change)
+    writeFileSync(board.storePath, JSON.stringify(copy))
+    assert.ok((await retry()).status >= 400)
+    assert.deepEqual((await f.board()).issues, copy.issues)
+  }
+  assert.equal(calls.length, count)
+}))
+
 check('013 两台企微共享项目：群限制优先、标识不越界、默认不跨群、改绑不移动历史', () => withWecomPair(async (f, first, second) => {
   const botIds = [first.id, second.id]
   const create = async key => (await f.projects({ action: 'create', key, name: key, botIds })).projects.find(p => p.key === key).id
@@ -5219,7 +5370,9 @@ check('004 补充分析校验代次和 UTF-16 长度，面板可追溯，原文�
       '/dsh-spec-robot/projects/description',
       '/dsh-spec-robot/issues', '/dsh-spec-robot/media', '/dsh-spec-robot/autofix/check',
       '/dsh-spec-robot/analyze', '/dsh-spec-robot/fix', '/dsh-spec-robot/publish',
+      '/dsh-spec-robot/rematch',
     ].sort())
+    assert.equal(h.webServer.routes.get('/dsh-spec-robot/rematch').auth, 'required')
     assert.equal(h.webServer.routes.get('/dsh-spec-robot/credential-state').auth, 'required')
     assert.equal(h.webServer.routes.get('/dsh-spec-robot/bots').auth, 'required')
     const response = await h.webServer.routes.get('/dsh-spec-robot/issues').resource()
