@@ -123,6 +123,28 @@ export function panelProjects(panel: Panel, projects: Project[]) {
   return ids === null ? projects : projects.filter(p => ids.includes(p.id))
 }
 
+export function linkProjects(panel: Panel, ids: string[]): Panel {
+  if (panel.projectIds === null) return panel
+  return { ...panel, projectIds: [...new Set([...panel.projectIds, ...ids])] }
+}
+
+export function unlinkProject(panel: Panel, id: string): Panel {
+  if (panel.projectIds === null) throw new Error('请先在面板管理中改为指定项目。')
+  const projectIds = panel.projectIds.filter(value => value !== id)
+  if (!projectIds.length && !panel.includeUnassigned) throw new Error('请先关联其他项目，或在面板管理中勾选包含待分配问题。')
+  return { ...panel, projectIds }
+}
+
+export function showProjectFilter(panel: Panel, count: number) {
+  return count + Number(panel.includeUnassigned) > 1
+}
+
+export function createdProjectId(before: Project[], after: Project[], name: string) {
+  const matches = after.filter(p => p.name === name.trim() && !before.some(old => old.id === p.id))
+  if (matches.length !== 1) throw new Error('未能确认新项目编号。')
+  return matches[0].id
+}
+
 export function panelIssues(panel: Panel, issues: Issue[]) {
   const ids = panel.projectIds && new Set(panel.projectIds)
   return issues.filter(issue => issue.projectId === null ? panel.includeUnassigned : !ids || ids.has(issue.projectId ?? 'default'))

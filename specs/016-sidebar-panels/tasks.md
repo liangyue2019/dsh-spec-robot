@@ -19,3 +19,8 @@
 - [X] T009 [US2] test/panels.mjs 验证空值、兼容、搜索和图标映射
 - [X] T010 [US2] src/client/panelModel.ts、PanelDialog.tsx、index.tsx 接入分类选择和侧栏展示
 - [X] T011 验证三门并更新 README.md、docs/STATUS.md、dist/client.js
+
+## 面板级项目管理
+- [X] T012 [US2] test/panels.mjs 覆盖项目增删、空范围与隔离
+- [X] T013 [US2] src/client/ProjectManager.tsx、IssuePanel.tsx、index.tsx 实现范围限定与本地更新
+- [X] T014 执行三门并更新 README.md、docs/STATUS.md、dist/client.js

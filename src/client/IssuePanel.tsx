@@ -6,7 +6,7 @@ import { SettingOutlined } from '@ant-design/icons'
 import SettingsDrawer from './SettingsDrawer'
 import AssignProject from './AssignProject'
 import ProjectManager from './ProjectManager'
-import { panelIssues, panelProjects, type Panel } from './panelModel'
+import { panelIssues, panelProjects, showProjectFilter, type Panel } from './panelModel'
 import { SpecChangesBlock, SpecChangesDrawer } from './SpecChanges'
 import {
   assignmentOptions,
@@ -585,7 +585,7 @@ function IssueCard({ issue, projectName, assignment, autofixReady, busyKind, onA
   )
 }
 
-type PanelProps = { ctx?: ClientContext; panel: Panel; panelMenu: React.ReactNode }
+type PanelProps = { ctx?: ClientContext; panel: Panel; panelMenu: React.ReactNode; onPanelChange: (panel: Panel) => void }
 
 function readFilters(key: string): { filter: Filter; source: string; projectId: string } {
   try {
@@ -605,7 +605,7 @@ export default function IssuePanel(props: PanelProps) {
   return <PanelContent key={props.panel.id} {...props} />
 }
 
-function PanelContent({ ctx, panel, panelMenu }: PanelProps) {
+function PanelContent({ ctx, panel, panelMenu, onPanelChange }: PanelProps) {
   const { token } = theme.useToken()
   const colors = {
     '--spec-robot-text': token.colorText,
@@ -663,7 +663,8 @@ function PanelContent({ ctx, panel, panelMenu }: PanelProps) {
   const projectNames = new Map(projects.map(p => [p.id, p.archived ? `${p.name}（已归档）` : p.name]))
   const boardLoaded = board !== null
   const validSelection = selection === UNASSIGNED ? panel.includeUnassigned : projectNames.has(selection)
-  const projectId = validSelection ? selection : ''
+  const canFilterProjects = showProjectFilter(panel, projects.length)
+  const projectId = canFilterProjects && validSelection ? selection : ''
   useEffect(() => {
     if (!boardLoaded) return
     if (selection !== projectId) setProjectId(projectId)
@@ -729,10 +730,10 @@ function PanelContent({ ctx, panel, panelMenu }: PanelProps) {
         <span style={{ fontSize: 15, fontWeight: 600, color: INK, overflowWrap: 'anywhere' }}>{panel.pageTitle || panel.title}</span>
         {panelMenu}
         <Muted>共 {counts.all} 条</Muted>
-        <Select size="small" aria-label="筛选项目" style={{ width: 150 }} allowClear showSearch optionFilterProp="label"
+        {canFilterProjects && <Select size="small" aria-label="筛选项目" style={{ width: 150 }} allowClear showSearch optionFilterProp="label"
           placeholder={panel.projectIds === null ? '全部项目' : panel.projectIds.length ? '本面板项目' : '仅待分配'}
           value={projectId || undefined} onChange={value => setProjectId(value ?? '')}
-          options={filters} />
+          options={filters} />}
         <Select
           size="small"
           aria-label="筛选问题来源"
@@ -744,7 +745,7 @@ function PanelContent({ ctx, panel, panelMenu }: PanelProps) {
           options={sourceOptions}
         />
         <span style={{ flex: 1 }} />
-        {unassigned > 0 && projectId !== UNASSIGNED && <Button size="small" onClick={() => setProjectId(UNASSIGNED)}>{pendingLabel}</Button>}
+        {canFilterProjects && unassigned > 0 && projectId !== UNASSIGNED && <Button size="small" onClick={() => setProjectId(UNASSIGNED)}>{pendingLabel}</Button>}
         <Button size="small" disabled={!board?.projects} onClick={() => setProjectsOpen(true)}>项目管理</Button>
         <Button size="small" onClick={() => void load()} loading={loading}>刷新</Button>
         <Button
@@ -763,6 +764,7 @@ function PanelContent({ ctx, panel, panelMenu }: PanelProps) {
         void load()
       }} />
       {projectsOpen && board && <ProjectManager projects={board.projects} botProjects={board.botProjects} enabled={board.autofix?.enabled}
+        scope={{ panel, onChange: next => { onPanelChange(next); setProjectId('') } }}
         botRoutes={board.botRoutes} knownGroups={board.knownGroups}
         onClose={() => setProjectsOpen(false)} onChange={state => {
           projectRevision.current++

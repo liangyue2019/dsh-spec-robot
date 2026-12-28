@@ -51,6 +51,38 @@ test('016 中英文搜索和分类取交集，图标均有对应组件', () => {
   }
 })
 
+test('016 面板管理只显示本页项目，关联和移出不影响其他面板和原数据', () => {
+  const left = makePanel(), right = makePanel({ title: '其他', projectIds: [b, c] })
+  const before = structuredClone({ projects, issues, left, right })
+  const updated = model.linkProjects(left, [c, b])
+  assert.deepEqual(ids(panelProjects(updated, projects)), [a, b, c])
+  const after = model.unlinkProject(updated, b)
+  assert.deepEqual(ids(panelProjects(after, projects)), [a, c])
+  assert.deepEqual(ids(panelProjects(right, projects)), [b, c])
+  assert.deepEqual({ projects, issues, left, right }, before)
+  assert.equal(model.linkProjects(DEFAULT_PANEL, [a]), DEFAULT_PANEL)
+  assert.throws(() => model.unlinkProject(DEFAULT_PANEL, a))
+})
+
+test('016 单项目与待分配不保留隐藏筛选，新增后可恢复多项目', () => {
+  const one = makePanel({ projectIds: [a] })
+  assert.equal(model.showProjectFilter(one, 1), false)
+  assert.throws(() => model.unlinkProject(one, a))
+  const mixed = { ...one, includeUnassigned: true }
+  assert.equal(model.showProjectFilter(mixed, 1), true)
+  const pool = model.unlinkProject(mixed, a)
+  assert.equal(model.showProjectFilter(pool, 0), false)
+  assert.deepEqual(panelProjects(pool, projects), [])
+  assert.deepEqual(model.linkProjects(pool, [c]).projectIds, [c])
+})
+
+test('016 并发新增时只自动加入本次创建的项目，匹配失败不误选', () => {
+  const incoming = [...projects, { id: 'new', name: '商城' }, { id: 'other', name: '后台' }]
+  assert.equal(model.createdProjectId(projects, incoming, ' 商城 '), 'new')
+  assert.throws(() => model.createdProjectId(projects, incoming, a))
+  assert.throws(() => model.createdProjectId(projects, incoming, '未知'))
+})
+
 test('016 原入口稳定，新增后改名和排序不改变身份，删除不修改问题或项目', () => {
   const before = structuredClone({ issues, projects })
   assert.equal(DEFAULT_ID, 'dsh-spec-robot-issues')

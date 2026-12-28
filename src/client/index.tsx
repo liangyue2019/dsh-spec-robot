@@ -47,13 +47,25 @@ const plugin = {
       for (const refresh of listeners) refresh()
     }
 
+    // 项目范围更新时保留主面板组件实例，避免关闭正在操作的项目抽屉。
+    const subscribe = (notify: () => void) => {
+      listeners.add(notify)
+      return () => { listeners.delete(notify) }
+    }
+    function LivePanel({ id }: { id: string }) {
+      const panel = React.useSyncExternalStore(subscribe, () => panels.find(item => item.id === id))
+      if (!panel) return null
+      return <IssuePanel ctx={ctx} panel={panel} onPanelChange={next => save(id, next, true)}
+        panelMenu={<PanelMenu panel={panel} list={() => panels} save={save} />} />
+    }
+
     // 每个插槽独立处理就绪和卸载，仅替换有变化的面板。
     function bind(slot: string, register: (controls: PanelControls) => () => void) {
       ctx.slots.inject(slot, () => {
         const mounted = new Map<string, { panel: Panel; dispose: () => void }>()
         function refresh() {
           for (const [id, entry] of mounted) {
-            if (panels.includes(entry.panel)) continue
+            if (panels.includes(entry.panel) || (slot === 'main' && panels.some(p => p.id === id))) continue
             entry.dispose()
             mounted.delete(id)
           }
@@ -76,7 +88,7 @@ const plugin = {
       { name: 'main', key: controls.panel.id },
       () => <ConfigProvider locale={zhCN} theme={{ token: { colorPrimary: '#2b6cb0', borderRadius: 6 } }}>
         <DirectoryContext.Provider value={ctx}>
-          <IssuePanel key={controls.panel.id} ctx={ctx} panel={controls.panel} panelMenu={<PanelMenu {...controls} />} />
+          <LivePanel key={controls.panel.id} id={controls.panel.id} />
         </DirectoryContext.Provider>
       </ConfigProvider>,
     ))
