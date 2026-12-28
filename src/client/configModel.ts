@@ -4,7 +4,18 @@
  * 单独放在这里，既不依赖 React / antd，也方便离线测试。
  * 仅展示 Host Config schema 中仍归共享设置管理的字段。
  */
-import type { BotRoute, Project, ProjectState } from './types'
+import type { BotRoute, ClientContext, Project, ProjectState } from './types'
+
+export async function pickProjectDirectory(ctx?: Pick<ClientContext, 'get'>): Promise<string | null> {
+  try {
+    const workspace = ctx?.get?.<{ pickDirectory(): Promise<string | null> }>('uiWorkspace')
+    const directory = await workspace?.pickDirectory()
+    if (directory === null || (typeof directory === 'string' && directory.trim())) return directory
+  } catch {
+    throw new Error('打开文件夹选择器失败，请重试或手动输入路径。')
+  }
+  throw new Error('当前环境不支持文件夹选择，请手动输入路径。')
+}
 
 // 桌面窗口上沿为可拖动标题栏，右上角另有原生窗口按钮。
 export const drawerInset = { top: 44 }

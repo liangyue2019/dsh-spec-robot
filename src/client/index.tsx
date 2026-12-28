@@ -3,6 +3,7 @@ import { ConfigProvider } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import IssuePanel from './IssuePanel'
 import ConfigPanel from './ConfigPanel'
+import { DirectoryContext } from './DirectoryContext'
 import type { ClientContext, RowConfigProps, SlotProps } from './types'
 
 /** 面板 id：`main` 的 key 与 `sidebar.panellist` 的 id 必须一致。 */
@@ -43,7 +44,9 @@ const plugin = {
           locale={zhCN}
           theme={{ token: { colorPrimary: '#2b6cb0', borderRadius: 6 } }}
         >
-          <IssuePanel ctx={ctx} />
+          <DirectoryContext.Provider value={ctx}>
+            <IssuePanel ctx={ctx} />
+          </DirectoryContext.Provider>
         </ConfigProvider>
       ),
     ))
@@ -56,7 +59,7 @@ const plugin = {
     // 插件行的配置页：出现在「Plugins → 本插件 → 该行 → 配置」。
     ctx.slots.inject('plugins.row.config', () => ctx.slots.register<RowConfigProps>(
       { name: 'plugins.row.config', key: CONFIG_KEY },
-      ConfigPanel,
+      props => <DirectoryContext.Provider value={ctx}><ConfigPanel {...props} /></DirectoryContext.Provider>,
     ))
   },
 }

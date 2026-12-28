@@ -21,6 +21,26 @@ const checks = []
 function check(name, fn) { checks.push([name, fn]) }
 const valueOf = (values) => (path) => values[path]
 
+check('015 浏览调用宿主目录选择器，取消不回填，失败可手输', async () => {
+  const service = { path: 'D:\\代码 空格', async pickDirectory() { return this.path } }
+  const ctx = { get: key => key === 'uiWorkspace' ? service : undefined }
+  assert.equal(await model.pickProjectDirectory(ctx), service.path)
+  service.path = null
+  assert.equal(await model.pickProjectDirectory(ctx), null)
+  await assert.rejects(model.pickProjectDirectory(undefined), /手动输入/)
+  service.pickDirectory = async () => { throw new Error('test') }
+  await assert.rejects(model.pickProjectDirectory(ctx), /手动输入/)
+})
+
+check('015 问题面板与插件设置均接入浏览；两个目标独立且保留旧 Host 限制', () => {
+  const ui = name => readFileSync(new URL(`../src/client/${name}.tsx`, import.meta.url), 'utf8')
+  assert.equal(ui('index').match(/<DirectoryContext.Provider/g)?.length, 2)
+  const editor = ui('ProjectEditor')
+  assert.match(editor, /browse\('localPath'\)/)
+  assert.match(editor, /browse\('codePath'\)/)
+  assert.match(editor, /disabled=\{[^}]*!supportsCodePath[^}]*\}[^>]*loading=/)
+})
+
 check('014 生成说明仅发送仓库来源和基线，拒绝空白、超长、失效结果', () => {
   const fix = { repoUrl: ' https://example.org/team/app.git ', localPath: ' ', baseBranch: ' main ', testCommand: 'private' }
   assert.deepEqual(model.descriptionSource(fix), { repoUrl: 'https://example.org/team/app.git', localPath: '', baseBranch: 'main' })

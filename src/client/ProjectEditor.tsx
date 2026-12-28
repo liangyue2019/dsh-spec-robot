@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useContext, useEffect, useRef, useState } from 'react'
 import { Alert, Button, Drawer, Input, InputNumber, Select, Switch, theme } from 'antd'
 import type { Project, ProjectAutoFix, ProjectState } from './types'
-import { applyDescription, descriptionSource, drawerInset, projectReadError, relatedBots, type Bot } from './configModel'
+import { applyDescription, descriptionSource, drawerInset, pickProjectDirectory, projectReadError, relatedBots, type Bot } from './configModel'
+import { DirectoryContext } from './DirectoryContext'
 import { platformLabel } from './pipelineView'
 
 type Draft = Pick<Project, 'name' | 'key' | 'description' | 'autoFix'> & { botIds?: string[] }
@@ -35,12 +36,16 @@ export default function ProjectEditor({ project, bots, botError, state, busy, en
   const muted = { color: token.colorTextSecondary, fontSize: 12, lineHeight: 1.6 }
   const [initial] = useState(() => draftOf(project))
   const [draft, setDraft] = useState(initial)
+  const ctx = useContext(DirectoryContext)
+  const [picking, setPicking] = useState<'localPath' | 'codePath'>()
+  const [pickError, setPickError] = useState('')
+  const picker = useRef<symbol>()
   const [probe, setProbe] = useState<Probe>()
   const request = useRef<AbortController>()
   const generation = useRef<AbortController>()
   const [generationStatus, setGenerationStatus] = useState<Probe>()
   const generating = generationStatus?.state === 'running'
-  useEffect(() => () => { request.current?.abort(); generation.current?.abort() }, [])
+  useEffect(() => () => { picker.current = undefined; request.current?.abort(); generation.current?.abort() }, [])
   const fix = draft.autoFix
   const repoUrl = fix.repoUrl.trim(), localPath = fix.localPath.trim()
   const hasSource = Boolean(repoUrl || localPath)
@@ -56,7 +61,29 @@ export default function ProjectEditor({ project, bots, botError, state, busy, en
   function update(patch: Partial<ProjectAutoFix>, affectsProbe = false) {
     if (affectsProbe) { request.current?.abort(); setProbe(undefined) }
     if ('repoUrl' in patch || 'localPath' in patch || 'baseBranch' in patch) cancelGeneration()
-    setDraft({ ...draft, autoFix: { ...fix, ...patch } })
+    setDraft(current => ({ ...current, autoFix: { ...current.autoFix, ...patch } }))
+  }
+
+  async function browse(key: 'localPath' | 'codePath') {
+    if (busy || picker.current || (key === 'codePath' && !supportsCodePath)) return
+    const ticket = Symbol()
+    picker.current = ticket
+    setPicking(key)
+    setPickError('')
+    try {
+      const directory = await pickProjectDirectory(ctx)
+      if (picker.current === ticket && directory && directory !== fix[key]) {
+        update({ [key]: directory }, key === 'localPath')
+      }
+    } catch (cause) {
+      const fieldName = key === 'localPath' ? '本地仓库路径' : '代码保存路径'
+      if (picker.current === ticket) setPickError(`${fieldName}：${cause instanceof Error ? cause.message : '请手动输入路径。'}`)
+    } finally {
+      if (picker.current === ticket) {
+        picker.current = undefined
+        setPicking(undefined)
+      }
+    }
   }
 
   function cancelGeneration() {
@@ -114,7 +141,7 @@ export default function ProjectEditor({ project, bots, botError, state, busy, en
   }
 
   function save() {
-    if (busy || generating || invalid) return
+    if (busy || picker.current || generating || invalid) return
     const values = { ...draft, name: draft.name.trim(), key: draft.key.trim(), autoFix: { ...fix, repoUrl, localPath } }
     onSave(project ? { action: 'edit', id: project.id, ...values } : { action: 'create', ...values })
   }
@@ -126,7 +153,7 @@ export default function ProjectEditor({ project, bots, botError, state, busy, en
         <span style={muted} role="status">{invalid}</span>
         <div style={{ display: 'flex', gap: 8 }}>
           <Button disabled={busy} onClick={cancel}>取消</Button>
-          <Button type="primary" loading={busy} disabled={!!invalid || generating} onClick={save}>{project ? '保存项目' : '创建项目'}</Button>
+          <Button type="primary" loading={busy} disabled={!!invalid || generating || !!picking} onClick={save}>{project ? '保存项目' : '创建项目'}</Button>
         </div>
       </div>
     </>}>
@@ -163,12 +190,23 @@ export default function ProjectEditor({ project, bots, botError, state, busy, en
       </div>
       <label style={field}>远程仓库地址<Input disabled={busy} value={fix.repoUrl} autoComplete="off" placeholder="SSH 或 HTTPS 地址，不含凭据"
         onChange={e => update({ repoUrl: e.target.value }, true)} /></label>
-      <label style={field}>本地仓库路径（来源）<Input disabled={busy} value={fix.localPath} placeholder="可选，填写 Git 仓库的绝对路径"
-        onChange={e => update({ localPath: e.target.value }, true)} /></label>
+      <div style={field}>本地仓库路径（来源）
+        <div style={row}>
+          <Input aria-label="本地仓库路径（来源）" disabled={busy || !!picking} allowClear value={fix.localPath} placeholder="可选，填写 Git 仓库的绝对路径"
+            onChange={e => { setPickError(''); update({ localPath: e.target.value }, true) }} />
+          <Button aria-label="浏览本地仓库路径" disabled={busy || !!picking} loading={picking === 'localPath'} onClick={() => browse('localPath')}>浏览</Button>
+        </div>
+      </div>
       <div style={muted}>优先克隆本地已提交代码，不直接修改原目录。同时填写时，本地 origin 须与远程仓库一致。两项都留空则仅收集问题。</div>
-      <label style={field}>代码保存路径<Input disabled={busy || !supportsCodePath} allowClear value={fix.codePath ?? ''}
-        placeholder="留空使用插件默认目录，例如可填 D:\RobotCode"
-        onChange={e => update({ codePath: e.target.value })} /></label>
+      <div style={field}>代码保存路径
+        <div style={row}>
+          <Input aria-label="代码保存路径" disabled={busy || !!picking || !supportsCodePath} allowClear value={fix.codePath ?? ''}
+            placeholder="留空使用插件默认目录，例如可填 D:\RobotCode"
+            onChange={e => { setPickError(''); update({ codePath: e.target.value }) }} />
+          <Button aria-label="浏览代码保存路径" disabled={busy || !!picking || !supportsCodePath} loading={picking === 'codePath'} onClick={() => browse('codePath')}>浏览</Button>
+        </div>
+      </div>
+      {pickError && <Alert type="warning" role="alert" message={pickError} />}
       <div style={muted}>{supportsCodePath ? '请填本机绝对目录，不要选源仓库。缓存和修复工作区写入其下的 dsh-spec-robot 文件夹。清空并保存恢复默认；仅影响新分析，已有任务继续使用原目录。' : '当前插件尚不支持代码保存路径，请重载插件并刷新页面。'}</div>
       <div style={pair}>
         <label style={field}>基线分支<Input disabled={busy} value={fix.baseBranch} placeholder="留空使用仓库默认分支"

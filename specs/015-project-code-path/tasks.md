@@ -13,3 +13,8 @@
 - [X] T007 README.md、docs/STATUS.md 更新，运行三门并生成 dist/client.js
 ## 顺序
 基础→设置 MVP→执行→验证。配置与界面、落盘测试与执行逻辑可并行。
+
+## US1 目录浏览扩展
+- [X] T008 [US1] test/settings-model.mjs 覆盖选择、取消、异常与双入口
+- [X] T009 [US1] src/client/index.tsx、ProjectEditor.tsx 接入原生选择器，仅更新目标草稿
+- [X] T010 [US1] 运行三门并更新 README.md、docs/STATUS.md 及 dist/client.js
