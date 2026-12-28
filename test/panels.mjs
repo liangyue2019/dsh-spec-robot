@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import * as model from '../src/client/panelModel.ts'
 import test from 'node:test'
 import {
   DEFAULT_ID, DEFAULT_PANEL, ICONS, changePanels, panelError, panelIssues, panelProjects, readPanels, writePanels,
@@ -23,6 +25,31 @@ function makePanel(overrides = {}) {
     order: 20, projectIds: [a, b], includeUnassigned: false, ...overrides,
   }
 }
+
+test('016 可留空或清除，混合旧 Emoji 与线框图标重读不丢失面板', () => {
+  assert.equal(DEFAULT_PANEL.icon, 'BugOutlined')
+  const rows = [{ ...DEFAULT_PANEL, icon: '🐞' }, makePanel({ icon: 'RobotOutlined' }), makePanel({ title: '空', icon: '' })]
+  assert.deepEqual(readPanels({ getItem: () => JSON.stringify(rows) }), rows)
+  assert.equal(changePanels(rows, rows[1].id, { ...rows[1], icon: '' })[1].icon, '')
+  for (const icon of ['🐞','📋','📊','🤖','🛒','🧰','💡','🚀','🔧','📱','🎯','📦']) assert.equal(panelError(makePanel({ icon }), []), '')
+  assert.equal(model.panelInitial('  商城'), '商')
+  assert.equal(model.panelInitial('👩‍💻研发'), '👩‍💻')
+})
+
+test('016 中英文搜索和分类取交集，图标均有对应组件', () => {
+  assert.ok(ICONS.length >= 80 && ICONS.length <= 120)
+  assert.equal(new Set(ICONS).size, ICONS.length)
+  assert.ok(model.searchIcons('  ROBOT ').includes('RobotOutlined'))
+  assert.ok(model.searchIcons('机器人').includes('RobotOutlined'))
+  assert.ok(model.searchIcons('代码', '开发').includes('CodeOutlined'))
+  assert.deepEqual(model.searchIcons('CodeOutlined', '文件'), [])
+  assert.deepEqual(model.searchIcons('不存在的图标'), [])
+  const source = readFileSync(new URL('../src/client/PanelIcons.tsx', import.meta.url), 'utf8')
+  for (const key of ICONS) {
+    assert.match(key, /Outlined$/)
+    assert.ok(source.includes(key), key)
+  }
+})
 
 test('016 原入口稳定，新增后改名和排序不改变身份，删除不修改问题或项目', () => {
   const before = structuredClone({ issues, projects })

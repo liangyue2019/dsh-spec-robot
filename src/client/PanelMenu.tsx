@@ -11,6 +11,7 @@ export interface PanelControls {
 
 // 仅锚定包含本插件图标的导航按钮，不查找宿主类名或向宿主节点插入 DOM。
 const style = `
+  [data-sidebar-scrollport] .spec-robot-panel-initial { display:none }
   [data-sidebar-scrollport] :is(button,[role=button],a):has(.spec-robot-panel-icon) {
     position: relative; padding-inline-end: 62px;
   }

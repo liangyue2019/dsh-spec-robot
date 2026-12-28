@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Alert, Button, Checkbox, Input, InputNumber, Modal, Radio, Select, theme } from 'antd'
-import { DEFAULT_ID, ICONS, panelError, type Panel, type PanelAction } from './panelModel'
+import { DEFAULT_ID, panelError, type Panel, type PanelAction } from './panelModel'
+import { IconPicker } from './PanelIcons'
 import type { Project } from './types'
 
 const field = { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 5 }
@@ -14,7 +15,7 @@ export default function PanelDialog({ panel, action, panels, onClose, onSubmit }
   const deleting = action === 'delete'
   const protectedPanel = deleting && panel.id === DEFAULT_ID
   const [draft, setDraft] = useState<Panel>(() => creating ? {
-    id: `${DEFAULT_ID}-${crypto.randomUUID()}`, title: '', pageTitle: '', icon: ICONS[0],
+    id: `${DEFAULT_ID}-${crypto.randomUUID()}`, title: '', pageTitle: '', icon: '',
     order: Math.min(99, panel.order + 1), projectIds: null, includeUnassigned: false,
   } : panel)
   const [selection, setSelection] = useState<string[]>(creating ? [] : panel.projectIds ?? [])
@@ -74,9 +75,9 @@ export default function PanelDialog({ panel, action, panels, onClose, onSubmit }
           <Input maxLength={64} value={draft.pageTitle} placeholder="留空时与侧边栏标题一致" onChange={event => change({ pageTitle: event.target.value })} />
         </label>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-          <div style={field}>图标
-            <Select aria-label="面板图标" value={draft.icon} options={ICONS.map(icon => ({ value: icon, label: icon }))}
-              onChange={icon => change({ icon })} />
+          <div style={field}>图标（可选）
+            <IconPicker value={draft.icon} onChange={icon => change({ icon })} />
+            {!draft.icon && <span style={{ fontSize: 12, color: token.colorTextSecondary }}>留空时，折叠侧栏显示标题首字。</span>}
           </div>
           <div style={field}>顺序（数字越小越靠前）
             <InputNumber aria-label="面板顺序" min={0} max={99} precision={0} style={{ width: '100%' }}

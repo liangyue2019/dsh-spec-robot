@@ -14,3 +14,8 @@
 - [X] T008 README.md、docs/STATUS.md 更新，运行三门并重建 dist/client.js
 ## 顺序
 基础→菜单 MVP→范围→验证。按契约并行实现对话框、模型及筛选。
+
+## 图标扩展
+- [X] T009 [US2] test/panels.mjs 验证空值、兼容、搜索和图标映射
+- [X] T010 [US2] src/client/panelModel.ts、PanelDialog.tsx、index.tsx 接入分类选择和侧栏展示
+- [X] T011 验证三门并更新 README.md、docs/STATUS.md、dist/client.js

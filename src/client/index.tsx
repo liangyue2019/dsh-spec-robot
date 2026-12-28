@@ -5,6 +5,7 @@ import IssuePanel from './IssuePanel'
 import ConfigPanel from './ConfigPanel'
 import { DirectoryContext } from './DirectoryContext'
 import PanelMenu, { type PanelControls } from './PanelMenu'
+import { PanelGlyph } from './PanelIcons'
 import { changePanels, DEFAULT_ID, readPanels, writePanels, type Panel } from './panelModel'
 import type { ClientContext, RowConfigProps, SlotProps } from './types'
 
@@ -22,12 +23,12 @@ function PanelIcon({ size = 18, active, ...controls }: SlotProps & PanelControls
         justifyContent: 'center',
         width: size,
         height: size,
-        fontSize: Math.round(size * 0.8),
+        fontSize: size,
         lineHeight: 1,
         opacity: active ? 1 : 0.8,
       }}
     >
-      {controls.panel.icon}
+      <PanelGlyph value={controls.panel.icon} title={controls.panel.title} />
     </span>
     <PanelMenu {...controls} sidebar active={!!active} /></>
   )

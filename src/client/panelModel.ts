@@ -1,7 +1,63 @@
 import type { Issue, Project } from './types'
 
 export const DEFAULT_ID = 'dsh-spec-robot-issues'
-export const ICONS = ['🐞', '📋', '📊', '🤖', '🛒', '🧰', '💡', '🚀', '🔧', '📱', '🎯', '📦']
+export const LEGACY_ICONS = ['🐞', '📋', '📊', '🤖', '🛒', '🧰', '💡', '🚀', '🔧', '📱', '🎯', '📦']
+export const iconGroups = {
+  常用: {
+    BugOutlined: '缺陷 问题 虫', HomeOutlined: '首页 主页', AppstoreOutlined: '应用 网格', StarOutlined: '收藏 星标',
+    HeartOutlined: '喜欢 关注', BulbOutlined: '创意 灵感 需求', BellOutlined: '通知 提醒', FlagOutlined: '标记 旗帜',
+    RocketOutlined: '火箭 发布', SearchOutlined: '搜索 查询', SettingOutlined: '设置 配置', TagOutlined: '标签',
+  },
+  开发: {
+    RobotOutlined: '机器人 人工智能 AI', CodeOutlined: '代码 终端', GithubOutlined: '代码 仓库', BranchesOutlined: '分支 Git',
+    ApiOutlined: '接口 插件', DatabaseOutlined: '数据库', CloudServerOutlined: '云服务器', ToolOutlined: '工具 修复',
+    BuildOutlined: '构建 模块', ExperimentOutlined: '实验 测试', DeploymentUnitOutlined: '部署 集群', ConsoleSqlOutlined: '控制台 数据查询',
+  },
+  项目: {
+    ProjectOutlined: '项目 看板', IssuesCloseOutlined: '关闭问题 工单', AuditOutlined: '审核 验收', SolutionOutlined: '方案 解决',
+    ScheduleOutlined: '计划 排期', CalendarOutlined: '日历 日期', ClockCircleOutlined: '时间 待办', HistoryOutlined: '历史 记录',
+    CheckCircleOutlined: '成功 完成', WarningOutlined: '警告 风险', ExclamationCircleOutlined: '异常 错误', SyncOutlined: '同步 处理中',
+  },
+  文件: {
+    FolderOutlined: '文件夹 目录', FolderOpenOutlined: '打开文件夹', FileOutlined: '文件', FileTextOutlined: '文档 文本',
+    BookOutlined: '书籍 知识库', ReadOutlined: '阅读 手册', SnippetsOutlined: '片段 剪贴板', ProfileOutlined: '清单 档案',
+    FilePdfOutlined: '文档 PDF', FileExcelOutlined: '表格 Excel', FileZipOutlined: '压缩包 归档', SaveOutlined: '保存 磁盘',
+  },
+  数据: {
+    BarChartOutlined: '统计 柱状图', LineChartOutlined: '趋势 折线图', PieChartOutlined: '分析 饼图', AreaChartOutlined: '面积图',
+    DashboardOutlined: '仪表盘 监控', FundOutlined: '走势 基金', DotChartOutlined: '散点图', TableOutlined: '表格 数据',
+    RiseOutlined: '增长 上升', FallOutlined: '下降', MonitorOutlined: '监控', HeatMapOutlined: '热力图',
+  },
+  业务: {
+    ShoppingCartOutlined: '电商 购物车', ShopOutlined: '商城 店铺', ShoppingOutlined: '购物 商品', GiftOutlined: '礼物 活动',
+    WalletOutlined: '钱包 财务', CreditCardOutlined: '支付 银行卡', AccountBookOutlined: '账本 账单', BankOutlined: '银行 金融',
+    CarOutlined: '车辆 物流', EnvironmentOutlined: '地址 定位', GlobalOutlined: '全球 国际 网站', CustomerServiceOutlined: '客服 支持',
+  },
+  协作: {
+    TeamOutlined: '团队 成员', UserOutlined: '用户 个人', UsergroupAddOutlined: '添加成员 群组', ContactsOutlined: '联系人',
+    MessageOutlined: '消息 反馈', CommentOutlined: '评论 讨论', MailOutlined: '邮件 信箱', SendOutlined: '发送',
+    NotificationOutlined: '公告 广播', ShareAltOutlined: '分享', WechatOutlined: '微信', QqOutlined: '腾讯 QQ',
+  },
+  设备: {
+    MobileOutlined: '手机 移动端', TabletOutlined: '平板', DesktopOutlined: '桌面 电脑', LaptopOutlined: '笔记本',
+    CameraOutlined: '相机 拍照', PictureOutlined: '图片 相册', VideoCameraOutlined: '视频', AudioOutlined: '音频 语音',
+    WifiOutlined: '无线 网络', ThunderboltOutlined: '闪电 性能', ControlOutlined: '控制 调节', SafetyCertificateOutlined: '安全 证书',
+  },
+} as const
+export type IconName = { [K in keyof typeof iconGroups]: keyof typeof iconGroups[K] }[keyof typeof iconGroups]
+const iconList = Object.entries(iconGroups).flatMap(([group, entries]) =>
+  Object.entries(entries).map(([key, keywords]) => ({ group, key, keywords, label: keywords.split(' ')[0] })))
+export const ICONS = iconList.map(item => item.key)
+export const iconLabels = new Map(iconList.map(item => [item.key, item.label]))
+export function searchIcons(query: string, group = '全部') {
+  const needle = query.trim().toLowerCase()
+  return iconList.filter(item => (group === '全部' || item.group === group) &&
+    `${item.key} ${item.group} ${item.keywords}`.toLowerCase().includes(needle)).map(item => item.key)
+}
+const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+export function panelInitial(title: string) {
+  return segmenter.segment(title.trim())[Symbol.iterator]().next().value?.segment ?? ''
+}
 export type PanelAction = 'create' | 'edit' | 'delete'
 export interface Panel {
   id: string
@@ -13,7 +69,7 @@ export interface Panel {
   includeUnassigned: boolean
 }
 export const DEFAULT_PANEL: Panel = {
-  id: DEFAULT_ID, title: '问题面板', pageTitle: '', icon: ICONS[0], order: 0,
+  id: DEFAULT_ID, title: '问题面板', pageTitle: '', icon: 'BugOutlined', order: 0,
   projectIds: null, includeUnassigned: true,
 }
 export const PANEL_KEY = 'dsh-spec-robot:panels:v1'
@@ -24,7 +80,7 @@ export function panelError(panel: Panel, panels: Panel[]): string {
   if (typeof panel.title !== 'string' || !panel.title.trim() || panel.title.length > 32) return '请输入 1–32 字侧边栏标题'
   if (typeof panel.pageTitle !== 'string' || panel.pageTitle.length > 64) return '页面标题最多 64 字'
   if (panels.some(p => p.id !== panel.id && p.title.trim().toLowerCase() === panel.title.trim().toLowerCase())) return '面板名称重复'
-  if (!ICONS.includes(panel.icon)) return '请选择面板图标'
+  if (panel.icon !== '' && !iconLabels.has(panel.icon) && !LEGACY_ICONS.includes(panel.icon)) return '面板图标无效'
   if (!Number.isInteger(panel.order) || panel.order < 0 || panel.order > 99) return '排序须为 0–99 的整数'
   const ids = panel.projectIds
   if (typeof panel.includeUnassigned !== 'boolean' || (ids !== null && (!Array.isArray(ids) ||
