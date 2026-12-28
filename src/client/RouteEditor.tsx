@@ -79,7 +79,7 @@ export default function RouteEditor({ bot, state, onClose, onChange, onSaving }:
       <strong>机器人默认项目</strong>
       <Select allowClear disabled={busy || !linked.length} aria-label="机器人默认项目" options={linked}
         value={draft.defaultProjectId ?? undefined} placeholder="不指定" onChange={id => setDraft({ ...draft, defaultProjectId: id ?? null })} />
-      <div style={hint}>未指定标识时，先选唯一候选或范围内的默认项。多项目且没有匹配的群规则和默认项时，分类模型按已保存的项目说明判断。把握不足、标识无效或群规则仍有歧义时进入待分配。</div>
+      <div style={hint}>未指定标识时，唯一候选直接归属。有多个候选时，模型会收到允许范围内（含群规则）的项目名称、标识、已保存的项目说明和反馈正文，可分给一个或多个项目。未匹配时回退到范围内的默认项目，否则待分配。标识无效时待分配。</div>
       <div style={row}>
         <strong>群聊路由</strong>
         <Button size="small" disabled={busy || !linked.length} onClick={() => setDraft({ ...draft,

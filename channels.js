@@ -17,12 +17,13 @@ export function routeIssue(projects, route, message) {
     return candidates.includes(target.id) ? { projectId: target.id } : pending('out-of-scope')
   }
   if (candidates.length === 1) return { projectId: candidates[0] }
-  if (candidates.includes(route.defaultProjectId)) return { projectId: route.defaultProjectId }
-  const result = pending('ambiguous')
-  // 已明确设置群范围时仍走原规则。候选在入队时冻结，模型无法追加项目。
-  if (!group && nonempty(message.text)) {
-    const descriptions = new Map(projects.filter(p => !p.archived).map(p => [p.id, p.description]))
-    const snapshot = candidates.map(id => ({ id, description: descriptions.get(id)?.trim() ?? '' }))
+  // 多候选先智能分配，项目默认值只在无可靠匹配时回退。入队时冻结允许发送的资料。
+  const result = candidates.includes(route.defaultProjectId) ? { projectId: route.defaultProjectId } : pending('ambiguous')
+  if (nonempty(message.text)) {
+    const active = new Map(projects.filter(p => !p.archived).map(p => [p.id, p]))
+    const snapshot = candidates.map(id => active.get(id)).filter(Boolean).map(({ id, name, key, description }) => ({
+      id, name: name ?? '', key: key ?? '', description: description?.trim() ?? '',
+    }))
     if (snapshot.some(p => p.description)) result.candidates = snapshot
   }
   return result

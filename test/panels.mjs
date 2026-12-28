@@ -169,6 +169,32 @@ test('016 缺项目字段回落默认；仅待分配与缺失项目不得扩展�
   assert.deepEqual(panelProjects(missing, projects), [])
 })
 
+test('017 多项目问题按可见任务投影，计数只算一条且筛选不会恢复面板外任务', () => {
+  const rows = [{ id: 11, projectId: a, status: 'doing', platform: 'qq', tasks: [
+    { projectId: a, status: 'open', assignment: '折叠通知' },
+    { projectId: b, status: 'done', assignment: '批量更新已读', pipeline: { status: 'verified' } },
+    { projectId: c, status: 'review', assignment: '审计接口' },
+  ] }]
+  const original = structuredClone(rows)
+  const restricted = panelIssues(makePanel({ projectIds: [b, c] }), rows)
+  assert.deepEqual(restricted[0].tasks, rows[0].tasks.slice(1))
+  assert.equal(restricted[0].projectId, b)
+  assert.equal(restricted[0].status, 'review')
+  assert.equal(filterBoard(restricted, '', 'all', a).counts.all, 0)
+  assert.equal(filterBoard(restricted, '', 'all', UNASSIGNED).counts.all, 0)
+  assert.equal(filterBoard(restricted, '', 'review').counts.review, 1)
+  const one = filterBoard(restricted, 'qq', 'done', b)
+  assert.deepEqual(one.counts, { all: 1, open: 0, doing: 0, review: 0, done: 1 })
+  assert.deepEqual(one.issues[0].tasks, [rows[0].tasks[1]])
+  assert.equal(filterBoard(restricted, '', 'done', c).issues.length, 0)
+  assert.equal(filterBoard(restricted, '', 'review', c).issues[0].projectId, c)
+  assert.equal(filterBoard(restricted, 'wecom', 'all').counts.all, 0)
+  assert.equal(filterBoard(panelIssues(DEFAULT_PANEL, rows), '', 'all').counts.all, 1)
+  assert.equal(panelIssues(makePanel({ projectIds: [], includeUnassigned: true }), rows).length, 0)
+  assert.equal(panelIssues(makePanel({ projectIds: [b] }), rows)[0].status, 'done')
+  assert.deepEqual(rows, original)
+})
+
 test('016 全部项目自动包含新增项目；待分配可独立排除', () => {
   const all = makePanel({ projectIds: null })
   const future = randomUUID()

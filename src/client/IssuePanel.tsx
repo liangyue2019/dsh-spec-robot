@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Card, Empty, Image, Segmented, Select, Space, Spin, Tag, theme } from 'antd'
 import { Feedback, ReviewDialog, SourceInfo } from './Review'
-import type { ReviewAction } from './pipelineView'
+import type { ActionKind, ReviewAction } from './pipelineView'
 import { SettingOutlined } from '@ant-design/icons'
 import SettingsDrawer from './SettingsDrawer'
 import AssignProject from './AssignProject'
@@ -9,6 +9,7 @@ import ProjectManager from './ProjectManager'
 import { panelIssues, panelProjects, showProjectFilter, type Panel } from './panelModel'
 import { SpecChangesBlock, SpecChangesDrawer } from './SpecChanges'
 import {
+  actionBody,
   assignmentOptions,
   briefSummary,
   filterBoard,
@@ -442,25 +443,65 @@ function PipelineBlock({ pipeline, children }: { pipeline: IssuePipeline; childr
   )
 }
 
-/** 一条问题：antd Card。 */
-function IssueCard({ issue, projectName, assignment, autofixReady, analysisReady, analysisHint, busyKind, onAnalyze, onReview, onPublish, onPublishConfirm }: {
+/** 一条问题只展示一次编号、原始反馈和附件。 */
+function IssueCard({ issue, label, buttons, children }: {
+  issue: Issue; label: string; buttons?: React.ReactNode; children: React.ReactNode
+}) {
+  const kind = KIND_META[issue.kind] ?? KIND_META.other
+  const status = STATUS_META[issue.status] ?? STATUS_META.open
+  const severity = issue.severity ? SEVERITY_META[issue.severity] : undefined
+  const media = Array.isArray(issue.media) ? issue.media : []
+  return <Card size="small" hoverable
+    styles={{ body: { padding: '10px 12px' }, header: { padding: '8px 12px', minHeight: 0 } }}
+    title={<div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+      <strong style={{ color: 'var(--spec-robot-number)', fontWeight: 700 }}>#{issue.id}</strong>
+      <Tag color={issue.projectId === null ? 'orange' : 'geekblue'} style={{ maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{label}</Tag>
+      {issue.routingSource === 'description' && <Tag color="purple">智能归属</Tag>}
+      <Tag style={{ maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{sourceLabel(issue)}</Tag>
+      <Tag color={kind.color} style={{ marginInlineEnd: 0 }}>{kind.label}</Tag>
+      {issue.kind === 'bug' && severity && <Tag color={severity.color} style={{ marginInlineEnd: 0 }}>{severity.label}</Tag>}
+      <Tag color={status.color} style={{ marginInlineEnd: 0 }}>{status.label}</Tag>
+      <Muted size={11}>{new Date(issue.createdAt).toLocaleString()}</Muted>
+    </div>}
+    extra={buttons}
+  >
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, overflowWrap: 'anywhere' }}>
+      <div style={{ fontSize: 13, fontWeight: 600, color: INK, lineHeight: 1.5 }}>{issue.title}</div>
+      <Feedback issue={issue} />
+      {issue.quote?.text && <div style={{ borderLeft: `2px solid ${BORDER}`, paddingLeft: 8 }}>
+        <Muted>引用：{issue.quote.text.slice(0, 160)}</Muted>
+      </div>}
+      {media.length > 0 && <Image.PreviewGroup>
+        <Space wrap size={6}>
+          {media.map(item => <Image key={item.file} src={item.url} width={88} height={88}
+            style={{ objectFit: 'cover', borderRadius: 6 }} alt={item.file} />)}
+        </Space>
+      </Image.PreviewGroup>}
+      {issue.routingSource === 'description' && !issue.pipeline && !issue.tasks?.some(task => task.pipeline) &&
+        <Muted>智能归属不会自动启动代码分析。请先核对项目与分工，再手动分析。</Muted>}
+      {children}
+      <SourceInfo issue={issue} />
+    </div>
+  </Card>
+}
+
+function TaskContent({ issue, nested, projectName, assignment, autofixReady, analysisReady, analysisHint, busyKind, actionError, onAnalyze, onReview, onPublish, onPublishConfirm }: {
   issue: Issue
+  nested: boolean
   projectName: string
   assignment?: React.ReactNode
   autofixReady: boolean
   analysisReady: boolean
   analysisHint?: string
-  busyKind: 'analyze' | 'fix' | 'publish' | 'publish-confirm' | null
+  busyKind: ActionKind | null
+  actionError?: string
   onAnalyze: (id: number) => void
   onReview: (action: ReviewAction) => Promise<string>
   onPublish: (id: number) => void
   onPublishConfirm: (id: number) => void
 }) {
-  const kind = KIND_META[issue.kind] ?? KIND_META.other
   const status = STATUS_META[issue.status] ?? STATUS_META.open
-  const severity = issue.severity ? SEVERITY_META[issue.severity] : undefined
   const pipeline = issue.pipeline
-  const media = Array.isArray(issue.media) ? issue.media : []
   // 按钮显隐严格按 pipelineView.panelActions（Host 端仍会再次守门）。
   const actions = panelActions(pipeline, autofixReady, analysisReady)
   const canAnalyze = actions.analyze
@@ -483,26 +524,7 @@ function IssueCard({ issue, projectName, assignment, autofixReady, analysisReady
   const busy = busyKind !== null
   const analyzeLabel = pipeline && pipeline.status !== 'failed' ? '重新分析' : '分析'
 
-  return (
-    <Card
-      size="small"
-      hoverable
-      styles={{ body: { padding: '10px 12px' }, header: { padding: '8px 12px', minHeight: 0 } }}
-      title={(
-        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-          <strong style={{ color: 'var(--spec-robot-number)', fontWeight: 700 }}>#{issue.id}</strong>
-          <Tag color={issue.projectId === null ? 'orange' : 'geekblue'} style={{ maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{projectName}</Tag>
-          {issue.routingSource === 'description' && <Tag color="purple">智能归属</Tag>}
-          <Tag style={{ maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{sourceLabel(issue)}</Tag>
-          <Tag color={kind.color} style={{ marginInlineEnd: 0 }}>{kind.label}</Tag>
-          {issue.kind === 'bug' && severity ? (
-            <Tag color={severity.color} style={{ marginInlineEnd: 0 }}>{severity.label}</Tag>
-          ) : null}
-          <Tag color={status.color} style={{ marginInlineEnd: 0 }}>{status.label}</Tag>
-          <Muted size={11}>{new Date(issue.createdAt).toLocaleString()}</Muted>
-        </div>
-      )}
-      extra={canAnalyze || canFix || canPublish || canConfirmPartial
+  const buttons = canAnalyze || canFix || canPublish || canConfirmPartial
         ? (
           <Space size={6}>
             {canAnalyze ? (
@@ -527,46 +549,18 @@ function IssueCard({ issue, projectName, assignment, autofixReady, analysisReady
             ) : null}
           </Space>
         )
-        : null}
-    >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, overflowWrap: 'anywhere' }}>
-        <div style={{ fontSize: 13, fontWeight: 600, color: INK, lineHeight: 1.5 }}>
-          {issue.title}
-        </div>
-
+        : null
+  const content = <>
+        {issue.assignment && <div style={{ whiteSpace: 'pre-line' }}><b>项目分工：</b>{issue.assignment}</div>}
+        {actionError && <Alert type="error" role="alert" showIcon message={actionError} />}
         {analysisHint && (!pipeline || pipeline.status === 'failed') && <Muted size={12}>{analysisHint}</Muted>}
         {canAnalyze && !autofixReady && <Muted size={12}>仅手动只读分析。需要修复时，请在项目管理中启用项目自动修复。</Muted>}
-        {issue.routingSource === 'description' && !pipeline && <Muted size={12}>根据项目说明匹配，未自动启动分析。手动分析前请核对所属项目。</Muted>}
         {pipeline?.projectConfig && <Muted size={12}>
           本轮仓库：{pipeline.projectConfig.localPath || pipeline.projectConfig.repoUrl}
           {pipeline.baseBranch && ` · ${pipeline.baseBranch}`}
           {!pipeline.projectConfig.repoUrl ? ' · 仅本地，不发布' : ` · 发布至 ${pipeline.projectConfig.repoUrl}`}
         </Muted>}
-        <Feedback issue={issue} />
-
-        {issue.quote?.text ? (
-          <div style={{ borderLeft: `2px solid ${BORDER}`, paddingLeft: 8 }}>
-            <Muted>引用：{issue.quote.text.slice(0, 160)}</Muted>
-          </div>
-        ) : null}
-
-        {media.length > 0 ? (
-          <Image.PreviewGroup>
-            <Space wrap size={6}>
-              {media.map((item) => (
-                <Image
-                  key={item.file}
-                  src={item.url}
-                  width={88}
-                  height={88}
-                  style={{ objectFit: 'cover', borderRadius: 6 }}
-                  alt={item.file}
-                />
-              ))}
-            </Space>
-          </Image.PreviewGroup>
-        ) : null}
-
+        {nested && pipeline?.sessionId && <Muted>分析会话：{pipeline.sessionId}</Muted>}
         {pipeline && <PipelineBlock pipeline={pipeline}>
           {needsReview && <Alert type="warning" showIcon style={{ marginTop: 8, padding: '6px 10px' }}
             message={<div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: 13 }}>
@@ -575,7 +569,7 @@ function IssueCard({ issue, projectName, assignment, autofixReady, analysisReady
               <Button type="link" size="small" disabled={busy} onClick={requestFix}>查看并确认</Button>
             </div>} />}
         </PipelineBlock>}
-        {needsReview && reviewing && pipeline && <ReviewDialog pipeline={pipeline} id={issue.id}
+        {needsReview && reviewing && pipeline && <ReviewDialog pipeline={pipeline} id={issue.id} projectName={projectName}
           busy={busy} error={reviewError} allowAnalyze={canAnalyze} onCancel={() => setReviewing(false)} onSubmit={async action => {
             setReviewError('')
             const message = await onReview(action)
@@ -583,10 +577,16 @@ function IssueCard({ issue, projectName, assignment, autofixReady, analysisReady
             else setReviewing(false)
           }} />}
         {assignment}
-        <SourceInfo issue={issue} />
-      </div>
-    </Card>
-  )
+  </>
+  if (!nested) return <IssueCard issue={issue} label={projectName} buttons={buttons}>{content}</IssueCard>
+  return <section aria-label={`${projectName} 项目任务`} style={{ borderTop: `1px solid ${BORDER}`, paddingTop: 10,
+    display: 'flex', flexDirection: 'column', gap: 8 }}>
+    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+      <b>{projectName}</b><Tag color={status.color}>{status.label}</Tag>
+      <span style={{ flex: 1 }} />{buttons}
+    </div>
+    {content}
+  </section>
 }
 
 type PanelProps = { ctx?: ClientContext; panel: Panel; panelMenu: React.ReactNode; onPanelChange: (panel: Panel) => void }
@@ -630,23 +630,26 @@ function PanelContent({ ctx, panel, panelMenu, onPanelChange }: PanelProps) {
   const [projectsOpen, setProjectsOpen] = useState(false)
   const projectRevision = useRef(0)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [busy, setBusy] = useState<{ id: number; kind: 'analyze' | 'fix' | 'publish' | 'publish-confirm' } | null>(null)
+  const [busy, setBusy] = useState<Record<string, ActionKind>>({})
+  const [actionErrors, setActionErrors] = useState<Record<string, string>>({})
+  const latestLoad = useRef(0)
 
-  const load = useCallback(async (keepError = false) => {
+  const load = useCallback(async () => {
+    const request = ++latestLoad.current
     const revision = projectRevision.current
     setLoading(true)
     try {
       const response = await fetch(ISSUE_ROUTE, { cache: 'no-store' })
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       const next = await response.json() as Board
-      // 轮询开始后如果保存过项目，忽略这份旧快照。
-      if (revision !== projectRevision.current) return
+      // 轮询期间若保存了项目，或另一个任务发起了更新的请求，忽略旧快照。
+      if (revision !== projectRevision.current || request !== latestLoad.current) return
       setBoard(next)
-      if (!keepError) setError('')
+      setError('')
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      if (request === latestLoad.current) setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
-      setLoading(false)
+      if (request === latestLoad.current) setLoading(false)
     }
   }, [])
 
@@ -697,16 +700,17 @@ function PanelContent({ ctx, panel, panelMenu, onPanelChange }: PanelProps) {
   }))
 
   /** POST 一个流水线动作，结束后立即刷新面板。 */
-  const runAction = useCallback(async (kind: 'analyze' | 'fix' | 'publish' | 'publish-confirm', id: number, fields = {}) => {
-    setBusy({ id, kind })
+  const runAction = useCallback(async (kind: ActionKind, issue: Issue, fields = {}) => {
+    const key = `${issue.id}:${issue.projectId ?? 'default'}`
+    setBusy(current => ({ ...current, [key]: kind }))
+    setActionErrors(current => ({ ...current, [key]: '' }))
     let actionError = ''
     try {
       const route = kind === 'analyze' ? '/dsh-spec-robot/analyze' : kind === 'fix' ? '/dsh-spec-robot/fix' : '/dsh-spec-robot/publish'
       const response = await fetch(route, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        // 只有「确认并发布（部分验证）」才发送 confirm:true；verified 的重试发布只发 {id}。
-        body: JSON.stringify(kind === 'publish-confirm' ? { id, confirm: true } : { id, ...fields }),
+        body: JSON.stringify(actionBody(kind, issue, fields)),
       })
       const result = await response.json() as { ok?: boolean; message?: string; needsConfirm?: boolean }
       if (result.ok !== true) {
@@ -717,10 +721,13 @@ function PanelContent({ ctx, panel, panelMenu, onPanelChange }: PanelProps) {
     } catch (cause) {
       actionError = cause instanceof Error ? cause.message : String(cause)
     } finally {
-      // 动作错误必须在随后的面板刷新成功后仍然可见（load 成功默认会清空 error）。
-      setError(actionError)
-      await load(actionError.length > 0)
-      setBusy(null)
+      if (actionError) setActionErrors(current => ({ ...current, [key]: actionError }))
+      await load()
+      setBusy(current => {
+        const next = { ...current }
+        delete next[key]
+        return next
+      })
     }
     return actionError
   }, [load])
@@ -732,6 +739,25 @@ function PanelContent({ ctx, panel, panelMenu, onPanelChange }: PanelProps) {
     : analysisReady.has(p.id) ? undefined
     : !p.autoFix?.repoUrl && !p.autoFix?.localPath ? '请先在项目管理中配置代码仓库，再手动分析。'
     : '手动分析暂不可用，请检查插件版本和项目配置。']))
+
+  function taskContent(issue: Issue, nested = false) {
+    const project = issue.projectId ?? 'default'
+    const key = `${issue.id}:${project}`
+    return <TaskContent key={`${key}:${issue.pipeline?.analysisId ?? ''}`} issue={issue} nested={nested}
+      projectName={issue.projectId === null ? '待分配' : projectNames.get(project) ?? (issue.projectId || '默认项目')}
+      autofixReady={issueReady(ready, issue.projectId)}
+      analysisReady={issueReady(analysisReady, issue.projectId)}
+      analysisHint={issue.projectId === null ? undefined : hints.get(project)}
+      assignment={issue.projectId === null && (board?.botRoutes && !issue.pipeline
+        ? <AssignProject issue={issue} options={targets} onAssigned={onAssigned} />
+        : <Muted>无法分配此问题，请核对流水线状态和插件版本。</Muted>)}
+      busyKind={busy[key] ?? null} actionError={actionErrors[key]}
+      onAnalyze={() => { void runAction('analyze', issue) }}
+      onReview={({ kind, ...fields }) => runAction(kind, issue, fields)}
+      onPublish={() => { void runAction('publish', issue) }}
+      onPublishConfirm={() => { void runAction('publish-confirm', issue) }}
+    />
+  }
 
   return (
     <div style={{ ...colors, height: '100%', display: 'flex', flexDirection: 'column', padding: '14px 20px 0' }}>
@@ -801,24 +827,23 @@ function PanelContent({ ctx, panel, panelMenu, onPanelChange }: PanelProps) {
           </Empty>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {issues.map((issue) => (
-              <IssueCard
-                key={`${issue.id}:${issue.pipeline?.analysisId ?? ''}`}
-                issue={issue}
-                projectName={issue.projectId === null ? '待分配' : projectNames.get(issue.projectId ?? 'default') ?? (issue.projectId || '默认项目')}
-                autofixReady={issueReady(ready, issue.projectId)}
-                analysisReady={issueReady(analysisReady, issue.projectId)}
-                analysisHint={issue.projectId === null ? undefined : hints.get(issue.projectId ?? 'default')}
-                assignment={issue.projectId === null && (board.botRoutes && !issue.pipeline
-                  ? <AssignProject issue={issue} options={targets} onAssigned={onAssigned} />
-                  : <Muted>无法分配此问题，请核对流水线状态和插件版本。</Muted>)}
-                busyKind={busy?.id === issue.id ? busy.kind : null}
-                onAnalyze={(id) => { void runAction('analyze', id) }}
-                onReview={({ kind, ...fields }) => runAction(kind, issue.id, fields)}
-                onPublish={(id) => { void runAction('publish', id) }}
-                onPublishConfirm={(id) => { void runAction('publish-confirm', id) }}
-              />
-            ))}
+            {issues.map(issue => {
+              const { tasks, ...shared } = issue
+              if (!tasks) return taskContent(issue)
+              const names = tasks.map(task => projectNames.get(task.projectId) ?? task.projectId)
+              const failed = tasks.filter(task => actionErrors[`${issue.id}:${task.projectId}`] ||
+                ['failed', 'fix_failed', 'verify_failed'].includes(task.pipeline?.status ?? '')).length
+              const content = tasks.map(task => taskContent({ ...shared, ...task }, true))
+              return <IssueCard key={issue.id} issue={issue} label={names.join('、')}>
+                {tasks.length === 1 ? content : <details>
+                  <summary style={{ cursor: 'pointer', color: INK }}>
+                    项目任务 · 已完成 {tasks.filter(task => task.status === 'done').length}/{tasks.length}
+                    {failed > 0 && <Tag color="error" style={{ marginInlineStart: 8 }}>失败 {failed}</Tag>}
+                  </summary>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12, marginTop: 8 }}>{content}</div>
+                </details>}
+              </IssueCard>
+            })}
           </div>
         )}
       </div>

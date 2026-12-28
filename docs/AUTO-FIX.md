@@ -33,7 +33,9 @@
 | `partial`（部分验证） | 存在人工检查项或未验证项，或未配置测试命令 | 不自动发布；面板显示「确认并发布」，点击后才发布 |
 | `failed`（验证失败） | 测试命令失败/超时、任一验收标准失败、验证报告缺失或非法、会话失败/超时、验证会话修改工作区等 | 不发布；问题保持未发布状态，可重新修复 |
 
-发布是指**把修复分支 `fix/issue-N` 推到远端，并按 `prMode` 生成结果**：
+多项目问题使用同一编号。`spec_robot_issues` 的 `list` 列出各任务项目 ID，`update` 与 `spec_robot_autofix` 必须带目标 `projectId`，报告按阶段和绑定会话定位。单个项目发布不会完成其他任务。
+
+发布是指**把修复分支 `fix/issue-N`（多任务为 `fix/issue-N-项目ID`）推到远端，并按 `prMode` 生成结果**：
 
 - `api`：调用 GitHub REST API 创建 **draft PR**（同分支已有 open PR 时复用）；
 - `compare-link`：只推送分支并生成 GitHub compare 链接，PR 由人工创建；

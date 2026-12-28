@@ -113,8 +113,13 @@ export function filterBoard(all: readonly Issue[], source: string, status: Issue
   const issues: Issue[] = []
   let unassigned = 0
   for (let i = all.length - 1; i >= 0; i--) {
-    const issue = all[i]
+    let issue = all[i]
     if (source && source !== platformKey(issue.platform)) continue
+    if (projectId && issue.tasks) {
+      const task = issue.tasks.find(item => item.projectId === projectId)
+      if (!task) continue
+      issue = { ...issue, projectId, tasks: [task], status: task.status }
+    }
     const matchesStatus = status === 'all' || issue.status === status
     if (matchesStatus && issue.projectId === null) unassigned++
     if (projectId && projectId !== (issue.projectId === null ? UNASSIGNED : issue.projectId ?? 'default')) continue
@@ -139,6 +144,16 @@ export function feedbackForDisplay(issue: Pick<Issue, 'sourceText' | 'summary'>)
 export type ReviewAction =
   | { kind: 'fix'; analysisId: string; confirmAssumptions?: true }
   | { kind: 'analyze'; analysisId: string; clarification: string }
+
+export type ActionKind = 'analyze' | 'fix' | 'publish' | 'publish-confirm'
+
+/** 禁止从父项的兼容字段推断操作目标，必须传入任务投影或单项目问题。 */
+export function actionBody(kind: ActionKind, issue: Pick<Issue, 'id' | 'projectId' | 'tasks'>, fields = {}) {
+  if (issue.tasks || issue.projectId === null) throw new Error('请先选择项目任务。')
+  const target = issue.projectId === undefined ? { id: issue.id } : { id: issue.id, projectId: issue.projectId }
+  if (kind === 'publish-confirm') return { ...target, confirm: true }
+  return kind === 'publish' ? target : { ...fields, ...target }
+}
 
 /** 明确区分普通修复、确认假设、补充分析，永不发送发布确认字段。 */
 export function reviewAction(pipeline: IssuePipeline, choice: 'fix' | 'confirm' | 'clarify', draft = ''): ReviewAction | null {

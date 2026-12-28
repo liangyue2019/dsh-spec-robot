@@ -174,7 +174,7 @@ export default function ProjectEditor({ project, bots, botError, state, busy, en
         <Input.TextArea aria-label="项目说明" disabled={busy} value={draft.description} maxLength={500}
           autoSize={{ minRows: 2, maxRows: 4 }} placeholder="描述项目用途、功能和特有术语，最多 500 字"
           onChange={e => { cancelGeneration(); setDraft({ ...draft, description: e.target.value }) }} />
-        <span style={muted}>{!hasSource && '请先在下方填写仓库地址或本地路径。'}生成时会向问题分类模型发送基线 README 摘选。保存后，智能归属会向该模型发送项目说明和反馈正文。请勿包含凭据或敏感信息。</span>
+        <span style={muted}>{!hasSource && '请先在下方填写仓库地址或本地路径。'}生成时会向问题分类模型发送基线 README 摘选。保存后，智能归属会向该模型发送项目说明和反馈正文，以及候选项目的名称和标识。请勿包含凭据或敏感信息。</span>
         {generationStatus && <span role="status" style={{ ...muted, color: generationStatus.state === 'error' ? token.colorErrorText : token.colorTextSecondary }}>{generationStatus.message}</span>}
       </div>
       {!project?.archived && <div style={field}>关联机器人
@@ -183,7 +183,7 @@ export default function ProjectEditor({ project, bots, botError, state, busy, en
           options={bots?.map(b => ({ value: b.id, label: b.name === platformLabel(b.platform) ? b.name : `${platformLabel(b.platform)} · ${b.name}` }))}
           value={draft.botIds ?? (project && bots ? relatedBots(state, bots, project.id) : [])}
           onChange={botIds => setDraft({ ...draft, botIds })} />
-        <span style={muted}>多项目机器人在没有匹配的群规则、默认项或明确标识时，按已保存的项目说明判断归属。把握不足则待分配。取消关联也会从默认项和群范围中移除此项目。</span>
+        <span style={muted}>未指定标识且有多个候选时，机器人可在允许范围内将同一问题分给一个或多个项目。请在说明中写清项目负责的模块与分工。取消关联也会从默认项和群范围中移除此项目。</span>
       </div>}
       <div style={row}><strong>代码仓库</strong>
         <Button size="small" disabled={busy || !hasSource} loading={probe?.state === 'running'} onClick={checkRepo}>检测仓库</Button>

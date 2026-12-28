@@ -1,4 +1,4 @@
-import type { Issue, Project } from './types'
+import type { Issue, IssueStatus, Project, ProjectTask } from './types'
 
 export const DEFAULT_ID = 'dsh-spec-robot-issues'
 export const LEGACY_ICONS = ['🐞', '📋', '📊', '🤖', '🛒', '🧰', '💡', '🚀', '🔧', '📱', '🎯', '📦']
@@ -145,7 +145,22 @@ export function createdProjectId(before: Project[], after: Project[], name: stri
   return matches[0].id
 }
 
+/** 仅对面板可见任务汇总；完成的任务不阻塞其余任务进入待审核。 */
+function visibleStatus(tasks: ProjectTask[]): IssueStatus {
+  if (tasks.every(task => task.status === 'done')) return 'done'
+  if (tasks.every(task => task.status === 'open')) return 'open'
+  if (tasks.every(task => task.status === 'review' || task.status === 'done')) return 'review'
+  return 'doing'
+}
+
 export function panelIssues(panel: Panel, issues: Issue[]) {
   const ids = panel.projectIds && new Set(panel.projectIds)
-  return issues.filter(issue => issue.projectId === null ? panel.includeUnassigned : !ids || ids.has(issue.projectId ?? 'default'))
+  return issues.flatMap(issue => {
+    if (issue.tasks) {
+      const tasks = ids ? issue.tasks.filter(task => ids.has(task.projectId)) : issue.tasks
+      return tasks.length ? [{ ...issue, projectId: tasks[0].projectId, tasks, status: visibleStatus(tasks) }] : []
+    }
+    const visible = issue.projectId === null ? panel.includeUnassigned : !ids || ids.has(issue.projectId ?? 'default')
+    return visible ? [issue] : []
+  })
 }

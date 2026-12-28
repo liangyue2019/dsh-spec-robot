@@ -67,19 +67,20 @@ test('013 候选范围先于标识、唯一项目和默认项；不匹配不回�
   assert.equal(routeIssue(projects, { ...route, projectIds: [], groups: [] }, inbound).projectId, null)
 })
 
-test('014 只给没有适用规则的歧义消息快照说明，路由优先且不附带仓库资料', () => {
-  const projects = [{ id: 'a', key: 'A', description: '订单', autoFix: {} }, { id: 'b', description: '报表' }, { id: 'c', description: '其他' }]
+test('017 群规则限定智能候选，默认仅作回退，快照不附带仓库资料', () => {
+  const projects = [{ id: 'a', name: '商城', key: 'A', description: '订单', autoFix: {} }, { id: 'b', name: '图表', description: '报表' }, { id: 'c', description: '其他' }]
   const route = { projectIds: ['b', 'a'], defaultProjectId: null, groups: [{ groupId: 'g', projectIds: ['a', 'b'] }] }
   const pick = (text, target = 'other') => routeIssue(projects, route, { kind: 'group', text, target })
   const snapshot = pick('订单异常')
-  assert.equal(pick('订单异常', 'g').candidates, undefined)
+  assert.deepEqual(pick('订单异常', 'g').candidates.map(p => p.id), ['a', 'b'])
   assert.equal(pick('#BAD 登录失败').candidates, undefined)
   assert.equal(pick('#A 登录失败').candidates, undefined)
   assert.equal(pick('').candidates, undefined)
   route.defaultProjectId = 'a'
-  assert.equal(pick('报表异常').candidates, undefined)
+  assert.deepEqual(pick('报表异常').candidates, snapshot.candidates)
+  assert.equal(pick('报表异常').projectId, 'a')
   projects[0].description = '新说明'
-  assert.deepEqual(snapshot.candidates, [{ id: 'b', description: '报表' }, { id: 'a', description: '订单' }])
+  assert.deepEqual(snapshot.candidates, [{ id: 'b', name: '图表', key: '', description: '报表' }, { id: 'a', name: '商城', key: 'A', description: '订单' }])
 })
 
 test('项目在入队时确定，改绑不影响已收到的消息', async () => {

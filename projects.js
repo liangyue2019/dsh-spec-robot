@@ -26,6 +26,12 @@ export function withProjects(board) {
   }
   for (const issue of board.issues) {
     if (issue.projectId === undefined) issue.projectId = DEFAULT_PROJECT
+    if (issue.tasks !== undefined) {
+      const tasks = issue.tasks
+      if (!Array.isArray(tasks) || tasks.length < 2 || issue.projectId !== tasks[0]?.projectId || issue.pipeline
+        || tasks.some(t => !t || !projects.some(p => p.id === t.projectId) || !['open', 'doing', 'review', 'done'].includes(t.status))
+        || new Set(tasks.map(t => t.projectId)).size !== tasks.length) throw new Error('问题项目任务损坏')
+    }
   }
   return board
 }

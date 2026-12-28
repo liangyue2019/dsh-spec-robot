@@ -85,8 +85,18 @@ export interface IssueQuote {
   messageType?: number
 }
 
+export interface ProjectTask {
+  projectId: string
+  assignment: string
+  status: IssueStatus
+  pipeline?: IssuePipeline
+  updatedAt?: number
+}
+
 export interface Issue {
   projectId?: string | null
+  assignment?: string
+  tasks?: ProjectTask[]
   routingReason?: string
   routingSource?: 'description'
   id: number

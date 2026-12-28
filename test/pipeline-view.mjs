@@ -44,6 +44,16 @@ check('011 项目筛选先于状态计数；清除项目保留来源与状态，
   assert.deepEqual(filterBoard(issues, 'qq', 'done', '').issues, [issues[1], issues[0]])
 })
 
+check('017 操作载荷按具体项目定位，确认发布不影响普通提交与旧记录', () => {
+  const target = { id: 11, projectId: 'backend' }
+  assert.deepEqual(view.actionBody('analyze', target), target)
+  assert.deepEqual(view.actionBody('fix', target, { analysisId: 'x', confirmAssumptions: true }), { ...target, analysisId: 'x', confirmAssumptions: true })
+  assert.deepEqual(view.actionBody('publish', target), target)
+  assert.deepEqual(view.actionBody('publish-confirm', target), { ...target, confirm: true })
+  assert.deepEqual(view.actionBody('analyze', { id: 3 }), { id: 3 })
+  assert.throws(() => view.actionBody('analyze', { id: 11, projectId: 'frontend', tasks: [target] }))
+})
+
 check('013 待分配独立于默认项目，按当前来源和状态统计，切换项目不重置其他条件', () => {
   const rows = [
     { id: 1, platform: 'qq', status: 'open' },

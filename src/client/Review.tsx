@@ -36,7 +36,8 @@ export function SourceInfo({ issue }: { issue: Issue }) {
   )
 }
 
-export function ReviewDialog({ pipeline, id, onCancel, onSubmit, allowAnalyze, busy, error }: {
+export function ReviewDialog({ pipeline, id, projectName, onCancel, onSubmit, allowAnalyze, busy, error }: {
+  projectName: string
   busy: boolean; error: string
   pipeline: IssuePipeline; id: number; onCancel: () => void; onSubmit: (action: ReviewAction) => void; allowAnalyze: boolean
 }) {
@@ -46,7 +47,7 @@ export function ReviewDialog({ pipeline, id, onCancel, onSubmit, allowAnalyze, b
   const assumptions = reviewItems(pipeline.spec?.assumptions)
   const action = reviewAction(pipeline, editing ? 'clarify' : 'confirm', draft)
   return (
-    <Modal open centered title={`#${id} · ${editing ? '补充信息' : '确认修复方案'}`} onCancel={onCancel}
+    <Modal open centered title={<span style={{ overflowWrap: 'anywhere' }}>#{id} · {projectName} · {editing ? '补充信息' : '确认修复方案'}</span>} onCancel={onCancel}
       closable={!busy} maskClosable={!busy} keyboard={!busy}
       styles={{ body: { maxHeight: '55vh', overflowY: 'auto', overflowWrap: 'anywhere' } }}
       footer={<Space wrap>
