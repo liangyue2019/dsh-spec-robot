@@ -138,6 +138,7 @@ QQBOT_CLIENT_SECRET=你的AppSecret
 | --- | --- | --- |
 | `autoFix.enabled` | `false` | 本机总开关与项目开关均须开启；启用项目时至少配置一个来源 |
 | `autoFix.localPath` | `''` | 项目本机 Git 根目录绝对路径；优先于远程，仅读取提交，不使用未提交文件 |
+| `autoFix.codePath` | `''` | 项目代码保存父目录，留空沿用 `$DSH_HOME/dsh-spec-robot/autofix`。使用本机绝对目录，避开源仓库、盘符根目录和链接。缓存及工作区按项目隔离，新一轮分析时才创建。检测仓库不检查该目录的写权限。 |
 | `autoFix.testTimeoutSec` | `600` | 项目测试命令超时（1–3600 秒，整数） |
 | `autoFix.autoAnalyze` | `all` | 新问题自动分析规则：`all` / `high-bug` / `off` |
 | `autoFix.sddMode` | `auto` | 目标仓库 Spec Kit 文档兼容：`auto`=工作区存在 `.specify/` 才启用；`off`=关闭（不读/不写/不要求 SDD 文档）；`on`=强制启用但不会自动创建 `.specify/`。模式在每次分析开始时快照，修改只影响之后开始的新分析 |

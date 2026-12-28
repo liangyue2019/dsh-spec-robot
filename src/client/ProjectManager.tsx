@@ -83,6 +83,7 @@ export default function ProjectManager({ projects, botProjects, botRoutes, known
           onClick={() => void save({ action: p.archived ? 'restore' : 'archive', id: p.id })}>{p.archived ? '恢复' : '归档'}</Button>}
         <div style={{ width: '100%', color: token.colorTextSecondary, fontSize: 12, overflowWrap: 'anywhere' }}>
           {p.inherited && '沿用旧配置 · '}{!compatible ? '无法读取仓库配置' : source ? `${source} · ${p.autoFix.baseBranch || '默认分支'}` : '未设置代码仓库'}
+          {compatible && <div>代码保存路径：{p.autoFix.codePath || '插件默认目录'}</div>}
           {bots && compatible && <div>关联机器人：{relatedBots(state, bots, p.id).length} 台</div>}
         </div>
       </div>

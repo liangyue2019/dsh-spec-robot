@@ -29,6 +29,23 @@ function fixture(issues = [{ id: 1 }]) {
 
 const rule = (projectIds, defaultProjectId = null, groups = []) => ({ projectIds, defaultProjectId, groups })
 
+test('015 代码保存路径独立于本地来源，可回读、兼容旧客户端、省略保留、显式清空', async () => {
+  const { call } = fixture()
+  const codePath = resolve('output with spaces')
+  const { projects: [, project] } = await call({ action: 'create', name: '路径', autoFix: { localPath, codePath } })
+  assert.equal(project.autoFix.codePath, codePath)
+  const edit = { action: 'edit', id: project.id, name: '路径', autoFix: { localPath } }
+  await call(edit)
+  assert.equal((await call()).projects[1].autoFix.codePath, codePath)
+  for (const invalid of ['relative', localPath, resolve(localPath, 'nested'), resolve('package.json'), 123]) {
+    await call({ ...edit, autoFix: { localPath, codePath: invalid } }, 400)
+  }
+  await call({ ...edit, autoFix: { localPath: resolve(codePath, 'dsh-spec-robot'), codePath } }, 400)
+  assert.equal((await call()).projects[1].autoFix.codePath, codePath)
+  await call({ ...edit, autoFix: { localPath, codePath: '' } })
+  assert.equal((await call()).projects[1].autoFix.codePath, '')
+})
+
 test('013 单绑定和隐式默认保留；显式路由可清空，不被旧 bind 覆盖', async () => {
   const { read, call } = fixture()
   const { projects: [, { id }] } = await call({ action: 'create', name: 'A' })
@@ -129,7 +146,7 @@ test('编辑、重读、旧改名、归档和总开关均不串用或覆盖项�
     autoFix: { ...autoFix, mirrorDir: 'ignored', maxConcurrent: 100 } })
   assert.equal(project.key, 'B2-B')
   assert.equal(project.ready, true)
-  assert.deepEqual(project.autoFix, autoFix)
+  assert.deepEqual(project.autoFix, { ...autoFix, codePath: '' })
   assert.deepEqual(read().projects[1].autoFix, autoFix)
   const id = project.id
   await call({ action: 'edit', id, name: '后台', key: 'B2-B', description: '管理系统', autoFix })

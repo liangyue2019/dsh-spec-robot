@@ -44,6 +44,7 @@ export default function ProjectEditor({ project, bots, botError, state, busy, en
   const fix = draft.autoFix
   const repoUrl = fix.repoUrl.trim(), localPath = fix.localPath.trim()
   const hasSource = Boolean(repoUrl || localPath)
+  const supportsCodePath = state.projects.some(p => typeof p.autoFix?.codePath === 'string')
   const pattern = fix.deployRef === 'tag-pattern'
   const invalidTimeout = !Number.isInteger(fix.testTimeoutSec) || fix.testTimeoutSec < 1 || fix.testTimeoutSec > 3600
   const invalid = !draft.name.trim() ? '请输入项目名称。'
@@ -162,9 +163,13 @@ export default function ProjectEditor({ project, bots, botError, state, busy, en
       </div>
       <label style={field}>远程仓库地址<Input disabled={busy} value={fix.repoUrl} autoComplete="off" placeholder="SSH 或 HTTPS 地址，不含凭据"
         onChange={e => update({ repoUrl: e.target.value }, true)} /></label>
-      <label style={field}>本地仓库路径<Input disabled={busy} value={fix.localPath} placeholder="可选，填写 Git 仓库的绝对路径"
+      <label style={field}>本地仓库路径（来源）<Input disabled={busy} value={fix.localPath} placeholder="可选，填写 Git 仓库的绝对路径"
         onChange={e => update({ localPath: e.target.value }, true)} /></label>
       <div style={muted}>优先克隆本地已提交代码，不直接修改原目录。同时填写时，本地 origin 须与远程仓库一致。两项都留空则仅收集问题。</div>
+      <label style={field}>代码保存路径<Input disabled={busy || !supportsCodePath} allowClear value={fix.codePath ?? ''}
+        placeholder="留空使用插件默认目录，例如可填 D:\RobotCode"
+        onChange={e => update({ codePath: e.target.value })} /></label>
+      <div style={muted}>{supportsCodePath ? '请填本机绝对目录，不要选源仓库。缓存和修复工作区写入其下的 dsh-spec-robot 文件夹。清空并保存恢复默认；仅影响新分析，已有任务继续使用原目录。' : '当前插件尚不支持代码保存路径，请重载插件并刷新页面。'}</div>
       <div style={pair}>
         <label style={field}>基线分支<Input disabled={busy} value={fix.baseBranch} placeholder="留空使用仓库默认分支"
           onChange={e => update({ baseBranch: e.target.value }, true)} /></label>

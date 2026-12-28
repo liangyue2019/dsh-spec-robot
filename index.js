@@ -25,7 +25,7 @@ import { fileURLToPath } from 'node:url'
 import Schema from '@deepseek-ai/schemastery'
 import { createChannelRouter, routeIssue } from './channels.js'
 import { createBotStore, readBody, RequestError } from './bots.js'
-import { DEFAULT_PROJECT, effectiveRoute, projectHandler, projectView, validateSource, withProjects } from './projects.js'
+import { checkCodeDirectory, checkCodeSource, DEFAULT_PROJECT, effectiveRoute, projectHandler, projectView, validateSource, withProjects } from './projects.js'
 import { readProjectReadme, ReadmeError } from './readme.js'
 import { createDiagnostics, renderDiagnostics } from './diagnostics.js'
 import { createWecomAdapter } from './wecom.js'
@@ -1996,7 +1996,8 @@ export function apply(ctx, rawConfig) {
 
   /** 流水线本地根目录：缓存仓库 + 每个问题的只读工作区。 */
   function autofixRoot() {
-    return resolveDataPaths().autofix
+    const path = execution().codePath
+    return path ? join(path, DATA_DIR_NAME) : resolveDataPaths().autofix
   }
 
   /** 正在发布（或验证收尾+自动发布）的问题编号：期间拒绝重新分析/修复/重复发布。 */
@@ -2611,6 +2612,16 @@ export function apply(ctx, rawConfig) {
       return { ok: false, message: `问题 #${id} 当前状态不允许重新分析` }
     }
     const preparedPath = join(autofixRoot(), 'worktrees', repoSlug(), `issue-${id}`)
+    const cachePath = join(autofixRoot(), 'repos', repoSlug())
+    if (execution().codePath) {
+      try {
+        checkCodeSource(execution())
+        checkCodeDirectory(preparedPath)
+        checkCodeDirectory(join(cachePath, '.git'))
+      } catch (error) {
+        return { ok: false, message: error.message }
+      }
+    }
     const reuseWorktree = existsSync(join(preparedPath, '.git'))
     if (!beginIssueOperation(id, 'analyze')) {
       return { ok: false, message: `问题 #${id} 正在处理中，不能同时重新分析` }
@@ -2618,6 +2629,13 @@ export function apply(ctx, rawConfig) {
     try {
     if (reuseWorktree) {
       try {
+        if (execution().codePath) {
+          // 清理前确认它确为本项目缓存注册的链接工作树，而非用户已有的独立仓库。
+          const common = (await runGit(['rev-parse', '--path-format=absolute', '--git-common-dir'], preparedPath)).trim()
+          if (!statSync(join(preparedPath, '.git')).isFile() || relative(join(cachePath, '.git'), common) !== '') {
+            return { ok: false, message: '代码保存路径存在不属于本项目的工作区，拒绝清理。' }
+          }
+        }
         // 删除本地修复分支前必须确认远端没有同名修复分支（避免破坏已有分支/PR）。
         // 不能用 `git branch -r --contains <branch>`：未推送的本地分支若还在基准提交上，
         // 会被 origin/main「包含」而误判为已推送。这里直接查询远端 refs/heads/fix/issue-<id>。

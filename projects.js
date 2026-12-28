@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { isAbsolute } from 'node:path'
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
+import { lstatSync, realpathSync } from 'node:fs'
 import { readBody, RequestError } from './bots.js'
 
 export const DEFAULT_PROJECT = 'default'
@@ -159,7 +160,52 @@ export function validateSource(source, { required = true, legacy = false } = {})
   return { repoUrl, localPath, baseBranch, deployRef, tagPattern }
 }
 
-// 白名单构造独立策略；全局并发、工作区和凭据不属于项目。
+// 不在保存项目时创建目录。检查已存在的父级，避免目录链接把缓存引回源仓库。
+export function checkCodeDirectory(path) {
+  for (let dir = path; ; dir = dirname(dir)) {
+    let stat
+    try { stat = lstatSync(dir, { throwIfNoEntry: false }) }
+    catch { throw new RequestError('无法访问代码保存路径，请检查目录和权限。') }
+    if (stat && (!stat.isDirectory() || stat.isSymbolicLink())) {
+      throw new RequestError('代码保存路径必须是普通目录，不能是文件或目录链接。')
+    }
+    if (dirname(dir) === dir) break
+  }
+}
+
+function contains(parent, child) {
+  const rel = relative(parent, child)
+  return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`)
+}
+
+function codeDirectory(value, localPath) {
+  const path = text(value, '代码保存路径')
+  if (!path) return ''
+  if (!isAbsolute(path) || (process.platform === 'win32' && !/^[a-z]:[\\/]/i.test(path))) {
+    throw new RequestError('代码保存路径请填写本机绝对目录。')
+  }
+  const normalized = resolve(path)
+  if (normalized === parse(normalized).root || /[\r\n]/.test(path)) throw new RequestError('请选择磁盘根目录以外的代码保存目录。')
+  if (localPath) {
+    if (contains(localPath, normalized) || contains(join(normalized, 'dsh-spec-robot'), localPath)) {
+      throw new RequestError('代码保存目录与本地源仓库重叠，请选择其他目录。')
+    }
+  }
+  return normalized
+}
+
+export function checkCodeSource({ localPath, codePath }) {
+  if (!codePath || !localPath) return
+  let actual
+  try { actual = realpathSync(localPath) }
+  catch (error) {
+    if (error.code === 'ENOENT') return
+    throw new RequestError('无法确认本地源仓库位置，请检查路径和权限。')
+  }
+  codeDirectory(codePath, actual)
+}
+
+// 白名单构造独立策略；全局并发和凭据不属于项目。
 function policy(input = {}, legacy = false) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new RequestError('项目修复配置无效。')
   const { enabled = false, testTimeoutSec = 600 } = input
@@ -167,8 +213,10 @@ function policy(input = {}, legacy = false) {
   if (!Number.isInteger(testTimeoutSec) || testTimeoutSec < 1 || testTimeoutSec > 3600) {
     throw new RequestError('测试超时需为 1–3600 秒的整数。')
   }
+  const source = validateSource(input, { required: enabled, legacy })
+  const codePath = codeDirectory(input.codePath, source.localPath)
   return {
-    enabled, ...validateSource(input, { required: enabled, legacy }),
+    enabled, ...source, ...(codePath ? { codePath } : {}),
     autoAnalyze: choice(input.autoAnalyze, ['all', 'high-bug', 'off'], '自动分析规则'),
     sddMode: choice(input.sddMode, ['auto', 'off', 'on'], 'SDD 模式'),
     testCommand: text(input.testCommand, '测试命令'), testTimeoutSec,
@@ -188,6 +236,7 @@ export function projectView(board, globalAutoFix = {}) {
       if (!(error instanceof RequestError)) throw error
       autoFix = policy()
     }
+    autoFix.codePath ??= '' // 即使未配置也声明支持，旧 Host 不会回传此字段。
     const ready = enabled && !archived && autoFix.enabled
     return { id, name, archived, key, description, autoFix, ready, inherited }
   })
@@ -203,6 +252,11 @@ function details(projects, body, current) {
   const description = text(body.description, '项目说明')
   if (description.length > 500) throw new RequestError('项目说明最多 500 字。')
   const autoFix = policy(body.autoFix)
+  if (body.autoFix?.codePath === undefined && current?.autoFix?.codePath) {
+    autoFix.codePath = codeDirectory(current.autoFix.codePath, autoFix.localPath)
+  }
+  if (autoFix.codePath) checkCodeDirectory(join(autoFix.codePath, 'dsh-spec-robot'))
+  checkCodeSource(autoFix)
   return { name, key, description, autoFix }
 }
 

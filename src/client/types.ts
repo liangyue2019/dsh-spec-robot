@@ -434,6 +434,7 @@ export interface ProjectAutoFix {
   enabled: boolean
   repoUrl: string
   localPath: string
+  codePath?: string
   baseBranch: string
   deployRef: 'latest-tag' | 'latest-commit' | 'tag-pattern'
   tagPattern: string

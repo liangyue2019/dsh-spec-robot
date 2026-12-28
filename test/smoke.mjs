@@ -4822,6 +4822,37 @@ function seedProjectIssues(h, ...projects) {
   writeFileSync(h.issueStorePath, JSON.stringify(board))
 }
 
+check('015 自定义代码目录按项目隔离，改路径不搬旧工作区，清空后恢复默认', async () => {
+  const { resolveDataPaths } = await import('../index.js')
+  const h = createPipelineHarness()
+  try {
+    const codePath = join(h.repo.root, 'code output')
+    const policy = projectPolicy(h.repo.work, { codePath })
+    const a = await saveProject(h, 'A', policy)
+    const b = await saveProject(h, 'B', policy)
+    assert.equal(existsSync(codePath), false)
+    seedProjectIssues(h, a, b)
+    const first = (await runAnalysis(h)).issue.pipeline
+    const second = (await runAnalysis(h, { id: 2 })).issue.pipeline
+    const root = join(codePath, 'dsh-spec-robot')
+    const cache = p => join(gitSync(['rev-parse', '--path-format=absolute', '--git-common-dir'], p.worktree))
+    for (const p of [first, second]) {
+      assert.equal(p.projectConfig.codePath, codePath)
+      assert.ok(p.worktree.startsWith(join(root, 'worktrees')))
+      assert.ok(cache(p).startsWith(join(root, 'repos')))
+    }
+    assert.notEqual(cache(first), cache(second))
+    const reused = (await runAnalysis(h)).issue.pipeline
+    assert.equal(reused.worktree, first.worktree)
+    await saveProject(h, 'A', { ...policy, codePath: '' }, a.id)
+    assert.equal(h.readIssue().pipeline.worktree, first.worktree)
+    const next = (await runAnalysis(h)).issue.pipeline
+    assert.ok(next.worktree.startsWith(resolveDataPaths().autofix))
+    assert.ok(existsSync(join(first.worktree, '.git')))
+    assert.equal(gitSync(['status', '--porcelain'], h.repo.work), '')
+  } finally { h.cleanup() }
+})
+
 check('012 本地仓库检测使用指定来源和分支，不能回落到默认仓库', async () => {
   const h = createPipelineHarness()
   try {
