@@ -96,6 +96,14 @@ const { mkdtempSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, exi
 const { tmpdir } = await import('node:os')
 const { join } = await import('node:path')
 const { execFileSync } = await import('node:child_process')
+// 即使只检查工具注册，apply 也会执行恢复流程。任何夹具都不能读写真实问题库。
+const suiteHome = mkdtempSync(join(tmpdir(), 'spec-robot-suite-'))
+process.env.DSH_HOME = suiteHome
+process.on('exit', () => removeTempDir(suiteHome))
+check('019 未指定问题路径的装配也只使用隔离目录', async () => {
+  const { resolveDataPaths } = await import('../index.js')
+  assert.equal(resolveDataPaths().issues, join(suiteHome, 'dsh-spec-robot', 'issues.json'))
+})
 // 隔离：默认指向一个不存在的 .env，避免测试读到开发者工作区里的真实凭据。
 const MISSING_DOTENV = join(tmpdir(), 'qqbot-no-env', '.env')
 process.env.QQBOT_DOTENV = MISSING_DOTENV
@@ -5182,8 +5190,8 @@ async function withJoint(run) {
       assert.ok(result.ok, result.summary)
       h.idle(who.sessionId)
     }
-    async function analyze() {
-      const started = await post('analyze')
+    async function analyze(viaTool = false) {
+      const started = viaTool ? { body: await h.tools.spec_robot_autofix.execute({ id: 1, action: 'analyze', projectId: 'joint' }, {}) } : await post('analyze')
       assert.ok(started.body.ok, started.body.message)
       const main = await lead('analysis')
       const paths = h.readIssue().tasks.map(t => t.pipeline.worktree)
@@ -5243,6 +5251,8 @@ check('019 联合分析 → 一次确认 → 串行修复 → 独立验证 → �
   await fix(frontend, 0)
   const fixed = await fixing
   assert.ok(fixed.ok, fixed.summary)
+  assert.match(fixed.summary, /任务 0 改为 2/)
+  assert.doesNotMatch(fixed.summary, /分析 agent-/)
   assert.deepEqual(joint().batches, [[api], [web]])
   assert.equal(children.length, 4)
   await finish(main, { summary: '两个项目均已修改' })
@@ -5258,6 +5268,8 @@ check('019 联合分析 → 一次确认 → 串行修复 → 独立验证 → �
   }
   const verified = await verifying
   assert.ok(verified.ok, verified.summary)
+  assert.match(verified.summary, /任务 1 改为 2/)
+  assert.doesNotMatch(verified.summary, /分析 agent-/)
   assert.equal(pushed(), '')
   assert.equal((await post('publish', { runId })).body.ok, false)
   assert.equal((await h.tools.spec_robot_autofix.execute({ action: 'publish', id: 1, projectId: api }, {})).ok, false)
@@ -5272,7 +5284,10 @@ check('019 联合分析 → 一次确认 → 串行修复 → 独立验证 → �
 
 check('019 仅分析项目允许参与规划但阻断整单修复', () => withJoint(async ({ h, web, post, leads, children, analyze, pushed }) => {
   await saveProject(h, 'WEB', projectPolicy('', { repoUrl: h.repoUrl, enabled: false }), web)
-  const runId = await analyze()
+  const runId = await analyze(true)
+  for (const action of ['analyze', 'fix', 'publish']) {
+    assert.equal((await h.tools.spec_robot_autofix.execute({ id: 1, action, projectId: 'joint' }, {})).ok, false)
+  }
   const refused = await post('fix', { runId, confirm: true })
   assert.equal(refused.body.ok, false)
   assert.match(refused.body.message, /WEB/)

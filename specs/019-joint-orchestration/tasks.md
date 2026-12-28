@@ -14,7 +14,7 @@
 - [X] T008 [US3] 在 index.js 按 data-model.md 的 Task.pipeline 汇聚独立验收与跨项目复核，拦截逐项目提前发布，验证完整通过、失败、部分验证与过期结果
 - [X] T009 [P] [US3] 在 src/client/IssuePanel.tsx 展示联合结论、各仓结果和发布限制，验证单项目卡片不退化
 ## Phase 6 Polish
-- [ ] T010 执行回归、类型检查、构建、UX 评审，更新 README.md、docs/STATUS.md 和 dist/client.js；按 specs/019-joint-orchestration/quickstart.md 记录实机验收与限制
+- [X] T010 执行回归、类型检查、构建、UX 评审，更新 README.md、docs/STATUS.md 和 dist/client.js；按 specs/019-joint-orchestration/quickstart.md 记录实机验收与限制
 ## Dependencies & Execution Order
 T001 → T002 → T003 → US1 → US2 → US3 → T010。优先完成联合分析闭环，再开放确认与受控发布。
 ## Parallel Examples

@@ -78,7 +78,8 @@ export function createJoint({ ctx, runtime, loadBoard, saveBoard, issueStorePath
   }
   function output(issue) {
     return safe(JSON.stringify(issue.tasks.map(({ projectId, pipeline: p }) => ({ projectId, status: p.status,
-      summary: p.summary?.slice(0, 2000), spec: p.spec && { desiredBehavior: p.spec.desiredBehavior,
+      summary: (issue.joint.phase === 'analysis' ? p.summary : p.fixSummary)?.slice(0, 2000),
+      implementations: p.fixReport?.implementations, spec: p.spec && { desiredBehavior: p.spec.desiredBehavior,
         acceptanceCriteria: p.spec.acceptanceCriteria, assumptions: p.spec.assumptions, openQuestions: p.spec.openQuestions },
       plan: p.plan && { rootCause: p.plan.rootCause, changeScope: p.plan.changeScope }, fixCommit: p.fixCommit,
       files: p.fixFiles, verification: p.verification && { verdict: p.verification.verdict, criteria: p.verification.criteria },
@@ -270,5 +271,5 @@ export function createJoint({ ctx, runtime, loadBoard, saveBoard, issueStorePath
     }
     if (dirty) saveBoard(board)
   }
-  return { handler, tool, recover }
+  return { handler, tool, recover, analyze: id => request({ id, action: 'analyze' }) }
 }

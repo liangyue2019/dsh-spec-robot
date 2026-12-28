@@ -5700,7 +5700,7 @@ export function apply(ctx, rawConfig) {
         type: 'object',
         properties: {
           action: { type: 'string', enum: ['analyze', 'fix', 'publish'] },
-          projectId: { type: 'string', description: '多项目问题必填，使用 spec_robot_issues list 返回的项目 ID。' },
+          projectId: { type: 'string', description: '多项目首次联合分析使用 joint。已有独立进度使用 spec_robot_issues list 返回的项目 ID。' },
           id: { type: 'integer', description: '问题编号。' },
         },
         required: ['action', 'id'],
@@ -5725,6 +5725,10 @@ export function apply(ctx, rawConfig) {
         const action = str(args?.action)
         try {
           if (action === 'analyze') {
+            if (args.projectId === 'joint') {
+              const result = jointFlow.analyze(id)
+              return { ok: result.ok, summary: result.message }
+            }
             const result = await withTask(args.projectId, () => startAnalysis(id))
             return { ok: result.ok === true, summary: result.ok ? `已启动分析：版本 ${result.ref}，会话 ${result.sessionId}` : String(result.message ?? '分析启动失败') }
           }
