@@ -268,6 +268,107 @@ function emitWecom(client, msgid, content = '登录报错，页面崩溃', chati
   })
 }
 
+function mockProjectModel(f, respond) {
+  const get = f.ctx.get
+  const llm = { async *stream(options) {
+    const output = respond(options.system, JSON.stringify(options.messages))
+    yield { type: 'text-delta', text: JSON.stringify(output) }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  } }
+  f.ctx.get = service => service === 'llm' ? llm : service === 'agentDefaultModel'
+    ? { currentSelection: () => ({ provider: 'fixture', model: 'offline' }) } : get?.(service)
+  return () => { f.ctx.get = get }
+}
+
+check('014 生成说明只读已提交的基线 README，不落库；拒绝错误请求和不可用模型', () => withChannelFixture(async start => {
+  const f = start({ wecomSecret: 'fixture-document-marker' })
+  const repo = createRepoFixture()
+  try {
+    const endpoint = 'projects/description'
+    const source = { localPath: repo.work, baseBranch: 'main', repoUrl: '' }
+    const previous = await f.projects({ action: 'create', name: '测试项目', description: '原说明' })
+    writeFileSync(join(repo.work, 'README.md'), '# 帐单统计\nfixture-document-marker\n')
+    gitSync(['add', 'README.md'], repo.work)
+    gitSync(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'docs'], repo.work)
+    writeFileSync(join(repo.work, 'README.md'), '未提交草稿')
+    const prompts = []
+    const restore = mockProjectModel(f, (system, prompt) => {
+      prompts.push([system, prompt])
+      return { description: '展示每月账单的统计工具。' }
+    })
+    const result = await f.request(endpoint, source)
+    assert.equal(result.status, 200, result.response.error)
+    assert.deepEqual(result.response, { description: '展示每月账单的统计工具。' })
+    assert.equal(prompts.length, 1)
+    assert.match(prompts[0][0], /项目说明/)
+    assert.match(prompts[0][1], /帐单统计/)
+    assert.doesNotMatch(prompts[0][1], /未提交草稿|fixture-document-marker|export const value/)
+    assert.equal((await f.request(endpoint)).status, 405)
+    const invalid = await f.request(endpoint, { ...source, localPath: 'relative' })
+    assert.equal(invalid.status, 400)
+    assert.ok(invalid.response.error)
+    restore()
+    const unavailable = await f.request(endpoint, source)
+    assert.ok(unavailable.status >= 400 && unavailable.response.error)
+    assert.deepEqual((await f.request('projects')).response.projects, previous.projects)
+    assert.equal(readFileSync(join(repo.work, 'README.md'), 'utf8'), '未提交草稿')
+  } finally { removeTempDir(repo.root) }
+}))
+
+check('014 无路由按已绑定说明智能归属；异常、低置信、越界回待分配；不覆盖人工规则', () => withWecomPair(async (f, first) => {
+  const create = async (key, description) => (await f.projects({ action: 'create', key, name: key, description })).projects.find(p => p.key === key).id
+  const a = await create('MALL', '商城商品和订单支付')
+  const b = await create('BOOK', '图书借阅和归还提醒')
+  await create('OTHER', '未关联的内部资料')
+  const route = (groups = [], defaultProjectId = null) => f.projects({ action: 'route', botId: first.id, projectIds: [b, a], groups, defaultProjectId })
+  await route()
+  const matches = []
+  const restore = mockProjectModel(f, (system, prompt) => {
+    if (!system.includes('项目匹配')) return { isIssue: true, kind: 'bug', title: '功能报错', summary: '报错', severity: 'high' }
+    matches.push(prompt)
+    if (prompt.includes('服务异常')) throw new Error('模型失败')
+    if (prompt.includes('无效分值')) return { choice: 1, confidence: '0.99' }
+    return { choice: prompt.includes('模型越界') ? 3 : prompt.includes('下单失败') ? 2 : 1,
+      confidence: prompt.includes('无法确定') ? 0.2 : 0.95 }
+  })
+  const send = async (text, expected, smart = false) => {
+    const next = f.replies.length + 1
+    emitWecom(f.clients[0], `event-${next}`, text)
+    await waitFor(() => f.replies.length >= next, `收到回复 ${next}`, 1500)
+    const { issues } = await f.board()
+    assert.equal(issues.length, next)
+    const item = issues.at(-1)
+    assert.equal(item.projectId, expected, text)
+    assert.equal(item.routingSource === 'description', smart)
+    assert.equal(item.pipeline, undefined)
+    assert.doesNotMatch(f.replies.at(-1)[1], /商城商品和订单支付|图书借阅和归还提醒|未关联的内部资料/)
+  }
+  await send('还书提醒报错', b, true)
+  await send('商品下单失败', a, true)
+  await send('登录报错，无法确定', null)
+  await send('模型越界，页面报错', null)
+  await send('服务异常，页面报错', null)
+  await send('无效分值，页面报错', null)
+  assert.equal(matches.length, 6)
+  for (const prompt of matches) {
+    assert.match(prompt, /图书借阅和归还提醒.*商城商品和订单支付/s)
+    assert.ok(!prompt.includes('未关联的内部资料') && !prompt.includes(a) && !prompt.includes(b))
+  }
+  await send('#MALL 还书提醒报错', a)
+  await send('#UNKNOWN 还书提醒报错', null)
+  await route([{ groupId: 'g', projectIds: [a, b] }])
+  await send('还书提醒报错', null)
+  await route([], a)
+  await send('还书提醒报错', a)
+  assert.equal(matches.length, 6)
+  await route()
+  await f.projects({ action: 'edit', id: a, name: 'MALL', key: 'MALL', description: '图书借阅和归还提醒' })
+  await send('还书提醒报错', null)
+  restore()
+  await route()
+  await send('页面崩溃，登录报错', null)
+}))
+
 check('013 两台企微共享项目：群限制优先、标识不越界、默认不跨群、改绑不移动历史', () => withWecomPair(async (f, first, second) => {
   const botIds = [first.id, second.id]
   const create = async key => (await f.projects({ action: 'create', key, name: key, botIds })).projects.find(p => p.key === key).id
@@ -4902,6 +5003,7 @@ check('004 补充分析校验代次和 UTF-16 长度，面板可追溯，原文�
     assert.equal(report.ok, true, report.summary)
     assert.deepEqual([...h.webServer.routes.keys()].sort(), [
       '/dsh-spec-robot/bots', '/dsh-spec-robot/credential-state', '/dsh-spec-robot/projects',
+      '/dsh-spec-robot/projects/description',
       '/dsh-spec-robot/issues', '/dsh-spec-robot/media', '/dsh-spec-robot/autofix/check',
       '/dsh-spec-robot/analyze', '/dsh-spec-robot/fix', '/dsh-spec-robot/publish',
     ].sort())

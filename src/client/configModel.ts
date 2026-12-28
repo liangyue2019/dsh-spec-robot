@@ -21,6 +21,21 @@ export function hasProjectSettings(state: Partial<ProjectState> | null | undefin
 
 type Bindings = Pick<ProjectState, 'botProjects' | 'botRoutes'>
 
+type Source = Pick<Project['autoFix'], 'repoUrl' | 'localPath' | 'baseBranch'>
+
+export function descriptionSource({ repoUrl, localPath, baseBranch }: Source) {
+  return { repoUrl: repoUrl.trim(), localPath: localPath.trim(), baseBranch: baseBranch.trim() }
+}
+
+/** 生成期间可编辑其他字段；只对同一来源、同一原文的最新草稿应用结果。 */
+export function applyDescription<T extends { autoFix: Source; description: string }>(draft: T, source: Source, original: string, value: unknown): T {
+  const description = typeof value === 'string' ? value.trim() : ''
+  const current = descriptionSource(draft.autoFix)
+  if (!description || description.length > 500 || draft.description !== original || current.repoUrl !== source.repoUrl ||
+    current.localPath !== source.localPath || current.baseBranch !== source.baseBranch) return draft
+  return { ...draft, description }
+}
+
 export function hasRouting(state: Partial<Bindings>) {
   return !!state.botRoutes && typeof state.botRoutes === 'object' && !Array.isArray(state.botRoutes)
 }

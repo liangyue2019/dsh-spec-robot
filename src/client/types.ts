@@ -88,6 +88,7 @@ export interface IssueQuote {
 export interface Issue {
   projectId?: string | null
   routingReason?: string
+  routingSource?: 'description'
   id: number
   kind: IssueKind
   severity?: IssueSeverity

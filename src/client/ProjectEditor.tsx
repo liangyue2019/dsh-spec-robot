@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Drawer, Input, InputNumber, Select, Switch, theme } from 'antd'
 import type { Project, ProjectAutoFix, ProjectState } from './types'
-import { drawerInset, relatedBots, type Bot } from './configModel'
+import { applyDescription, descriptionSource, drawerInset, projectReadError, relatedBots, type Bot } from './configModel'
 import { platformLabel } from './pipelineView'
 
 type Draft = Pick<Project, 'name' | 'key' | 'description' | 'autoFix'> & { botIds?: string[] }
@@ -37,7 +37,10 @@ export default function ProjectEditor({ project, bots, botError, state, busy, en
   const [draft, setDraft] = useState(initial)
   const [probe, setProbe] = useState<Probe>()
   const request = useRef<AbortController>()
-  useEffect(() => () => request.current?.abort(), [])
+  const generation = useRef<AbortController>()
+  const [generationStatus, setGenerationStatus] = useState<Probe>()
+  const generating = generationStatus?.state === 'running'
+  useEffect(() => () => { request.current?.abort(); generation.current?.abort() }, [])
   const fix = draft.autoFix
   const repoUrl = fix.repoUrl.trim(), localPath = fix.localPath.trim()
   const hasSource = Boolean(repoUrl || localPath)
@@ -51,7 +54,38 @@ export default function ProjectEditor({ project, bots, botError, state, busy, en
 
   function update(patch: Partial<ProjectAutoFix>, affectsProbe = false) {
     if (affectsProbe) { request.current?.abort(); setProbe(undefined) }
+    if ('repoUrl' in patch || 'localPath' in patch || 'baseBranch' in patch) cancelGeneration()
     setDraft({ ...draft, autoFix: { ...fix, ...patch } })
+  }
+
+  function cancelGeneration() {
+    generation.current?.abort()
+    setGenerationStatus(undefined)
+  }
+
+  async function generate() {
+    if (busy || generating || !hasSource) return
+    if (draft.description.trim() && !window.confirm('生成成功后会替换当前项目说明，继续吗？')) return
+    const source = descriptionSource(fix)
+    const controller = new AbortController()
+    generation.current?.abort()
+    generation.current = controller
+    const { signal } = controller
+    setGenerationStatus({ state: 'running', message: '正在读取 README 并生成说明…' })
+    try {
+      const response = await fetch('/dsh-spec-robot/projects/description', {
+        method: 'POST', signal, mode: 'same-origin', redirect: 'error', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(source),
+      })
+      const data = await response.json().catch(() => null)
+      if (signal.aborted) return
+      if (!response.ok) throw new Error(data?.error || projectReadError(response.status))
+      if (applyDescription(draft, source, draft.description, data?.description) === draft) throw new Error('未生成有效说明，请重试。')
+      setDraft(current => applyDescription(current, source, draft.description, data.description))
+      setGenerationStatus({ state: 'success', message: '已填入草稿，请核对并保存项目。' })
+    } catch (cause) {
+      if (!signal.aborted) setGenerationStatus({ state: 'error', message: cause instanceof Error ? cause.message : '生成失败，请重试。' })
+    }
   }
 
   async function checkRepo() {
@@ -79,7 +113,7 @@ export default function ProjectEditor({ project, bots, botError, state, busy, en
   }
 
   function save() {
-    if (busy || invalid) return
+    if (busy || generating || invalid) return
     const values = { ...draft, name: draft.name.trim(), key: draft.key.trim(), autoFix: { ...fix, repoUrl, localPath } }
     onSave(project ? { action: 'edit', id: project.id, ...values } : { action: 'create', ...values })
   }
@@ -91,7 +125,7 @@ export default function ProjectEditor({ project, bots, botError, state, busy, en
         <span style={muted} role="status">{invalid}</span>
         <div style={{ display: 'flex', gap: 8 }}>
           <Button disabled={busy} onClick={cancel}>取消</Button>
-          <Button type="primary" loading={busy} disabled={!!invalid} onClick={save}>{project ? '保存项目' : '创建项目'}</Button>
+          <Button type="primary" loading={busy} disabled={!!invalid || generating} onClick={save}>{project ? '保存项目' : '创建项目'}</Button>
         </div>
       </div>
     </>}>
@@ -104,15 +138,24 @@ export default function ProjectEditor({ project, bots, botError, state, busy, en
         <label style={field}>项目标识<Input disabled={busy} maxLength={24} value={draft.key}
           placeholder="可选，例如 MALL" onChange={e => setDraft({ ...draft, key: e.target.value.toUpperCase() })} /></label>
       </div>
-      <label style={field}>项目说明<Input.TextArea disabled={busy} value={draft.description} maxLength={500}
-        autoSize={{ minRows: 2, maxRows: 4 }} placeholder="可选，最多 500 字" onChange={e => setDraft({ ...draft, description: e.target.value })} /></label>
+      <div style={field}>
+        <div style={row}><span>项目说明</span>
+          {generating ? <Button size="small" onClick={cancelGeneration}>取消生成</Button>
+            : <Button size="small" disabled={busy || !hasSource} onClick={generate}>从 README 生成</Button>}
+        </div>
+        <Input.TextArea aria-label="项目说明" disabled={busy} value={draft.description} maxLength={500}
+          autoSize={{ minRows: 2, maxRows: 4 }} placeholder="描述项目用途、功能和特有术语，最多 500 字"
+          onChange={e => { cancelGeneration(); setDraft({ ...draft, description: e.target.value }) }} />
+        <span style={muted}>{!hasSource && '请先在下方填写仓库地址或本地路径。'}生成时会向问题分类模型发送基线 README 摘选。保存后，智能归属会向该模型发送项目说明和反馈正文。请勿包含凭据或敏感信息。</span>
+        {generationStatus && <span role="status" style={{ ...muted, color: generationStatus.state === 'error' ? token.colorErrorText : token.colorTextSecondary }}>{generationStatus.message}</span>}
+      </div>
       {!project?.archived && <div style={field}>关联机器人
         <Select mode="multiple" allowClear aria-label="关联机器人" optionFilterProp="label" disabled={busy || !bots?.length}
           placeholder={botError ? '无法读取机器人，原关联将保留' : !bots ? '加载中…' : bots.length ? '选择一台或多台机器人' : '请先接入机器人'}
           options={bots?.map(b => ({ value: b.id, label: b.name === platformLabel(b.platform) ? b.name : `${platformLabel(b.platform)} · ${b.name}` }))}
           value={draft.botIds ?? (project && bots ? relatedBots(state, bots, project.id) : [])}
           onChange={botIds => setDraft({ ...draft, botIds })} />
-        <span style={muted}>保存后仅影响新反馈。关联多个项目且没有唯一匹配或可用默认项时，反馈进入待分配。取消关联也会从默认项和群范围中移除此项目。可在「项目路由」调整。</span>
+        <span style={muted}>多项目机器人在没有匹配的群规则、默认项或明确标识时，按已保存的项目说明判断归属。把握不足则待分配。取消关联也会从默认项和群范围中移除此项目。</span>
       </div>}
       <div style={row}><strong>代码仓库</strong>
         <Button size="small" disabled={busy || !hasSource} loading={probe?.state === 'running'} onClick={checkRepo}>检测仓库</Button>
@@ -145,7 +188,7 @@ export default function ProjectEditor({ project, bots, botError, state, busy, en
           <label style={field}>测试超时（秒）<InputNumber value={fix.testTimeoutSec || null} min={1} max={3600} disabled={busy}
             style={{ width: '100%' }} onChange={value => update({ testTimeoutSec: value ?? 0 })} /></label>
         </div>
-        <div style={muted}>自动分析只读，修复需手动触发。仅填写可信命令；留空时最多部分验证，发布前需人工确认。</div>
+        <div style={muted}>自动分析只读，智能归属的问题需手动分析。修复需手动触发。仅填写可信命令；留空时最多部分验证，发布前需人工确认。</div>
         <div style={field}>发布方式<Select aria-label="发布方式" disabled={busy || !repoUrl} value={fix.prMode} onChange={prMode => update({ prMode })}
           options={[{ value: 'compare-link', label: '推送并生成比对链接' }, { value: 'api', label: 'GitHub API 创建 PR' },
             ...(fix.prMode === 'gh' ? [{ value: 'gh', label: 'gh（旧配置，按比对链接处理）' }] : [])]} /></div>

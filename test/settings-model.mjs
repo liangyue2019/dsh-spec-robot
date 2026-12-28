@@ -21,6 +21,32 @@ const checks = []
 function check(name, fn) { checks.push([name, fn]) }
 const valueOf = (values) => (path) => values[path]
 
+check('014 生成说明仅发送仓库来源和基线，拒绝空白、超长、失效结果', () => {
+  const fix = { repoUrl: ' https://example.org/team/app.git ', localPath: ' ', baseBranch: ' main ', testCommand: 'private' }
+  assert.deepEqual(model.descriptionSource(fix), { repoUrl: 'https://example.org/team/app.git', localPath: '', baseBranch: 'main' })
+  const source = model.descriptionSource(fix)
+  const draft = { autoFix: fix, description: '旧说明', name: '新改名' }
+  assert.deepEqual(model.applyDescription(draft, source, '旧说明', '  自动生成  '), { ...draft, description: '自动生成' })
+  for (const invalid of ['', '   ', null, 0, '字'.repeat(501)]) {
+    assert.equal(model.applyDescription(draft, source, '旧说明', invalid), draft)
+  }
+  assert.equal(model.applyDescription(draft, source, '', '旧请求'), draft)
+  for (const field of ['repoUrl', 'localPath', 'baseBranch']) {
+    assert.equal(model.applyDescription(draft, { ...source, [field]: 'changed' }, '旧说明', '旧请求'), draft)
+  }
+})
+
+check('014 项目编辑、路由与卡片均说明生成和智能归属边界', () => {
+  const ui = name => readFileSync(new URL(`../src/client/${name}.tsx`, import.meta.url), 'utf8')
+  const editor = ui('ProjectEditor')
+  assert.match(editor, /\/dsh-spec-robot\/projects\/description/)
+  assert.match(editor, /向问题分类模型发送基线 README 摘选/)
+  assert.match(editor, /发送项目说明和反馈正文/)
+  assert.match(editor, /confirm\(.*替换/)
+  assert.match(ui('RouteEditor'), /已保存的项目说明/)
+  assert.match(ui('IssuePanel'), /issue\.routingSource === 'description'.*智能归属/)
+})
+
 check('项目接口 405 和旧快照不能当成空仓库配置供编辑', () => {
   assert.match(model.projectReadError(405), /重载/)
   assert.equal(model.projectReadError(403), 'HTTP 403')

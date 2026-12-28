@@ -489,6 +489,7 @@ function IssueCard({ issue, projectName, assignment, autofixReady, busyKind, onA
         <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
           <strong style={{ color: 'var(--spec-robot-number)', fontWeight: 700 }}>#{issue.id}</strong>
           <Tag color={issue.projectId === null ? 'orange' : 'geekblue'} style={{ maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{projectName}</Tag>
+          {issue.routingSource === 'description' && <Tag color="purple">智能归属</Tag>}
           <Tag style={{ maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{sourceLabel(issue)}</Tag>
           <Tag color={kind.color} style={{ marginInlineEnd: 0 }}>{kind.label}</Tag>
           {issue.kind === 'bug' && severity ? (
@@ -530,6 +531,7 @@ function IssueCard({ issue, projectName, assignment, autofixReady, busyKind, onA
           {issue.title}
         </div>
 
+        {issue.routingSource === 'description' && !pipeline && <Muted size={12}>根据项目说明匹配，未自动启动分析。手动分析前请核对所属项目。</Muted>}
         {pipeline?.projectConfig && <Muted size={12}>
           本轮仓库：{pipeline.projectConfig.localPath || pipeline.projectConfig.repoUrl}
           {pipeline.baseBranch && ` · ${pipeline.baseBranch}`}

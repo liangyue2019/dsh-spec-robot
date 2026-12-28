@@ -18,7 +18,14 @@ export function routeIssue(projects, route, message) {
   }
   if (candidates.length === 1) return { projectId: candidates[0] }
   if (candidates.includes(route.defaultProjectId)) return { projectId: route.defaultProjectId }
-  return pending('ambiguous')
+  const result = pending('ambiguous')
+  // 已明确设置群范围时仍走原规则。候选在入队时冻结，模型无法追加项目。
+  if (!group && nonempty(message.text)) {
+    const descriptions = new Map(projects.filter(p => !p.archived).map(p => [p.id, p.description]))
+    const snapshot = candidates.map(id => ({ id, description: descriptions.get(id)?.trim() ?? '' }))
+    if (snapshot.some(p => p.description)) result.candidates = snapshot
+  }
+  return result
 }
 
 // Host 传入已启用、凭据齐全的适配器。每次启动独占一组回调，停用后旧回调永久失效。
@@ -51,6 +58,7 @@ export function createChannelRouter({ adapters, processMessage, resolveProject, 
             const decision = resolveProject(message)
             message.projectId = typeof decision === 'string' ? decision : decision.projectId
             message.routingReason = decision.routingReason
+            message.candidates = decision.candidates
           }
           catch (error) { return onError(adapter, 'project', error) }
         }
