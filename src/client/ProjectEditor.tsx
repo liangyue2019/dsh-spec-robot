@@ -221,21 +221,22 @@ export default function ProjectEditor({ project, bots, botError, state, busy, en
         <strong>启用项目自动修复</strong><Switch aria-label="启用项目自动修复" checked={fix.enabled} disabled={busy} onChange={value => update({ enabled: value })} />
       </div>
       {project?.archived || enabled === false ? <div style={muted}>{project?.archived ? '项目已归档，恢复后才能启动任务。' : '全局自动修复已暂停，请在设置中开启。'}</div> : null}
+      {!fix.enabled && hasSource && !project?.archived && enabled !== false && <div style={muted}>关闭时仍可在问题卡片手动只读分析，不会自动分析、修复或发布。</div>}
       {(fix.enabled || hasSource || invalidTimeout) && <>
         <div style={pair}>
-          <div style={field}>自动分析<Select aria-label="自动分析" value={fix.autoAnalyze} disabled={busy} onChange={autoAnalyze => update({ autoAnalyze })}
+          <div style={field}>自动分析<Select aria-label="自动分析" value={fix.autoAnalyze} disabled={busy || !fix.enabled} onChange={autoAnalyze => update({ autoAnalyze })}
             options={[{ value: 'all', label: '全部新问题' }, { value: 'high-bug', label: '仅高优先级 Bug' }, { value: 'off', label: '仅手动分析' }]} /></div>
           <div style={field}>SDD 模式<Select aria-label="SDD 模式" value={fix.sddMode} disabled={busy} onChange={sddMode => update({ sddMode })}
             options={[{ value: 'auto', label: '自动检测' }, { value: 'on', label: '强制开启' }, { value: 'off', label: '关闭' }]} /></div>
-          <label style={field}>测试命令<Input value={fix.testCommand} disabled={busy} placeholder="例如 pnpm test" onChange={e => update({ testCommand: e.target.value })} /></label>
-          <label style={field}>测试超时（秒）<InputNumber value={fix.testTimeoutSec || null} min={1} max={3600} disabled={busy}
+          <label style={field}>测试命令<Input value={fix.testCommand} disabled={busy || !fix.enabled} placeholder="例如 pnpm test" onChange={e => update({ testCommand: e.target.value })} /></label>
+          <label style={field}>测试超时（秒）<InputNumber value={fix.testTimeoutSec || null} min={1} max={3600} disabled={busy || (!fix.enabled && !invalidTimeout)}
             style={{ width: '100%' }} onChange={value => update({ testTimeoutSec: value ?? 0 })} /></label>
         </div>
-        <div style={muted}>自动分析只读，智能归属的问题需手动分析。修复需手动触发。仅填写可信命令；留空时最多部分验证，发布前需人工确认。</div>
-        <div style={field}>发布方式<Select aria-label="发布方式" disabled={busy || !repoUrl} value={fix.prMode} onChange={prMode => update({ prMode })}
+        {fix.enabled && <div style={muted}>自动分析只读，智能归属的问题需手动分析。修复需手动触发。仅填写可信命令；留空时最多部分验证，发布前需人工确认。</div>}
+        <div style={field}>发布方式<Select aria-label="发布方式" disabled={busy || !fix.enabled || !repoUrl} value={fix.prMode} onChange={prMode => update({ prMode })}
           options={[{ value: 'compare-link', label: '推送并生成比对链接' }, { value: 'api', label: 'GitHub API 创建 PR' },
             ...(fix.prMode === 'gh' ? [{ value: 'gh', label: 'gh（旧配置，按比对链接处理）' }] : [])]} /></div>
-        <div style={muted}>{repoUrl ? '完整验证通过后将自动推送到远程仓库。' : '仅设置本地仓库时可修复和验证，不会发布。'}</div>
+        {fix.enabled && <div style={muted}>{repoUrl ? '完整验证通过后将自动推送到远程仓库。' : '仅设置本地仓库时可修复和验证，不会发布。'}</div>}
       </>}
     </div>
   </Drawer>

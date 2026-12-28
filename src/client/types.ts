@@ -453,6 +453,7 @@ export interface Project {
   description: string
   autoFix: ProjectAutoFix
   ready: boolean
+  analysisReady?: boolean
   inherited: boolean
 }
 

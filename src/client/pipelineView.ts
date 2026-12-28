@@ -432,7 +432,7 @@ export function specChangesForDisplay(pipeline: IssuePipeline | undefined | null
 }
 
 /** 与 Host `canStartAnalysis` 一致的按钮侧分析门禁。 */
-function canAnalyze(pipeline: IssuePipeline | undefined): boolean {
+function canAnalyze(pipeline: IssuePipeline | null | undefined): boolean {
   if (!pipeline) return true
   if (['preparing', 'analyzing', 'fixing', 'verifying'].includes(pipeline.status)) return false
   if (pipeline.prNumber || pipeline.prUrl || pipeline.publishedAt || pipeline.status === 'pr_ready') return false
@@ -440,12 +440,12 @@ function canAnalyze(pipeline: IssuePipeline | undefined): boolean {
 }
 
 /** 012 的 ready 已包含总开关；只有旧 Host 的默认项目可回退到全局 ready。 */
-export function readyProjects(board: Board | null): Set<string> {
+export function readyProjects(board: Board | null, capability: 'ready' | 'analysisReady' = 'ready'): Set<string> {
   const ids = new Set<string>()
   if (!board || board.autofix?.enabled === false) return ids
   if (board.projects?.some(project => typeof project.ready === 'boolean')) {
     for (const project of board.projects) {
-      if (project.ready === true && !project.archived) ids.add(project.id)
+      if ((project[capability] ?? project.ready) === true && !project.archived) ids.add(project.id)
     }
   } else if (board.autofix?.ready === true) {
     ids.add('default')
@@ -466,9 +466,10 @@ export interface PanelActions {
  * - `verify_partial` 需要显式确认，`publish` 与 `confirmPartial` 同时为 true（按钮侧只渲染确认按钮）；
  * - 旧 `fixed`/旧 `analyzed` 缺 spec+plan 时不提供修复/发布，只允许重新分析。
  */
-export function panelActions(pipeline: IssuePipeline | undefined | null, autofixReady: boolean): PanelActions {
+export function panelActions(pipeline: IssuePipeline | undefined | null, autofixReady: boolean, analysisReady = autofixReady): PanelActions {
   const none: PanelActions = { analyze: false, fix: false, publish: false, confirmPartial: false }
-  if (!autofixReady) return none
+  if (!analysisReady) return none
+  if (!autofixReady) return { ...none, analyze: canAnalyze(pipeline) }
   if (!pipeline) return { ...none, analyze: true }
 
   const status = pipeline.status

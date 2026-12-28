@@ -4963,11 +4963,36 @@ check('012 发布仍使用分析时的远程和发布方式，不随编辑转移
   } finally { h.cleanup() }
 })
 
-check('012 全局停用、项目停用与归档均阻断面板及工具，不启动新会话', async () => {
-  for (const mode of ['global', 'project', 'archive']) {
+check('012 人工分配给关闭自动修复的项目后，可手动只读分析但不能修复或发布', async () => {
+  const h = createPipelineHarness()
+  try {
+    h.writeIssue({ ...h.readIssue(), projectId: null, routingReason: 'ambiguous' })
+    const p = await saveProject(h, 'A', projectPolicy(h.repo.work, { enabled: false, autoAnalyze: 'all' }))
+    const result = await h.callRoute('/dsh-spec-robot/projects', { action: 'assign', id: 1, projectId: p.id })
+    assert.equal(result.status, 200)
+    assert.equal(h.controller.sessions.length, 0)
+    assert.equal(h.readIssue().pipeline, undefined)
+    assert.equal(p.ready, false)
+    assert.equal(p.analysisReady, true)
+    const { issue } = await runAnalysis(h)
+    assert.equal(issue.pipeline.projectConfig.projectId, p.id)
+    assert.equal(issue.pipeline.projectConfig.enabled, false)
+    for (const action of ['fix', 'publish']) {
+      assert.equal((await h.callRoute(`/dsh-spec-robot/${action}`, { id: 1 })).status, 400)
+      assert.equal((await h.tools.spec_robot_autofix.execute({ id: 1, action }, {})).ok, false)
+    }
+    assert.equal(h.controller.sessions.length, 1)
+    const retry = await h.callRoute('/dsh-spec-robot/analyze', { id: 1 })
+    assert.equal(retry.status, 200, retry.body.message)
+    assert.equal(h.controller.sessions.length, 2)
+  } finally { h.cleanup() }
+})
+
+check('012 全局停用、无代码来源与归档均阻断面板及工具，不启动新会话', async () => {
+  for (const mode of ['global', 'missing', 'archive']) {
     const h = createPipelineHarness({ enabled: mode !== 'global' })
     try {
-      const project = await saveProject(h, 'A', projectPolicy(h.repo.work, { enabled: mode !== 'project' }))
+      const project = await saveProject(h, 'A', projectPolicy(mode === 'missing' ? '' : h.repo.work, { enabled: mode !== 'missing' }))
       if (mode === 'archive') {
         const archived = await h.callRoute('/dsh-spec-robot/projects', { action: 'archive', id: project.id })
         assert.equal(archived.status, 200)
@@ -4976,6 +5001,7 @@ check('012 全局停用、项目停用与归档均阻断面板及工具，不启
       const before = h.readBoard()
       const board = await (await h.webServer.routes.get('/dsh-spec-robot/issues').resource()).json()
       assert.equal(board.projects.find(p => p.id === project.id).ready, false, mode)
+      assert.equal(board.projects.find(p => p.id === project.id).analysisReady, false, mode)
       const route = await h.callRoute('/dsh-spec-robot/analyze', { id: 1 })
       assert.equal(route.status, 400, mode)
       const tool = await h.tools.spec_robot_autofix.execute({ id: 1, action: 'analyze' }, {})

@@ -73,6 +73,19 @@ check('013 待分配不可执行，手动分配仅列出活动项目，未配置
   assert.deepEqual(view.assignmentOptions(undefined), [])
 })
 
+check('012 手动分析与修复独立：仅分析的项目不出现修复、确认与发布动作', () => {
+  const board = { projects: [{ id: 'a', analysisReady: true, ready: false }], autofix: { enabled: true } }
+  assert.equal(view.readyProjects(board).size, 0)
+  assert.equal(view.readyProjects(board, 'analysisReady').has('a'), true)
+  assert.deepEqual(panelActions(undefined, false, true), { ...ALL_FALSE, analyze: true })
+  assert.deepEqual(panelActions(pipeline({ status: 'analyzed' }), false, true), { ...ALL_FALSE, analyze: true })
+  for (const status of ['analyzing', 'fixing', 'verifying', 'pr_ready']) {
+    assert.deepEqual(panelActions(pipeline({ status }), false, true), ALL_FALSE)
+  }
+  assert.equal(panelActions(pipeline(), false, true).publish, false)
+  assert.equal(view.readyProjects({ ...board, autofix: { enabled: false } }, 'analysisReady').size, 0)
+})
+
 check('012 旧 Host 无项目就绪信息时只允许默认项目沿用全局状态', () => {
   const autofix = { enabled: true, ready: true }
   assert.deepEqual([...view.readyProjects({ autofix })], ['default'])

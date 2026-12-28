@@ -443,11 +443,13 @@ function PipelineBlock({ pipeline, children }: { pipeline: IssuePipeline; childr
 }
 
 /** 一条问题：antd Card。 */
-function IssueCard({ issue, projectName, assignment, autofixReady, busyKind, onAnalyze, onReview, onPublish, onPublishConfirm }: {
+function IssueCard({ issue, projectName, assignment, autofixReady, analysisReady, analysisHint, busyKind, onAnalyze, onReview, onPublish, onPublishConfirm }: {
   issue: Issue
   projectName: string
   assignment?: React.ReactNode
   autofixReady: boolean
+  analysisReady: boolean
+  analysisHint?: string
   busyKind: 'analyze' | 'fix' | 'publish' | 'publish-confirm' | null
   onAnalyze: (id: number) => void
   onReview: (action: ReviewAction) => Promise<string>
@@ -460,7 +462,7 @@ function IssueCard({ issue, projectName, assignment, autofixReady, busyKind, onA
   const pipeline = issue.pipeline
   const media = Array.isArray(issue.media) ? issue.media : []
   // 按钮显隐严格按 pipelineView.panelActions（Host 端仍会再次守门）。
-  const actions = panelActions(pipeline, autofixReady)
+  const actions = panelActions(pipeline, autofixReady, analysisReady)
   const canAnalyze = actions.analyze
   const canFix = actions.fix
   const [reviewing, setReviewing] = useState(false)
@@ -532,6 +534,8 @@ function IssueCard({ issue, projectName, assignment, autofixReady, busyKind, onA
           {issue.title}
         </div>
 
+        {analysisHint && (!pipeline || pipeline.status === 'failed') && <Muted size={12}>{analysisHint}</Muted>}
+        {canAnalyze && !autofixReady && <Muted size={12}>仅手动只读分析。需要修复时，请在项目管理中启用项目自动修复。</Muted>}
         {issue.routingSource === 'description' && !pipeline && <Muted size={12}>根据项目说明匹配，未自动启动分析。手动分析前请核对所属项目。</Muted>}
         {pipeline?.projectConfig && <Muted size={12}>
           本轮仓库：{pipeline.projectConfig.localPath || pipeline.projectConfig.repoUrl}
@@ -722,6 +726,12 @@ function PanelContent({ ctx, panel, panelMenu, onPanelChange }: PanelProps) {
   }, [load])
 
   const ready = readyProjects(board)
+  const analysisReady = readyProjects(board, 'analysisReady')
+  const hints = new Map(projects.map(p => [p.id, p.archived ? '项目已归档，恢复后才能分析。'
+    : board?.autofix?.enabled === false ? '本机流水线已暂停，请在设置 → 自动修复中开启总开关。'
+    : analysisReady.has(p.id) ? undefined
+    : !p.autoFix?.repoUrl && !p.autoFix?.localPath ? '请先在项目管理中配置代码仓库，再手动分析。'
+    : '手动分析暂不可用，请检查插件版本和项目配置。']))
 
   return (
     <div style={{ ...colors, height: '100%', display: 'flex', flexDirection: 'column', padding: '14px 20px 0' }}>
@@ -797,6 +807,8 @@ function PanelContent({ ctx, panel, panelMenu, onPanelChange }: PanelProps) {
                 issue={issue}
                 projectName={issue.projectId === null ? '待分配' : projectNames.get(issue.projectId ?? 'default') ?? (issue.projectId || '默认项目')}
                 autofixReady={issueReady(ready, issue.projectId)}
+                analysisReady={issueReady(analysisReady, issue.projectId)}
+                analysisHint={issue.projectId === null ? undefined : hints.get(issue.projectId ?? 'default')}
                 assignment={issue.projectId === null && (board.botRoutes && !issue.pipeline
                   ? <AssignProject issue={issue} options={targets} onAssigned={onAssigned} />
                   : <Muted>无法分配此问题，请核对流水线状态和插件版本。</Muted>)}

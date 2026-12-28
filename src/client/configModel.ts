@@ -244,8 +244,8 @@ export function projectStatus(project: Project, enabled: boolean) {
   if (project.archived) return '已归档'
   if (!project.autoFix) return '配置不可用'
   if (!project.autoFix?.localPath && !project.autoFix?.repoUrl) return '未配置仓库'
-  if (!project.autoFix.enabled) return '已停用'
   if (!enabled) return '全局暂停'
+  if (!project.autoFix.enabled) return project.analysisReady ? '仅手动分析' : '已停用'
   return project.ready ? '已就绪' : '未就绪'
 }
 

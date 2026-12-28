@@ -190,6 +190,7 @@ check('012 项目修复状态区分暂停、未配置、停用、归档和就绪
   assert.equal(model.projectStatus({ ...project, archived: true }, true), '已归档')
   assert.equal(model.projectStatus({ ...project, autoFix: { enabled: true } }, true), '未配置仓库')
   assert.equal(model.projectStatus({ ...project, autoFix: { repoUrl: 'remote', enabled: false } }, true), '已停用')
+  assert.equal(model.projectStatus({ ...project, ready: false, analysisReady: true, autoFix: { repoUrl: 'remote', enabled: false } }, true), '仅手动分析')
   assert.equal(model.projectStatus({ ...project, ready: false }, true), '未就绪')
 })
 

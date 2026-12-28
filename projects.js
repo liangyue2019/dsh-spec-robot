@@ -237,8 +237,9 @@ export function projectView(board, globalAutoFix = {}) {
       autoFix = policy()
     }
     autoFix.codePath ??= '' // 即使未配置也声明支持，旧 Host 不会回传此字段。
-    const ready = enabled && !archived && autoFix.enabled
-    return { id, name, archived, key, description, autoFix, ready, inherited }
+    const analysisReady = enabled && !archived && Boolean(autoFix.repoUrl || autoFix.localPath)
+    const ready = analysisReady && autoFix.enabled
+    return { id, name, archived, key, description, autoFix, ready, analysisReady, inherited }
   })
   return { projects, botProjects: board.botProjects, botRoutes: board.botRoutes, knownGroups: knownGroups(board.issues), enabled }
 }

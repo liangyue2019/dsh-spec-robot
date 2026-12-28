@@ -1970,7 +1970,7 @@ export function apply(ctx, rawConfig) {
     return projectView(board, config.autoFix).projects.find(p => p.id === issue.projectId)
   }
 
-  async function inProject(id, stage, run) {
+  async function inProject(id, stage, run, automatic = false) {
     const board = loadBoard()
     const issue = board.issues.find(row => row.id === id)
     if (!issue) return { ok: false, message: `没有问题 #${id}` }
@@ -1980,7 +1980,12 @@ export function apply(ctx, rawConfig) {
     }
     const project = projectFor(board, issue)
     if (!config.autoFix.enabled) return { ok: false, message: '自动修复流水线未启用：请先打开本机总开关' }
-    if (!project?.ready) return { ok: false, message: '项目不存在、已归档、未启用自动修复或未配置仓库地址' }
+    if (!project || project.archived) return { ok: false, message: '项目不存在或已归档' }
+    if (!project.analysisReady) return { ok: false, message: '项目未配置有效的代码仓库，请先在项目管理中设置。' }
+    // 排队后可能被停用。只有明确触发的只读分析不要求项目修复开关。
+    if (!project.ready && (stage !== 'analyze' || automatic)) {
+      return { ok: false, message: '项目自动修复已关闭，仅支持手动只读分析。' }
+    }
     const saved = stage === 'analyze' ? undefined : issue.pipeline?.projectConfig
     if (saved && saved.projectId !== issue.projectId) return { ok: false, message: '项目与分析快照不一致，请重新分析' }
     if (stage !== 'analyze' && !saved && issue.projectId !== DEFAULT_PROJECT) {
@@ -2583,7 +2588,7 @@ export function apply(ctx, rawConfig) {
    * @returns {Promise<object>} 结果。
    */
   async function startAnalysis(id, options = {}) {
-    return inProject(id, 'analyze', issue => analyzeProjectIssue(issue, options))
+    return inProject(id, 'analyze', issue => analyzeProjectIssue(issue, options), options.automatic === true)
   }
 
   async function analyzeProjectIssue(issue, options) {
