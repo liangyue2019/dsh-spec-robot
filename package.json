@@ -12,6 +12,9 @@
   },
   "files": [
     "index.js",
+    "joint.js",
+    "jointRuntime.js",
+    "jointModel.js",
     "bots.js",
     "projects.js",
     "readme.js",
@@ -32,7 +35,7 @@
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node --test test/panels.mjs test/readme.mjs test/projects.mjs test/bots.mjs test/channels.mjs test/wecom.mjs test/wecom-media.mjs test/feishu.mjs test/feishu-message.mjs && node test/smoke.mjs && node test/settings-model.mjs && node test/pipeline-model.mjs && node test/pipeline-view.mjs"
+    "test": "node --test test/joint-*.mjs test/panels.mjs test/readme.mjs test/projects.mjs test/bots.mjs test/channels.mjs test/wecom.mjs test/wecom-media.mjs test/feishu.mjs test/feishu-message.mjs && node test/smoke.mjs && node test/settings-model.mjs && node test/pipeline-model.mjs && node test/pipeline-view.mjs"
   },
   "dsh": {
     "bundle": {

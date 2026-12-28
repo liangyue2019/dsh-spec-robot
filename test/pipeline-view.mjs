@@ -30,6 +30,72 @@ import {
 const checks = []
 function check(name, fn) { checks.push([name, fn]) }
 
+function jointFixture(joint) {
+  const projects = ['前端', '后端'].map((name, i) => ({ id: `p${i}`, name, ready: true, analysisReady: true }))
+  const tasks = projects.map(({ id }) => ({ projectId: id, status: 'open' }))
+  const issue = { id: 12, projectId: 'p0', status: 'open', tasks, joint }
+  return { issue, tasks, projects, board: { jointSupported: true, rematchSupported: true, issues: [issue], projects } }
+}
+
+check('019 联合入口按整单判断，不将局部视图、既有进度或单项目误作新联合轮次', () => {
+  const { board, issue, tasks } = jointFixture()
+  const visible = filterBoard([issue], '', 'all', 'p0').issues[0]
+  assert.equal(visible.tasks.length, 1)
+  const model = view.jointView(board, visible.id)
+  assert.deepEqual(model.names, ['前端', '后端'])
+  assert.equal(model.analyze, true)
+  assert.equal(model.fix, false)
+  assert.deepEqual(view.jointBody(model, 'analyze'), { id: 12, action: 'analyze' })
+  assert.equal(view.jointView({ ...board, jointSupported: false }, 12).analyze, false)
+  assert.equal(view.jointView({ ...board, issues: [{ ...issue, tasks: undefined }] }, 12), undefined)
+  tasks[1].status = 'doing'
+  assert.equal(view.jointView(board, 12), undefined)
+  tasks[1].status = 'open'
+  tasks[1].pipeline = { status: 'analyzed' }
+  assert.equal(view.jointView(board, 12), undefined)
+})
+
+check('019 确认绑定当前轮次与全部项目权限；补充重分析不授权修复', () => {
+  const { board, projects, tasks } = jointFixture({ runId: 'now', status: 'planned', phase: 'analysis' })
+  assert.equal(view.jointView(board, 12).fix, false)
+  for (const task of tasks) task.pipeline = { status: 'analyzed', jointRunId: 'now' }
+  const model = view.jointView(board, 12)
+  assert.equal(model.fix, true)
+  assert.deepEqual(view.jointBody(model, 'fix', 'now', ' 弹窗 '), { id: 12, action: 'fix', runId: 'now', confirm: true, clarification: '弹窗' })
+  assert.deepEqual(view.jointBody(model, 'analyze', 'now', ' 弹窗 '), { id: 12, action: 'analyze', runId: 'now', clarification: '弹窗' })
+  assert.throws(() => view.jointBody(model, 'fix', 'past'))
+  assert.throws(() => view.jointBody(model, 'fix'))
+  assert.throws(() => view.jointBody(model, 'fix', 'now', 'a'.repeat(1001)))
+  projects[1].ready = false
+  const blocked = view.jointView(board, 12)
+  assert.equal(blocked.analyze, true)
+  assert.equal(blocked.fix, false)
+  assert.match(blocked.block, /后端/)
+  assert.throws(() => view.jointBody(blocked, 'fix', 'now'))
+  assert.ok(view.rematchBlock(board, 12, false))
+})
+
+check('019 忙碌、失败、部分验证及已发布记录不能绕过联合发布门禁', () => {
+  const { board, issue, tasks } = jointFixture({ runId: 'now', status: 'failed', phase: 'publish', passed: true })
+  for (const task of tasks) task.pipeline = { status: 'verified', analysisId: 'a', fixCommit: 'c', jointRunId: 'now',
+    projectConfig: { repoUrl: 'remote', projectId: task.projectId }, verification: { analysisId: 'a', fixCommit: 'c', verdict: 'verified' } }
+  assert.equal(view.jointView(board, 12).publish, false)
+  issue.joint.approved = tasks.map(({ projectId }) => ({ projectId, analysisId: 'a', commit: 'c', repo: 'remote' }))
+  assert.deepEqual(view.jointBody(view.jointView(board, 12), 'publish', 'now'), { id: 12, action: 'publish', runId: 'now' })
+  tasks[1].pipeline.fixCommit = 'new'
+  assert.equal(view.jointView(board, 12).publish, false)
+  issue.joint.phase = 'verify'
+  for (const status of ['preparing', 'analyzing', 'fixing', 'verifying', 'publishing', 'published', 'failed', 'partial']) {
+    issue.joint.status = status
+    const model = view.jointView(board, 12)
+    assert.equal(model.analyze, ['failed', 'partial'].includes(status))
+    assert.equal(model.fix, false)
+    assert.equal(model.publish, false)
+  }
+  tasks[1].pipeline.prUrl = 'published'
+  assert.equal(view.jointView(board, 12).analyze, false)
+})
+
 check('011 项目筛选先于状态计数；清除项目保留来源与状态，旧记录归默认项目', () => {
   const issues = [
     { id: 1, platform: 'qq', status: 'done' },
@@ -1072,8 +1138,9 @@ check('UI 源码契约（IssuePanel）：旧 001 也统一紧凑折叠；详情/
   assert.equal((panel.match(/<SpecBlock spec=\{pipeline\.spec\}/g) ?? []).length, 1,
     'SpecBlock 只在分析详情内渲染一次')
   assert.equal((panel.match(/<PlanBlock plan=\{pipeline\.plan\} \/>/g) ?? []).length, 1)
-  // 018 新增整条问题的重新识别，不让诊断展示或任务折叠各自触发额外请求。
-  assert.equal((panel.match(/fetch\(/g) ?? []).length, 3)
+  // 018 重新识别、019 联合流程各有独立入口；诊断展示和任务折叠不发额外请求。
+  assert.equal((panel.match(/fetch\(/g) ?? []).length, 4)
+  assert.equal(panel.split("fetch('/dsh-spec-robot/joint'").length - 1, 1)
   assert.equal(panel.split("fetch('/dsh-spec-robot/rematch'").length - 1, 1)
   assert.ok(panel.includes('body: JSON.stringify({ id })'))
 })

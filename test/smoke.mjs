@@ -984,13 +984,13 @@ check('006 原 QQ 配置经模拟网关收发，遵守群白名单并保留旧�
   }
 })
 
-check('配置凭证后注册七个工具含渠道诊断', () => {
+check('配置凭证后注册八个工具含渠道诊断与联合协调', () => {
   const ctx = makeContext()
   apply(ctx, { appId: 'test-app', clientSecret: 'test-secret' })
   const names = ctx.registered.map((tool) => tool.name)
   assert.deepEqual(names.sort(), [
     'spec_robot_autofix', 'spec_robot_issue_pipeline', 'spec_robot_issues', 'spec_robot_channel_status',
-    'spec_robot_qq_debug_event', 'spec_robot_qq_send', 'spec_robot_qq_status',
+    'spec_robot_qq_debug_event', 'spec_robot_qq_send', 'spec_robot_qq_status', 'spec_robot_joint',
   ].sort())
   ctx.disposeAll()
 })
@@ -5129,6 +5129,209 @@ check('017 同编号多任务并发分析、修复、验证与离线发布，报
   } finally { h.cleanup() }
 })
 
+// 019 只模拟宿主会话生命周期；工作区、Git、测试命令、授权和写回均走插件真实逻辑。
+async function withJoint(run) {
+  const leads = new Map(), children = []
+  async function create(cwd) {
+    const { sessionId } = await h.controller.create({ cwd })
+    const { agent } = await h.controller.resolveAgent(sessionId)
+    return { agent, agentId: agent.id, sessionId }
+  }
+  const jointRuntime = {
+    async createLead({ id, phase, paths, root }) {
+      assert.equal(id, 1)
+      const lead = { ...await create(root), paths, workspaceId: 'joint-workspace' }
+      leads.set(phase, lead)
+      return lead
+    },
+    async spawnChild({ parent, phase, worktree, text, onReady }) {
+      assert.equal(parent.id, leads.get(phase)?.agentId)
+      assert.ok(leads.get('analysis').paths.includes(worktree))
+      const child = await create(worktree)
+      await onReady({ agentId: child.agentId, sessionId: child.sessionId })
+      await h.controller.prompt({ sessionId: child.sessionId, content: [{ type: 'text', text }] })
+      children.push({ ...child, phase, worktree })
+      return child
+    },
+    dispose() {},
+  }
+  const h = createPipelineHarness({ githubRepo: true, testHooks: { jointRuntime } })
+  try {
+    const [web, api] = await seedSharedIssue(h)
+    const joint = () => h.readIssue().joint
+    const post = (action, fields = {}) => h.callRoute('/dsh-spec-robot/joint', { id: 1, action, ...fields })
+    const lead = phase => waitFor(() => {
+      const item = leads.get(phase)
+      return item && joint()?.sessions?.[phase] === item.sessionId && h.controller.prompts.some(p => p.sessionId === item.sessionId) && item
+    }, `${phase} 协调会话`, 30000)
+    const call = (who, action, fields = {}) => h.tools.spec_robot_joint.execute({
+      id: 1, action, runId: joint().runId, ...fields,
+    }, { agent: who.agent })
+    const worker = (phase, i) => waitFor(() => {
+      const p = h.readIssue().tasks[i].pipeline
+      const child = children.find(c => c.phase === phase && c.worktree === p?.worktree)
+      return child && { ...child, pipeline: p }
+    }, `${phase} 子任务 ${i}`, 30000)
+    async function report(who, action, fields) {
+      const result = await h.tools.spec_robot_issue_pipeline.execute({ id: 1, action, ...fields }, { agent: who.agent })
+      assert.ok(result.ok, result.summary)
+      h.idle(who.sessionId)
+    }
+    async function finish(who, fields) {
+      const result = await call(who, 'report', fields)
+      assert.ok(result.ok, result.summary)
+      h.idle(who.sessionId)
+    }
+    async function analyze() {
+      const started = await post('analyze')
+      assert.ok(started.body.ok, started.body.message)
+      const main = await lead('analysis')
+      const paths = h.readIssue().tasks.map(t => t.pipeline.worktree)
+      assert.equal(new Set(paths).size, 2)
+      assert.deepEqual(new Set(main.paths), new Set(paths))
+      assert.equal((await call({ agent: { id: 'unrelated' } }, 'dispatch')).ok, false)
+      assert.equal((await call(main, 'dispatch', { runId: 'stale' })).ok, false)
+      assert.equal((await call(main, 'report', { summary: '提前提交', contract: '无', questions: [] })).ok, false)
+      assert.equal(children.length, 0)
+      const pending = call(main, 'dispatch')
+      const analyses = await Promise.all([worker('analysis', 0), worker('analysis', 1)])
+      assert.equal((await call(main, 'dispatch')).ok, false)
+      assert.equal((await post('analyze', { runId: joint().runId })).body.ok, false)
+      assert.notEqual(analyses[0].agentId, analyses[1].agentId)
+      for (const item of analyses) {
+        const summary = `分析 ${item.agentId}`
+        await report(item, 'report', { summary, spec: defaultSpec(), plan: defaultPlan(), brief: { summary, featurePaths: [] } })
+      }
+      const result = await pending
+      assert.ok(result.ok, result.summary)
+      await finish(main, { summary: '统一修改前后端', contract: '前后端 value 均为 2', questions: [] })
+      await waitFor(() => joint()?.status === 'planned', '统一方案')
+      assert.equal(joint().contract, '前后端 value 均为 2')
+      assert.equal(children.length, 2)
+      return joint().runId
+    }
+    async function fix(item, index) {
+      writeFileSync(join(item.worktree, 'src', 'app.js'), `export const value = 2 // joint ${index}\n`)
+      await report(item, 'fix_report', { fixReport: { implementations: [{ acId: 'AC-1', implementation: `任务 ${index} 改为 2` }] } })
+    }
+    const pushed = () => gitSync(['branch', '--list', 'fix/*'], h.repo.bare).trim()
+    await run({ h, web, api, joint, leads, children, post, lead, call, worker, finish, analyze, fix, pushed })
+  } finally { h.cleanup() }
+}
+
+check('019 联合分析 → 一次确认 → 串行修复 → 独立验证 → 联合通过前不发布', () => withJoint(async ({ h, web, api, joint, leads, children, post, lead, call, worker, finish, analyze, fix, pushed }) => {
+  assert.equal(h.webServer.routes.get('/dsh-spec-robot/joint')?.auth, 'required')
+  const runId = await analyze()
+  assert.equal((await post('fix', { runId })).body.ok, false)
+  assert.equal((await post('fix', { runId: 'stale', confirm: true })).body.ok, false)
+  assert.equal((await h.callRoute('/dsh-spec-robot/fix', { id: 1, projectId: web })).body.ok, false)
+  assert.equal(leads.size, 1)
+  const started = await post('fix', { runId, confirm: true })
+  assert.ok(started.body.ok, started.body.message)
+  const main = await lead('fix')
+  assert.notEqual(main.agentId, leads.get('analysis').agentId)
+  for (const batches of [[[web]], [[api, api]], [[api], [], [web]], [[api], ['outside']]]) {
+    assert.equal((await call(main, 'dispatch', { batches })).ok, false)
+  }
+  assert.equal(children.length, 2)
+  const fixing = call(main, 'dispatch', { batches: [[api], [web]] })
+  const backend = await worker('fix', 1)
+  assert.equal(children.filter(c => c.phase === 'fix').length, 1)
+  await fix(backend, 1)
+  const frontend = await worker('fix', 0)
+  assert.ok(h.readIssue().tasks[1].pipeline.fixCommit)
+  await fix(frontend, 0)
+  const fixed = await fixing
+  assert.ok(fixed.ok, fixed.summary)
+  assert.deepEqual(joint().batches, [[api], [web]])
+  assert.equal(children.length, 4)
+  await finish(main, { summary: '两个项目均已修改' })
+  const verifier = await lead('verify')
+  assert.equal(new Set([...leads.values()].map(l => l.agentId)).size, 3)
+  const verifying = call(verifier, 'dispatch')
+  const checks = await Promise.all([worker('verify', 0), worker('verify', 1)])
+  assert.equal(new Set(children.map(c => c.agentId)).size, 6)
+  for (const item of checks) {
+    const result = await submitVerificationReport(h, item)
+    assert.ok(result.ok, result.summary)
+    h.idle(item.sessionId)
+  }
+  const verified = await verifying
+  assert.ok(verified.ok, verified.summary)
+  assert.equal(pushed(), '')
+  assert.equal((await post('publish', { runId })).body.ok, false)
+  assert.equal((await h.tools.spec_robot_autofix.execute({ action: 'publish', id: 1, projectId: api }, {})).ok, false)
+  assert.equal(pushed(), '')
+  await finish(verifier, { summary: '前后端 value 均为 2，约定一致', passed: true })
+  await waitFor(() => joint().status === 'published', '联合发布完成', 30000)
+  for (const { pipeline } of h.readIssue().tasks) {
+    assert.equal(pipeline.status, 'pr_ready')
+    assert.equal(gitSync(['rev-parse', `refs/heads/${pipeline.fixBranch}`], h.repo.bare), pipeline.fixCommit)
+  }
+}))
+
+check('019 仅分析项目允许参与规划但阻断整单修复', () => withJoint(async ({ h, web, post, leads, children, analyze, pushed }) => {
+  await saveProject(h, 'WEB', projectPolicy('', { repoUrl: h.repoUrl, enabled: false }), web)
+  const runId = await analyze()
+  const refused = await post('fix', { runId, confirm: true })
+  assert.equal(refused.body.ok, false)
+  assert.match(refused.body.message, /WEB/)
+  assert.equal(leads.size, 1)
+  assert.equal(children.length, 2)
+  assert.equal(pushed(), '')
+}))
+
+check('019 前置修复未完成时不启动后续批次，主会话不能越过失败提交', () => withJoint(async ({ h, web, api, post, lead, call, worker, children, analyze, pushed, joint }) => {
+  const runId = await analyze()
+  const started = await post('fix', { runId, confirm: true })
+  assert.ok(started.body.ok, started.body.message)
+  const main = await lead('fix')
+  const dispatch = call(main, 'dispatch', { batches: [[api], [web]] })
+  const backend = await worker('fix', 1)
+  h.idle(backend.sessionId) // 未生成代码和报告
+  const result = await dispatch
+  assert.equal(result.ok, false)
+  assert.equal((await call(main, 'report', { summary: '未完成即提交' })).ok, false)
+  assert.equal(children.filter(c => c.phase === 'fix').length, 1)
+  assert.equal(h.readIssue().tasks[0].pipeline.status, 'analyzed')
+  assert.equal(pushed(), '')
+  h.idle(main.sessionId)
+  await waitFor(() => joint().status === 'failed', '前置修复失败收尾')
+  assert.match(joint().error, /API/)
+}))
+
+check('019 并行修复后单侧部分验证，主会话声称通过也不能发布任一项目', () => withJoint(async ({ h, web, api, post, lead, call, worker, finish, analyze, fix, pushed, joint }) => {
+  await saveProject(h, 'WEB', projectPolicy('', { repoUrl: h.repoUrl, testCommand: '' }), web)
+  const runId = await analyze()
+  const started = await post('fix', { runId, confirm: true })
+  assert.ok(started.body.ok, started.body.message)
+  const main = await lead('fix')
+  const fixing = call(main, 'dispatch', { batches: [[web, api]] })
+  // 两个执行者必须同时存在才能一起结束；错误串行会在这里超时。
+  const workers = await Promise.all([worker('fix', 0), worker('fix', 1)])
+  await Promise.all(workers.map(fix))
+  const fixed = await fixing
+  assert.ok(fixed.ok, fixed.summary)
+  await finish(main, { summary: '两个项目均已修改' })
+  const verifier = await lead('verify')
+  const verifying = call(verifier, 'dispatch')
+  const checks = await Promise.all([worker('verify', 0), worker('verify', 1)])
+  for (const item of checks) {
+    const result = await submitVerificationReport(h, item)
+    assert.ok(result.ok, result.summary)
+    h.idle(item.sessionId)
+  }
+  const result = await verifying
+  assert.ok(result.ok, result.summary)
+  assert.deepEqual(h.readIssue().tasks.map(t => t.pipeline.status), ['verify_partial', 'verified'])
+  await finish(verifier, { summary: '模型误判全部通过', passed: true })
+  await waitFor(() => joint().status === 'partial', '部分验证收尾')
+  assert.equal(joint().passed, false)
+  assert.equal((await post('publish', { runId })).body.ok, false)
+  assert.equal((await h.callRoute('/dsh-spec-robot/publish', { id: 1, projectId: web, confirm: true })).body.ok, false)
+  assert.equal(pushed(), '')
+}))
+
 check('015 自定义代码目录按项目隔离，改路径不搬旧工作区，清空后恢复默认', async () => {
   const { resolveDataPaths } = await import('../index.js')
   const h = createPipelineHarness()
@@ -5370,8 +5573,9 @@ check('004 补充分析校验代次和 UTF-16 长度，面板可追溯，原文�
       '/dsh-spec-robot/projects/description',
       '/dsh-spec-robot/issues', '/dsh-spec-robot/media', '/dsh-spec-robot/autofix/check',
       '/dsh-spec-robot/analyze', '/dsh-spec-robot/fix', '/dsh-spec-robot/publish',
-      '/dsh-spec-robot/rematch',
+      '/dsh-spec-robot/rematch', '/dsh-spec-robot/joint',
     ].sort())
+    assert.equal(h.webServer.routes.get('/dsh-spec-robot/joint').auth, 'required')
     assert.equal(h.webServer.routes.get('/dsh-spec-robot/rematch').auth, 'required')
     assert.equal(h.webServer.routes.get('/dsh-spec-robot/credential-state').auth, 'required')
     assert.equal(h.webServer.routes.get('/dsh-spec-robot/bots').auth, 'required')

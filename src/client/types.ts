@@ -103,7 +103,27 @@ export interface RoutingDiagnostic {
   candidates: { projectId: string; name: string; confidence?: number; assignment?: string }[]
 }
 
+export interface JointRun {
+  runId: string
+  phase: 'analysis' | 'fix' | 'verify' | 'publish'
+  status: 'preparing' | 'analyzing' | 'planned' | 'fixing' | 'verifying' | 'verified' | 'publishing' | 'published' | 'partial' | 'failed'
+  summary?: string
+  contract?: string
+  clarification?: string
+  answer?: string
+  fixSummary?: string
+  passed?: boolean
+  approved?: { projectId: string; analysisId: string; commit: string; repo: string }[]
+  questions?: string[]
+  batches?: string[][]
+  error?: string
+  verification?: string
+  workspaceId?: string
+  sessions?: Partial<Record<'analysis' | 'fix' | 'verify', string>>
+}
+
 export interface Issue {
+  joint?: JointRun
   routingDiagnostic?: RoutingDiagnostic
   projectId?: string | null
   assignment?: string
@@ -345,6 +365,7 @@ export interface PublishApproval {
 
 /** 一条问题的流水线状态。 */
 export interface IssuePipeline {
+  jointRunId?: string
   projectConfig?: ProjectAutoFix & { projectId: string }
   clarification?: string
   status: PipelineStatus
@@ -493,6 +514,7 @@ export interface ProjectState {
 }
 
 export interface Board extends ProjectState {
+  jointSupported?: boolean
   rematchSupported?: boolean
   nextId: number
   issues: Issue[]

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Card, Empty, Image, Segmented, Select, Space, Spin, Tag, theme } from 'antd'
 import { Feedback, ReviewDialog, SourceInfo } from './Review'
+import JointPanel from './JointPanel'
 import type { ActionKind, ReviewAction } from './pipelineView'
 import { SettingOutlined } from '@ant-design/icons'
 import SettingsDrawer from './SettingsDrawer'
@@ -15,6 +16,8 @@ import {
   confidenceLabel,
   filterBoard,
   issueReady,
+  jointBody,
+  jointView,
   UNASSIGNED,
   sourceLabel,
   sourceOptions,
@@ -275,13 +278,14 @@ function BriefBlock({ pipeline }: { pipeline: IssuePipeline }) {
 }
 
 /** 流水线结论：简述/分析详情/修复与验证详情三层；旧 001 记录也走同一紧凑布局。 */
-function PipelineBlock({ pipeline, children }: { pipeline: IssuePipeline; children?: React.ReactNode }) {
+function PipelineBlock({ pipeline, children, joint }: { pipeline: IssuePipeline; children?: React.ReactNode; joint?: boolean }) {
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [specOpen, setSpecOpen] = useState(false)
   const [fixOpen, setFixOpen] = useState(false)
   const detailsRegionId = useId()
   const fixRegionId = useId()
-  const meta = PIPELINE_META[pipeline.status] ?? { label: pipelineStatusLabel(pipeline.status), color: 'default' }
+  const meta = joint && pipeline.status === 'fixed' ? { label: '已修复，等待联合验证', color: 'gold' }
+    : PIPELINE_META[pipeline.status] ?? { label: pipelineStatusLabel(pipeline.status), color: 'default' }
   const hasBrief = Boolean(pipeline.brief)
   const analysisText = (pipeline.summary ?? '').trim()
   const fixText = (pipeline.fixSummary ?? '').trim()
@@ -590,8 +594,8 @@ function TaskContent({ issue, nested, projectName, assignment, routing, rematchi
           {pipeline.baseBranch && ` · ${pipeline.baseBranch}`}
           {!pipeline.projectConfig.repoUrl ? ' · 仅本地，不发布' : ` · 发布至 ${pipeline.projectConfig.repoUrl}`}
         </Muted>}
-        {nested && pipeline?.sessionId && <Muted>分析会话：{pipeline.sessionId}</Muted>}
-        {pipeline && <PipelineBlock pipeline={pipeline}>
+        {nested && !issue.joint && pipeline?.sessionId && <Muted>分析会话：{pipeline.sessionId}</Muted>}
+        {pipeline && <PipelineBlock pipeline={pipeline} joint={!!issue.joint}>
           {needsReview && <Alert type="warning" showIcon style={{ marginTop: 8, padding: '6px 10px' }}
             message={<div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: 13 }}>
               <b>{questions.length} 个待确认问题</b>
@@ -661,6 +665,8 @@ function PanelContent({ ctx, panel, panelMenu, onPanelChange }: PanelProps) {
   const [assigning, setAssigning] = useState<Record<number, boolean>>({})
   const routingLock = useRef<number>()
   const [rematching, setRematching] = useState<number>()
+  const [jointBusy, setJointBusy] = useState<Record<number, boolean>>({})
+  const jointLocks = useRef(new Set<number>())
   const [projectsOpen, setProjectsOpen] = useState(false)
   const projectRevision = useRef(0)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -731,10 +737,10 @@ function PanelContent({ ctx, panel, panelMenu, onPanelChange }: PanelProps) {
 
   function routingInfo(issue: Issue) {
     const { id } = issue
-    const blocked = rematchBlock(board, id, !!assigning[id] || Object.keys(busy).some(key => key.startsWith(`${id}:`)))
+    const blocked = rematchBlock(board, id, !!jointBusy[id] || !!assigning[id] || Object.keys(busy).some(key => key.startsWith(`${id}:`)))
     const block = blocked || (rematching !== undefined ? '已有重新识别操作正在进行。' : '')
     return <RoutingInfo issue={issue} block={block} loading={rematching === id} onRematch={() => {
-      if (block || routingLock.current !== undefined) return
+      if (block || jointLocks.current.has(id) || routingLock.current !== undefined) return
       if (issue.projectId !== null && !window.confirm(`重新识别问题 #${id}？\n匹配成功会替换整条问题的项目归属与全部分工，包括当前面板外的任务。未匹配则保留原归属。不会自动启动代码分析。`)) return
       void rematch(id)
     }} />
@@ -774,6 +780,27 @@ function PanelContent({ ctx, panel, panelMenu, onPanelChange }: PanelProps) {
     value,
     label: `${value === 'all' ? '全部' : STATUS_META[value].label} ${counts[value]}`,
   }))
+
+  async function runJoint(body: ReturnType<typeof jointBody>) {
+    const { id } = body
+    if (routingLock.current === id || jointLocks.current.has(id)) throw new Error('当前问题有操作正在进行，请稍后再试。')
+    jointLocks.current.add(id)
+    setJointBusy(current => ({ ...current, [id]: true }))
+    try {
+      const response = await fetch('/dsh-spec-robot/joint', {
+        method: 'POST', mode: 'same-origin', redirect: 'error', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      const result = await response.json() as { ok?: boolean; message?: string }
+      if (!response.ok || result.ok !== true) throw new Error(result.message || `联合操作失败（HTTP ${response.status}）`)
+      setRoutingNotice({ type: 'success', message: `#${id} ${result.message || '已受理联合操作，请在全部问题中查看进度。'}` })
+    } finally {
+      projectRevision.current++
+      await load()
+      jointLocks.current.delete(id)
+      setJointBusy(current => ({ ...current, [id]: false }))
+    }
+  }
 
   /** POST 一个流水线动作，结束后立即刷新面板。 */
   const runAction = useCallback(async (kind: ActionKind, issue: Issue, fields = {}) => {
@@ -817,15 +844,15 @@ function PanelContent({ ctx, panel, panelMenu, onPanelChange }: PanelProps) {
     : !p.autoFix?.repoUrl && !p.autoFix?.localPath ? '请先在项目管理中配置代码仓库，再手动分析。'
     : '手动分析暂不可用，请检查插件版本和项目配置。']))
 
-  function taskContent(issue: Issue, nested = false) {
+  function taskContent(issue: Issue, nested = false, jointManaged = false) {
     const project = issue.projectId ?? 'default'
     const key = `${issue.id}:${project}`
     return <TaskContent key={`${key}:${issue.pipeline?.analysisId ?? ''}`} issue={issue} nested={nested}
       routing={nested ? undefined : routingInfo(issue)} rematching={rematching === issue.id}
       projectName={issue.projectId === null ? '待分配' : projectNames.get(project) ?? (issue.projectId || '默认项目')}
-      autofixReady={issueReady(ready, issue.projectId)}
-      analysisReady={issueReady(analysisReady, issue.projectId)}
-      analysisHint={issue.projectId === null ? undefined : hints.get(project)}
+      autofixReady={!jointManaged && issueReady(ready, issue.projectId)}
+      analysisReady={!jointManaged && issueReady(analysisReady, issue.projectId)}
+      analysisHint={jointManaged || issue.projectId === null ? undefined : hints.get(project)}
       assignment={issue.projectId === null && (board?.botRoutes && !issue.pipeline
         ? <AssignProject issue={issue} options={targets} onAssigned={onAssigned} disabled={rematching === issue.id}
           onSaving={saving => setAssigning(current => ({ ...current, [issue.id]: saving }))} />
@@ -914,9 +941,12 @@ function PanelContent({ ctx, panel, panelMenu, onPanelChange }: PanelProps) {
               const names = tasks.map(task => projectNames.get(task.projectId) ?? task.projectId)
               const failed = tasks.filter(task => actionErrors[`${issue.id}:${task.projectId}`] ||
                 ['failed', 'fix_failed', 'verify_failed'].includes(task.pipeline?.status ?? '')).length
-              const content = tasks.map(task => taskContent({ ...shared, ...task }, true))
+              const joint = board && jointView(board, issue.id)
+              const content = tasks.map(task => taskContent({ ...shared, ...task }, true, !!joint))
               return <IssueCard key={issue.id} issue={issue} label={names.join('、')}>
                 {routingInfo(issue)}
+                {joint && <JointPanel model={joint} visible={tasks.length} busy={!!jointBusy[issue.id] || rematching === issue.id}
+                  onSubmit={runJoint} />}
                 {tasks.length === 1 ? content : <details>
                   <summary style={{ cursor: 'pointer', color: INK }}>
                     项目任务 · 已完成 {tasks.filter(task => task.status === 'done').length}/{tasks.length}

@@ -147,12 +147,66 @@ export type ReviewAction =
 
 export type ActionKind = 'analyze' | 'fix' | 'publish' | 'publish-confirm'
 
+export type JointAction = 'analyze' | 'fix' | 'publish'
+
+/** 仅在整单上判定是否启用联合入口，分项目视图不能改变执行边界。 */
+export function jointView(board: Board, id: number) {
+  const issue = board.issues.find(row => row.id === id)
+  if (!issue?.tasks || issue.tasks.length < 2) return
+  const { tasks, joint } = issue
+  // 017 已开始的独立流水线不自动迁入联合流程。
+  if (!joint && tasks.some(task => task.pipeline || task.status !== 'open')) return
+  const participants = tasks.map(task => {
+    const project = board.projects.find(item => item.id === task.projectId)
+    return { task, project, name: project?.name ?? task.projectId }
+  })
+  const names = participants.map(row => row.name)
+  const published = tasks.some(({ pipeline: p }) => p?.prUrl || p?.prNumber || p?.publishedAt || p?.status === 'pr_ready')
+  const analysisBlock = participants.filter(({ project: p }) => !p?.analysisReady || p.archived).map(row => row.name)
+  const fixBlock = participants.filter(({ project: p }) => !p?.ready).map(row => row.name)
+  const unavailable = !board.jointSupported ? '联合流程不可用，请检查工具开关和插件版本。'
+    : board.autofix?.enabled === false ? '本机流水线已暂停。'
+    : joint && !joint.runId ? '缺少联合轮次，请刷新后核对。'
+    : analysisBlock.length ? `请核对项目归档状态和代码来源：${analysisBlock.join('、')}。` : ''
+  const retryPublish = joint?.phase === 'publish' && ['verified', 'failed'].includes(joint.status)
+  const pendingRemote = tasks.some(({ pipeline: p }) => p?.projectConfig?.repoUrl && p.status !== 'pr_ready')
+  const stalePlan = joint?.status === 'planned' && tasks.some(({ pipeline: p }) =>
+    p?.status !== 'analyzed' || p.jointRunId !== joint.runId)
+  const staleApproval = retryPublish && pendingRemote && (!joint.passed || tasks.some(({ projectId, pipeline: p }) => {
+    const approval = joint.approved?.find(entry => entry.projectId === projectId)
+    return !approval || p?.projectConfig?.projectId !== projectId || p.jointRunId !== joint.runId
+      || !['verified', 'pr_ready'].includes(p.status) || !verificationIsCurrent(p) || p.verification?.verdict !== 'verified'
+      || approval.analysisId !== p.analysisId || approval.commit !== p.fixCommit || approval.repo !== p.projectConfig.repoUrl
+  }))
+  const block = unavailable || (stalePlan ? '项目分析与当前方案不一致，请重新联合分析。'
+    : staleApproval ? '联合验收凭据缺失或已失效，不可发布。'
+    : fixBlock.length ? `需先启用项目自动修复：${fixBlock.join('、')}。` : '')
+  return {
+    id, joint, names, participants, block,
+    analyze: !unavailable && !published && joint?.phase !== 'publish' && (!joint || ['planned', 'failed', 'partial'].includes(joint.status)),
+    fix: !block && !published && joint?.status === 'planned',
+    publish: !block && retryPublish && pendingRemote,
+  }
+}
+
+export type JointView = NonNullable<ReturnType<typeof jointView>>
+
+/** 已打开的对话框只对当时展示的轮次有效；绝不发送从任务派生的 projectId。 */
+export function jointBody(model: JointView, action: JointAction, runId?: string, draft = '') {
+  if (!model[action] || runId !== model.joint?.runId) throw new Error('联合流程或项目权限已变化，请刷新后重新审阅。')
+  const clarification = draft.trim()
+  if (clarification.length > 1000) throw new Error('补充信息不可超过 1000 字。')
+  return { id: model.id, action, ...(runId && { runId }), ...(action === 'fix' && { confirm: true }),
+    ...(action !== 'publish' && clarification && { clarification }) }
+}
+
 /** 重新识别会替换整条问题的归属，不能用单项目面板裁剪后的 tasks 判断。 */
 export function rematchBlock(board: Board | null, id: number, busy: boolean) {
   if (board?.rematchSupported !== true) return '当前服务不支持重新识别，请重载插件后刷新。'
   const original = board.issues.find(issue => issue.id === id)
   if (!original) return '找不到原问题，请刷新。'
   if (busy) return '该问题有操作正在进行，请稍后再试。'
+  if (original.joint) return '已进入联合流程，不能替换项目分工。'
   if (original.status !== 'open' || original.pipeline || original.tasks?.some(task => task.status !== 'open' || task.pipeline)) {
     return '仅当问题及全部任务均待处理、尚未启动代码分析时，才能重新识别。'
   }
