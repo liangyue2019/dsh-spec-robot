@@ -19,7 +19,8 @@
 - `pnpm test`（smoke + settings-model + pipeline-model + pipeline-view）、`pnpm typecheck`、`pnpm build`。
 - 改了 `src/` 必须重新构建并提交 `dist/client.js`；禁止手改 `dist/`。
 - 没有实际跑过的验证只能写“未验证”，不得写成已验证；同步更新 README / `docs/STATUS.md` 中受影响的数字与结论。
-- 提交信息用 `type(scope): summary`；复杂变更用分支与 PR，并按 `.github/PULL_REQUEST_TEMPLATE.md` 填写。
+- 提交信息用 `type(scope): summary`。Agent 提交 Git 时，摘要和正文尽量用中文描述变更。
+- 复杂变更用分支与 PR，并按 `.github/PULL_REQUEST_TEMPLATE.md` 填写。
 
 ## 硬约束（摘要，完整见宪法）
 
