@@ -5146,11 +5146,19 @@ async function withJoint(run) {
     return { agent, agentId: agent.id, sessionId }
   }
   const jointRuntime = {
-    async createLead({ id, phase, paths, root }) {
+    async createLead({ id, phase, paths, root, workspaceId, round }) {
       assert.equal(id, 1)
-      const lead = { ...await create(root), paths, workspaceId: 'joint-workspace' }
+      const lead = { ...await create(root), paths, root, round, requestedWorkspace: workspaceId, workspaceId: workspaceId ?? 'joint-workspace' }
       leads.set(phase, lead)
       return lead
+    },
+    async collectFix({ agent, sessionId, workspaceId, root }) {
+      const fix = leads.get('fix')
+      assert.equal(agent, fix.agent)
+      assert.equal(sessionId, fix.sessionId)
+      assert.equal(workspaceId, leads.get('analysis').workspaceId)
+      assert.equal(root, fix.root)
+      fix.collected = true
     },
     async spawnChild({ parent, phase, worktree, text, onReady }) {
       assert.equal(parent.id, leads.get(phase)?.agentId)
@@ -5177,7 +5185,8 @@ async function withJoint(run) {
     }, { agent: who.agent })
     const worker = (phase, i) => waitFor(() => {
       const p = h.readIssue().tasks[i].pipeline
-      const child = children.find(c => c.phase === phase && c.worktree === p?.worktree)
+      const child = children.find(c => c.phase === phase && c.worktree === p?.worktree &&
+        (phase !== 'analysis' || c.agentId === p.analysisAgentId))
       return child && { ...child, pipeline: p }
     }, `${phase} 子任务 ${i}`, 30000)
     async function report(who, action, fields) {
@@ -5190,8 +5199,9 @@ async function withJoint(run) {
       assert.ok(result.ok, result.summary)
       h.idle(who.sessionId)
     }
-    async function analyze(viaTool = false) {
-      const started = viaTool ? { body: await h.tools.spec_robot_autofix.execute({ id: 1, action: 'analyze', projectId: 'joint' }, {}) } : await post('analyze')
+    async function analyze(viaTool = false, fields = {}) {
+      const before = children.length
+      const started = viaTool ? { body: await h.tools.spec_robot_autofix.execute({ id: 1, action: 'analyze', projectId: 'joint' }, {}) } : await post('analyze', fields)
       assert.ok(started.body.ok, started.body.message)
       const main = await lead('analysis')
       const paths = h.readIssue().tasks.map(t => t.pipeline.worktree)
@@ -5200,7 +5210,7 @@ async function withJoint(run) {
       assert.equal((await call({ agent: { id: 'unrelated' } }, 'dispatch')).ok, false)
       assert.equal((await call(main, 'dispatch', { runId: 'stale' })).ok, false)
       assert.equal((await call(main, 'report', { summary: '提前提交', contract: '无', questions: [] })).ok, false)
-      assert.equal(children.length, 0)
+      assert.equal(children.length, before)
       const pending = call(main, 'dispatch')
       const analyses = await Promise.all([worker('analysis', 0), worker('analysis', 1)])
       assert.equal((await call(main, 'dispatch')).ok, false)
@@ -5215,7 +5225,7 @@ async function withJoint(run) {
       await finish(main, { summary: '统一修改前后端', contract: '前后端 value 均为 2', questions: [] })
       await waitFor(() => joint()?.status === 'planned', '统一方案')
       assert.equal(joint().contract, '前后端 value 均为 2')
-      assert.equal(children.length, 2)
+      assert.equal(children.length, before + 2)
       return joint().runId
     }
     async function fix(item, index) {
@@ -5226,6 +5236,41 @@ async function withJoint(run) {
     await run({ h, web, api, joint, leads, children, post, lead, call, worker, finish, analyze, fix, pushed })
   } finally { h.cleanup() }
 }
+
+check('020 同一问题补充信息后复用工作区，旧确认与旧协调者失效', () => withJoint(async ({ joint, leads, children, post, call, analyze, pushed }) => {
+  const firstRun = await analyze()
+  const first = leads.get('analysis')
+  const secondRun = await analyze(false, { runId: firstRun, clarification: '补充跨端验收要求' })
+  const second = leads.get('analysis')
+  assert.notEqual(secondRun, firstRun)
+  assert.notEqual(second.sessionId, first.sessionId)
+  assert.equal(second.root, first.root, '协调主目录不应随轮次变化')
+  assert.equal(second.requestedWorkspace, first.workspaceId)
+  assert.equal(second.round, first.round + 1)
+  assert.equal(joint().workspaceId, first.workspaceId)
+  assert.equal(joint().clarification, '补充跨端验收要求')
+  assert.equal((await post('fix', { runId: firstRun, confirm: true })).body.ok, false)
+  assert.equal((await call(first, 'dispatch')).ok, false)
+  assert.equal(joint().status, 'planned')
+  assert.equal(leads.has('fix'), false)
+  assert.equal(children.length, 4)
+  assert.equal(pushed(), '')
+}))
+
+check('020 中断后重试沿用工作区，同目录不同问题库的相同编号不共用目录', () => withJoint(async ({ h, post, lead, joint, analyze, leads }) => {
+  const { issueRoot } = await import('../joint.js')
+  assert.equal((await post('analyze')).body.ok, true)
+  const first = await lead('analysis')
+  const runId = joint().runId
+  h.idle(first.sessionId) // 协调者未派发，也未提交方案即结束。
+  await waitFor(() => joint()?.status === 'failed', '中断轮结束')
+  assert.notEqual(await analyze(false, { runId }), runId)
+  assert.equal(leads.get('analysis').root, first.root)
+  assert.equal(leads.get('analysis').requestedWorkspace, first.workspaceId)
+  assert.equal(first.root, issueRoot(h.issueStorePath, 1))
+  assert.notEqual(first.root, issueRoot(join(h.repo.root, 'other.json'), 1))
+  assert.notEqual(first.root, issueRoot(h.issueStorePath, 2))
+}))
 
 check('019 联合分析 → 一次确认 → 串行修复 → 独立验证 → 联合通过前不发布', () => withJoint(async ({ h, web, api, joint, leads, children, post, lead, call, worker, finish, analyze, fix, pushed }) => {
   assert.equal(h.webServer.routes.get('/dsh-spec-robot/joint')?.auth, 'required')
@@ -5255,8 +5300,11 @@ check('019 联合分析 → 一次确认 → 串行修复 → 独立验证 → �
   assert.doesNotMatch(fixed.summary, /分析 agent-/)
   assert.deepEqual(joint().batches, [[api], [web]])
   assert.equal(children.length, 4)
+  assert.ok(!main.collected, '修复主会话结束前不可归入多目录工作区')
   await finish(main, { summary: '两个项目均已修改' })
   const verifier = await lead('verify')
+  assert.ok(main.collected, '修复主会话结束后应归集')
+  assert.equal(verifier.requestedWorkspace, leads.get('analysis').workspaceId)
   assert.equal(new Set([...leads.values()].map(l => l.agentId)).size, 3)
   const verifying = call(verifier, 'dispatch')
   const checks = await Promise.all([worker('verify', 0), worker('verify', 1)])

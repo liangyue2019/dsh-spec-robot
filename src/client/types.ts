@@ -119,6 +119,8 @@ export interface JointRun {
   error?: string
   verification?: string
   workspaceId?: string
+  workspaceWarning?: string
+  round?: number
   sessions?: Partial<Record<'analysis' | 'fix' | 'verify', string>>
 }
 

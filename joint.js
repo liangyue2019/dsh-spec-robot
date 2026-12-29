@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto'
-import { dirname, join } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import { dirname, join, resolve } from 'node:path'
 import { RequestError, readBody } from './bots.js'
 import { canStartAnalysis, canStartFix, verificationIsCurrent, publishGate } from './pipelineModel.js'
 import { leadPrompt, validateBatches, validateJointReport } from './jointModel.js'
@@ -8,6 +8,16 @@ const active = new Set(['preparing', 'analyzing', 'fixing', 'verifying', 'publis
 const stageStatus = { analysis: 'analyzing', fix: 'fixing', verify: 'verifying', publish: 'publishing' }
 const requireState = (condition, reason) => { if (!condition) throw new RequestError(reason, 409) }
 const idsOf = issue => issue.tasks.map(t => t.projectId)
+// 新登记按库和问题编号定位。019 的首次协调目录已持久化，沿用它而非移动目录。
+export function issueRoot(path, id, legacyRootId) {
+  requireState(Number.isSafeInteger(id) && id > 0, '无效的问题编号')
+  const store = resolve(path)
+  const key = createHash('sha256').update(store).digest('hex').slice(0, 24)
+  if (legacyRootId !== undefined) {
+    requireState(typeof legacyRootId === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(legacyRootId), '无效的历史工作区标识')
+  }
+  return join(dirname(store), 'joint', legacyRootId ?? `${key}-issue-${id}`)
+}
 const allVerified = issue => issue.tasks.every(({ projectId, pipeline: p }) =>
   p?.projectConfig?.projectId === projectId && p.jointRunId === issue.joint.runId &&
   ['verified', 'pr_ready'].includes(p.status) && verificationIsCurrent(p) && p.verification.verdict === 'verified')
@@ -158,18 +168,21 @@ export function createJoint({ ctx, runtime, loadBoard, saveBoard, issueStorePath
     if (run.phase === 'analysis') await batch(run, 'prepare', run.ids)
     const issue = current(run)
     const paths = issue.tasks.map(t => t.pipeline.worktree)
-    const root = join(dirname(run.path), 'joint', run.runId)
+    const root = issueRoot(run.path, run.id, issue.joint.legacyRootId ?? (issue.joint.round ? undefined : run.runId))
     const { agent, agentId, sessionId, workspaceId } = await runtime.createLead({ id: run.id, title: issue.title,
-      phase: run.phase, paths, root, workspaceId: issue.joint.workspaceId })
+      phase: run.phase, paths, root, workspaceId: issue.joint.workspaceId, round: issue.joint.round ?? 1,
+      previousPaths: issue.joint.workspacePaths, knownSessions: issue.joint.previousSessions })
     requireState(agent?.id && agent.id === agentId && sessionId && typeof agent.whenIdle === 'function', '协调会话身份或等待能力不可用')
     run.agent = agent
     leads.set(agentId, run)
     let timer
+    let idle = false
     try {
       const fresh = current(run, j => {
         j.status = stageStatus[run.phase]
         j.sessions[run.phase] = sessionId
         if (workspaceId) j.workspaceId = workspaceId
+        if (run.phase === 'analysis') j.workspacePaths = paths
       })
       const controller = ctx.get('sessionController')
       await controller.prompt({ sessionId, requestId: randomUUID(), mode: 'queue',
@@ -177,11 +190,24 @@ export function createJoint({ ctx, runtime, loadBoard, saveBoard, issueStorePath
       await Promise.race([agent.whenIdle(), new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error('协调阶段超时，已停止后续调度。')), 60 * 60_000)
       })])
+      idle = true
     } finally {
       clearTimeout(timer)
       run.closed = true
       leads.delete(agentId)
-      await run.work
+      try { await run.work } finally {
+        if (idle && run.phase === 'fix') {
+          try {
+            current(run)
+            await runtime.collectFix({ agent, sessionId, workspaceId, root })
+          } catch (error) {
+            // 展示归集失败不能触发重新修复，也不能跳过接下来的独立验证。
+            const warning = `修复会话未归集：${explain(error)}`
+            current(run, j => { j.workspaceWarning = warning })
+            ctx.logger?.warn?.(warning)
+          }
+        }
+      }
     }
     requireState(run.report && run.finished, '协调会话结束但未提交完整结论，请检查会话。')
     if (run.phase === 'analysis') {
@@ -228,7 +254,11 @@ export function createJoint({ ctx, runtime, loadBoard, saveBoard, issueStorePath
       requireState(old ? ['planned', 'failed', 'partial'].includes(old.status) && old.phase !== 'publish'
         : issue.tasks.every(t => !t.pipeline && t.status === 'open'), '已有独立进度或已发布，无法开始联合分析')
       requireState(issue.tasks.every(t => canStartAnalysis(t.pipeline)), '存在正在处理或已发布的任务')
-      issue.joint = { runId: randomUUID(), phase, status: 'preparing', sessions: {}, clarification: text, startedAt: Date.now() }
+      issue.joint = { runId: randomUUID(), phase, status: 'preparing', sessions: {}, clarification: text, startedAt: Date.now(),
+        round: (old?.round ?? (old ? 1 : 0)) + 1, workspaceId: old?.workspaceId,
+        workspacePaths: old?.workspacePaths ?? (old?.workspaceId ? issue.tasks.map(t => t.pipeline?.worktree) : undefined),
+        previousSessions: [...new Set([...(old?.previousSessions ?? []), ...Object.values(old?.sessions ?? {})])],
+        legacyRootId: old?.legacyRootId ?? (old?.workspaceId && !old.round ? old.runId : undefined) }
     } else if (phase === 'fix') {
       requireState(old?.status === 'planned' && confirm === true && issue.tasks.every(t => t.pipeline?.jointRunId === runId &&
         t.pipeline.status === 'analyzed' && canStartFix(t.pipeline)), '请先审阅并确认最新的完整方案')

@@ -19,11 +19,14 @@ function fixture(t) {
     sessions.set(id, a)
     return a
   }
-  const workspace = { id: 'workspace', defaultEnvironmentId: 'env', attachSession: id => attached.add(id) }
+  const workspace = { id: 'workspace', defaultEnvironmentId: 'env', attachSession: id => attached.add(id),
+    setTitle(title) { this.title = title } }
   const services = {
-    workspaceRegistry: { create: () => workspace, get: id => id === workspace.id ? workspace : undefined,
-      environments: { setResources: (id, resources) => { assert.equal(id, 'env'); workspace.resources = resources } },
+    workspaceRegistry: { create: (cwd, title) => { workspace.title = title; workspace.root = cwd; return workspace }, get: id => id === workspace.id ? workspace : undefined,
+      environments: { mainDirectory: () => workspace.root, get: () => workspace.resources && ({ resources: workspace.resources }),
+        setResources: (id, resources) => { assert.equal(id, 'env'); workspace.resources = resources } },
       resolveBySession: id => attached.has(id) ? workspace : undefined },
+    sessionTitle: { rename(session, title) { session.title = title } },
     sessionController: { create: ({ cwd }) => ({ sessionId: newAgent(cwd).id }), resolveAgent: id => ({ agent: sessions.get(id) }) },
     workingDirectory: { get: session => session.cwd },
     sandboxPolicy: { resolve: ({ session }) => ({ mode: session.mode, workspaceRoot: session.cwd }) },
@@ -55,6 +58,39 @@ function fixture(t) {
   }
   return { services, runtime, lead, start, root, paths, workspace, attached, sessions, calls, compact }
 }
+
+test('020 工作区只用问题标题，历史会话保留且不同轮次可辨认', async t => {
+  const f = fixture(t)
+  const first = await f.lead('analysis')
+  assert.equal(f.workspace.title, '[#12] 登录')
+  f.services.workspaceRegistry.create = () => assert.fail('已有工作区不应新建')
+  const second = await f.runtime.createLead({ id: 12, title: '登录', root: f.root, paths: f.paths,
+    phase: 'analysis', round: 2, workspaceId: first.workspaceId })
+  assert.equal(first.workspaceId, second.workspaceId)
+  assert.notEqual(first.agent.session.title, second.agent.session.title)
+  assert.match(second.agent.session.title, /第2轮/)
+  assert.deepEqual([...f.attached], [first.sessionId, second.sessionId])
+  const other = join(f.root, 'other')
+  await assert.rejects(f.runtime.createLead({ id: 13, title: '其他', root: other, paths: f.paths,
+    phase: 'analysis', workspaceId: first.workspaceId }), /工作区/)
+  assert.equal(f.workspace.title, '[#12] 登录')
+})
+
+test('020 仅刷新插件已知目录，不接管用户新增目录或陌生会话', async t => {
+  const f = fixture(t)
+  const first = await f.lead('analysis')
+  const options = { id: 12, title: '登录', root: f.root, paths: [f.paths[0]], previousPaths: f.paths,
+    knownSessions: [first.sessionId], phase: 'analysis', round: 2, workspaceId: first.workspaceId }
+  f.workspace.sessionIds = [first.sessionId, 'other']
+  await assert.rejects(f.runtime.createLead(options), /其他目录或会话/)
+  f.workspace.sessionIds.pop()
+  f.workspace.resources.push({ kind: 'dir', path: join(f.root, 'custom') })
+  await assert.rejects(f.runtime.createLead(options), /其他目录或会话/)
+  assert.equal(f.workspace.resources.length, 4)
+  f.workspace.resources.pop()
+  await f.runtime.createLead(options)
+  assert.deepEqual(f.workspace.resources.map(r => r.path), [f.root, f.paths[0]])
+})
 
 test('019 分析及验证共享多根环境，子会话绑定先于投递，主从均只读', async t => {
   const f = fixture(t)

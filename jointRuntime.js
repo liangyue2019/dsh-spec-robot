@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { sealFixSession } from './issueWorkspace.js'
 
 const stages = { analysis: '联合分析', fix: '协同修复', verify: '联合验证' }
 const reads = ['read', 'grep', 'glob']
@@ -85,7 +86,7 @@ export function createJointRuntime(ctx) {
     request.protected = true
   })
 
-  async function createLead({ id, phase, paths, title, root, workspaceId }) {
+  async function createLead({ id, phase, paths, title, root, workspaceId, round = 1, previousPaths, knownSessions = [] }) {
     lifetime.signal.throwIfAborted()
     const controller = ctx.get('sessionController')
     const registry = ctx.get('workspaceRegistry')
@@ -96,16 +97,39 @@ export function createJointRuntime(ctx) {
     mkdirSync(root, { recursive: true })
     let cwd = physicalDir(root)
     let workspace
-    const heading = `[#${id}] ${stages[phase]} · ${title}`.slice(0, 80)
+    const heading = `[#${id}] 第${round}轮 · ${stages[phase]} · ${title}`.slice(0, 80)
+    const label = `[#${id}] ${title}`.slice(0, 80)
     if (phase === 'fix') {
       // 原生 spawn 跟随创建者的 environment；修复协调者绝不挂接多根环境。
       cwd = join(cwd, `fix-${randomUUID()}`)
       mkdirSync(cwd)
     } else {
-      workspace = workspaceId ? registry.get(workspaceId) : await registry.create(cwd, heading)
-      if (!workspace) throw new Error('联合工作区已不存在')
-      if (!workspaceId) await registry.environments.setResources(workspace.defaultEnvironmentId,
-        [cwd, ...dirs].map(path => ({ kind: 'dir', path })))
+      workspace = workspaceId && registry.get(workspaceId)
+      let created = false
+      if (!workspace) {
+        if (phase !== 'analysis') throw new Error('联合工作区已不存在')
+        const found = await registry.findByMainDirectory?.(cwd) ?? []
+        if (found.length > 1 || (found.length && found[0].title !== label)) throw new Error('联合工作区目录存在其他登记')
+        if (found.length && (workspaceId || found[0].sessionIds?.length)) throw new Error('工作区身份无法确认，请核对登记')
+        workspace = found[0] ?? await registry.create(cwd, label)
+        created = !found.length
+      }
+      if (relative(registry.environments.mainDirectory(workspace.defaultEnvironmentId), cwd)) throw new Error('工作区与本问题目录不一致')
+      if (phase === 'analysis') {
+        if (workspace.title !== label && workspace.title !== `[#${id}] 联合分析 · ${title}`.slice(0, 80)) throw new Error('工作区名称已变更，请先核对归属')
+        const resources = [cwd, ...dirs].map(path => ({ kind: 'dir', path }))
+        const previous = registry.environments.get(workspace.defaultEnvironmentId)?.resources
+        const samePaths = list => previous?.length === list.length && previous.every((r, i) =>
+          r.kind === 'dir' && typeof list[i] === 'string' && !relative(r.path, list[i]))
+        if (!samePaths([cwd, ...dirs])) {
+          if ((!created && !samePaths([cwd, ...(previousPaths ?? [])])) || (created && previous && !samePaths([cwd]))
+            || workspace.sessionIds?.some(sid => !knownSessions.includes(sid))) {
+            throw new Error('工作区含其他目录或会话，未覆盖原有设置，请先核对。')
+          }
+          await registry.environments.setResources(workspace.defaultEnvironmentId, resources)
+        }
+        if (workspace.title !== label) await workspace.setTitle(label)
+      }
     }
     const { sessionId } = await controller.create({ cwd })
     const { agent } = await controller.resolveAgent(sessionId)
@@ -124,6 +148,20 @@ export function createJointRuntime(ctx) {
     lifetime.signal.throwIfAborted()
     leads.set(agent, { phase, dirs })
     return { agent, agentId: agent.id, sessionId, workspaceId: workspace?.id ?? workspaceId }
+  }
+
+  async function collectFix({ agent, sessionId, workspaceId, root }) {
+    lifetime.signal.throwIfAborted()
+    const registry = ctx.get('workspaceRegistry')
+    const workspace = registry.get(workspaceId)
+    if (!workspace || relative(registry.environments.mainDirectory(workspace.defaultEnvironmentId), root)
+      || leads.get(agent)?.phase !== 'fix' || agent.id !== sessionId) throw new Error('修复会话或问题工作区不匹配')
+    const owner = registry.resolveBySession(sessionId)
+    if (owner?.id === workspaceId) return
+    if (owner) throw new Error('修复会话已归入其他工作区')
+    await sealFixSession(ctx, agent.session, root)
+    lifetime.signal.throwIfAborted()
+    await workspace.attachSession(sessionId)
   }
 
   async function spawnChild({ parent, phase, worktree, text, onReady, label }) {
@@ -176,5 +214,5 @@ export function createJointRuntime(ctx) {
     scopes.clear()
     unlisten?.()
   }
-  return { createLead, spawnChild, dispose }
+  return { createLead, spawnChild, collectFix, dispose }
 }

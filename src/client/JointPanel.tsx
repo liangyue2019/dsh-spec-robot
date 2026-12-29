@@ -83,6 +83,7 @@ export default function JointPanel({ model, visible, busy, onSubmit }: {
       {missingTests.join('、')} 未配置测试命令，无法完整验证或发布。{joint ? '修改后需重新联合分析。' : ''}
     </div>}
     {!dialog && errorAlert}
+    {joint?.workspaceWarning && <Alert type="warning" role="status" message={joint.workspaceWarning} showIcon />}
     {joint?.error && <Alert type="error" role="alert" message={joint.error} showIcon />}
     {joint?.summary && <details key={status === 'planned' ? 'planned' : 'summary'} open={status === 'planned'}>
       <summary style={{ cursor: 'pointer' }}>联合方案与约定</summary><Plan model={model} />
@@ -90,7 +91,7 @@ export default function JointPanel({ model, visible, busy, onSubmit }: {
     {joint?.verification && <div style={{ whiteSpace: 'pre-wrap' }}><b>联合验收：</b>{joint.verification}</div>}
     {joint && <details style={{ fontSize: 12, color: token.colorTextSecondary }}>
       <summary style={{ cursor: 'pointer' }}>协调会话与项目进度</summary>
-      {joint.workspaceId && <div>工作区：{joint.workspaceId}</div>}
+      {joint.workspaceId && <div>工作区：{joint.workspaceId}{joint.round && ` · 第${joint.round}轮`}</div>}
       {(['analysis', 'fix', 'verify'] as const).map(phase => joint.sessions?.[phase] &&
         <div key={phase}>{phases[phase]}主会话：{joint.sessions[phase]}</div>)}
       {participants.map(({ task, name }) => {
