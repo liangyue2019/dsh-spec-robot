@@ -471,6 +471,43 @@ function pipeline(overrides = {}) {
 
 const ALL_FALSE = { analyze: false, fix: false, publish: false, confirmPartial: false }
 
+check('021 分析纠偏中禁止操作，需要协作但未能补齐时仅允许重新分析', () => {
+  const pending = { status: 'pending', reason: '等待复检' }
+  const blocked = { status: 'blocked', reason: '前端项目未确定' }
+  for (const status of ['analyzed', 'failed', 'verified', 'verify_partial']) {
+    assert.deepEqual(panelActions(pipeline({ status, correction: pending }), true), ALL_FALSE)
+    assert.deepEqual(panelActions(pipeline({ status, correction: pending }), false, true), ALL_FALSE)
+    const p = pipeline({ status, correction: blocked })
+    assert.deepEqual(panelActions(p, true), { ...ALL_FALSE, analyze: true })
+    assert.deepEqual(panelActions(p, false, true), { ...ALL_FALSE, analyze: true })
+    assert.deepEqual(panelActions(p, false), ALL_FALSE)
+    assert.equal(reviewAction(p, 'fix'), null)
+    assert.equal(reviewAction({ ...p, spec: { ...p.spec, openQuestions: ['确认？'] } }, 'confirm'), null)
+  }
+  assert.deepEqual(panelActions(pipeline({ status: 'analyzing', correction: blocked }), true), ALL_FALSE)
+  assert.deepEqual(panelActions(pipeline({ publishedAt: 123, correction: blocked }), true), ALL_FALSE)
+  const task = { id: 13, projectId: 'api', pipeline: pipeline({ correction: blocked }) }
+  assert.deepEqual(view.actionBody('analyze', task), { id: 13, projectId: 'api' })
+  for (const action of ['fix', 'publish', 'publish-confirm']) assert.throws(() => view.actionBody(action, task), /归属/)
+  assert.throws(() => view.actionBody('analyze', { ...task, pipeline: pipeline({ correction: pending }) }), /归属/)
+})
+
+check('021 归属纠偏记录保留在同编号问题上，筛选后可继续联合分析而非按单仓修复', () => {
+  const { issue, board } = jointFixture()
+  issue.correction = { reason: '后端缺少表格界面', analysisId: 'old-analysis', sessionId: 'old-session' }
+  const [visible] = filterBoard([issue], '', 'all', 'p1').issues
+  assert.deepEqual(visible.correction, issue.correction)
+  assert.deepEqual(view.jointView(board, visible.id).names, ['前端', '后端'])
+  assert.equal(view.jointView(board, visible.id).analyze, true)
+  assert.equal(view.jointView(board, visible.id).fix, false)
+  assert.throws(() => view.actionBody('analyze', { ...issue, tasks: undefined, projectId: 'p1' }), /联合/)
+  assert.throws(() => view.actionBody('fix', { ...issue, tasks: undefined, projectId: 'p0' }), /联合/)
+  const ui = readFileSync(new URL('../src/client/IssuePanel.tsx', import.meta.url), 'utf8')
+  assert.match(ui, /issue\.correction\.reason/)
+  assert.match(ui, /pipeline\.correction\.reason/)
+  assert.ok(ui.includes('核对归属中') && ui.includes('归属待核实'))
+})
+
 check('pipelineStatusLabel 覆盖旧状态与四个新状态，绝不返回 undefined', () => {
   const statuses = [
     'preparing', 'analyzing', 'analyzed', 'failed', 'fixing', 'fixed', 'fix_failed',

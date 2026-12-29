@@ -5034,6 +5034,206 @@ function seedProjectIssues(h, ...projects) {
   writeFileSync(h.issueStorePath, JSON.stringify(board))
 }
 
+function attachSingleRegistry(h, conflict = false) {
+  let root, created = 0
+  const ids = [], get = h.ctx.get
+  const workspace = { id: 'w1', defaultEnvironmentId: 'env1', sessionIds: ids,
+    title: '问题 #1 分析', getSessionHeaders: () => ids.map(id => ({ id, cwd: root })),
+    async setTitle(title) { this.title = title },
+    async attachSession(id) { ids.push(id) },
+  }
+  const registry = {
+    async findByMainDirectory(path) { if (conflict) root ??= path; return root === path ? [workspace] : [] },
+    async resolveByPath(path) { return (await this.findByMainDirectory(path))[0] },
+    async create(path, title) { created++; root = path; workspace.title = title; return workspace },
+    get: id => id === workspace.id ? workspace : undefined,
+    resolveBySession: id => ids.includes(id) ? workspace : undefined,
+    environments: { mainDirectory: () => root, get: () => ({ resources: [root, ...(conflict ? [h.repo.root] : [])].map(path => ({ kind: 'dir', path })) }) },
+  }
+  h.ctx.get = key => key === 'workspaceRegistry' ? registry : get(key)
+  return { workspace, created: () => created }
+}
+
+check('021 单项目分析、修复和验证在同一工作树归集三个会话', async () => {
+  const h = createPipelineHarness()
+  try {
+    const { workspace, created } = attachSingleRegistry(h)
+    const { verifying, verifySession } = await driveToVerifying(h)
+    const result = await submitVerificationReport(h, verifying)
+    assert.ok(result.ok, result.summary)
+    h.idle(verifySession.sessionId)
+    await waitFor(() => h.readIssue().pipeline.status === 'verify_partial', '单仓验证结束')
+    assert.equal(created(), 1)
+    assert.deepEqual(workspace.sessionIds, h.controller.sessions.map(s => s.sessionId))
+    assert.equal(workspace.title, '[#1] 修复 value')
+    assert.ok(h.controller.sessions.every(s => s.cwd === verifying.pipeline.worktree))
+  } finally { h.cleanup() }
+})
+
+check('021 单项目同路径混有其他写根时不挂接、不接管登记', async () => {
+  const h = createPipelineHarness()
+  try {
+    const { workspace, created } = attachSingleRegistry(h, true)
+    await runAnalysis(h)
+    assert.equal(created(), 0)
+    assert.deepEqual(workspace.sessionIds, [])
+    assert.equal(workspace.title, '问题 #1 分析')
+    assert.ok(h.ctx.logs.some(([level, text]) => level === 'warn' && text.includes('工作区')))
+  } finally { h.cleanup() }
+})
+
+// 初次仅派给后端；群外项目虽已绑定，也不得被分析会话添加。
+async function withCorrection(run, fields = {}) {
+  const leads = []
+  const jointRuntime = {
+    async createLead({ phase, root, paths }) {
+      const { sessionId } = await h.controller.create({ cwd: root })
+      const { agent } = await h.controller.resolveAgent(sessionId)
+      leads.push({ phase, sessionId, paths })
+      return { agent, agentId: agent.id, sessionId, workspaceId: 'joint-workspace' }
+    },
+  }
+  const h = createPipelineHarness({ githubRepo: true, testHooks: { jointRuntime } })
+  try {
+    // 跟踪分析 watcher 的只读复检，避免在 Git 仍访问 worktree 时移除临时仓库。
+    const resolveAgent = h.controller.resolveAgent
+    let inspected
+    h.controller.resolveAgent = async id => {
+      const { agent } = await resolveAgent(id)
+      if (!h.controller.prompts.length) {
+        const idle = agent.whenIdle()
+        agent.whenIdle = () => ({ then: (...args) => (inspected = idle.then(...args)) })
+      }
+      return { agent }
+    }
+    const policy = projectPolicy('', { repoUrl: h.repoUrl })
+    const web = await saveProject(h, 'WEB', policy)
+    const api = await saveProject(h, 'API', policy)
+    const outside = await saveProject(h, 'EXTERNAL', policy)
+    const route = async (ids = [web.id, api.id]) => {
+      const result = await h.callRoute('/dsh-spec-robot/projects', {
+        action: 'route', botId: 'legacy-qq', projectIds: [web.id, api.id, outside.id],
+        groups: [{ groupId: 'g', projectIds: ids }], defaultProjectId: null,
+      })
+      assert.equal(result.status, 200, result.body.error)
+    }
+    await route()
+    const board = h.readBoard()
+    Object.assign(board.issues[0], {
+      projectId: api.id, sourceText: '用户表格列自定义并跨设备保存', title: '用户列偏好',
+      routingSource: 'description', assignment: '用户管理', platform: 'qq', botId: 'legacy-qq',
+      accountId: 'test-app', conversation: 'group:g', ...fields,
+    })
+    writeFileSync(h.issueStorePath, JSON.stringify(board))
+    const start = await h.callRoute('/dsh-spec-robot/analyze', { id: 1 })
+    assert.equal(start.status, 200, start.body.message)
+    const initial = h.readIssue()
+    const { analysisAgentId, sessionId, analysisId } = initial.pipeline
+    const pair = [
+      { choice: 1, confidence: 0.85, assignment: '列显隐与拖动排序' },
+      { choice: 2, confidence: 0.98, assignment: '保存当前用户的列偏好' },
+    ]
+    const report = (matches, agentId = analysisAgentId) => h.tools.spec_robot_issue_pipeline.execute({
+      id: 1, action: 'report', summary: '仅后端', spec: defaultSpec(), plan: defaultPlan(),
+      brief: { summary: '列偏好', featurePaths: [] },
+      ...(matches && { correction: { reason: 'src/app.js:1 仅提供服务，仓库无表格组件', matches } }),
+    }, { agent: { id: agentId } })
+    await run({ h, api, web, leads, pair, report, route, initial, analysisId, sessionId })
+    await inspected
+  } finally { h.cleanup() }
+}
+
+check('021 纠偏补齐协作项目，分析退出前禁止单项修复，仅开启一次联合分析', () => withCorrection(async ({ h, api, web, leads, pair, report, initial, sessionId, analysisId }) => {
+  const prompt = h.controller.prompts[0].text
+  assert.match(prompt, /correction/)
+  for (const project of [web, api]) assert.ok(prompt.includes(project.name))
+  assert.doesNotMatch(prompt, /EXTERNAL/)
+  assert.equal((await report(pair, 'unrelated')).ok, false)
+  assert.deepEqual(h.readIssue(), initial)
+  const result = await report(pair)
+  assert.ok(result.ok, result.summary)
+  assert.equal((await h.tools.spec_robot_autofix.execute({ id: 1, action: 'fix' }, {})).ok, false)
+  assert.equal(leads.length, 0)
+  h.idle(sessionId)
+  await waitFor(() => h.readIssue().joint?.sessions?.analysis, '纠偏后联合分析主会话', 30000)
+  const item = h.readIssue()
+  assert.equal(item.projectId, api.id)
+  assert.deepEqual(item.tasks.map(t => t.projectId), [api.id, web.id])
+  assert.deepEqual(item.tasks.map(t => t.assignment), [pair[1].assignment, pair[0].assignment])
+  assert.equal(item.pipeline, undefined)
+  assert.equal(item.correction.analysisId, analysisId)
+  assert.equal(item.correction.sessionId, sessionId)
+  assert.equal(item.sourceText, initial.sourceText)
+  assert.equal(h.readBoard().issues.length, 1)
+  assert.equal((await report(pair)).ok, false)
+  assert.deepEqual(leads.map(l => l.phase), ['analysis'])
+  assert.equal(new Set(leads[0].paths).size, 2)
+  h.idle(leads[0].sessionId)
+  await waitFor(() => h.readIssue().joint.status === 'failed', '模拟协调会话已退出')
+}))
+
+check('021 纠偏空结果、低分、缺原项目、越界和过期候选均不得单仓修复', async () => {
+  for (const mode of ['omitted', 'empty', 'low', 'missing', 'outside', 'stale', 'changedAfterReport']) {
+    await withCorrection(async ({ h, api, pair, report, route, sessionId }) => {
+      if (mode === 'stale') await route([api.id])
+      if (mode === 'low') pair[0].confidence = 0.84
+      if (mode === 'outside') pair[0].choice = 3
+      const result = await report(mode === 'omitted' ? undefined : mode === 'empty' ? [] : mode === 'missing' ? [pair[0]] : pair)
+      assert.ok(result.ok, `${mode}: ${result.summary}`)
+      if (mode === 'changedAfterReport') {
+        assert.equal(h.readIssue().pipeline.correction.status, 'pending')
+        await route([api.id])
+      }
+      h.idle(sessionId)
+      const item = await waitFor(() => {
+        const current = h.readIssue()
+        return current.pipeline?.correction?.status === 'blocked' && current
+      }, `${mode}: 拦截不完整的方案`)
+      assert.ok(item.pipeline.correction.reason)
+      assert.equal(item.projectId, api.id)
+      assert.equal(item.tasks, undefined)
+      assert.equal((await h.callRoute('/dsh-spec-robot/fix', { id: 1 })).status, 400)
+      assert.equal((await h.tools.spec_robot_autofix.execute({ id: 1, action: 'fix' }, {})).ok, false)
+      assert.equal(h.controller.sessions.length, 1)
+    })
+  }
+})
+
+check('021 纠偏待复检时出现脏树，转失败并解除 pending，可重新分析', () => withCorrection(async ({ h, pair, report, initial, sessionId, analysisId }) => {
+  const result = await report(pair)
+  assert.ok(result.ok, result.summary)
+  assert.equal(h.readIssue().pipeline.correction.status, 'pending')
+  writeFileSync(join(initial.pipeline.worktree, 'src', 'app.js'), 'export const value = 99\n')
+  h.idle(sessionId)
+  await waitFor(() => h.readIssue().pipeline?.status === 'failed', '工作区复检失败')
+  const item = h.readIssue()
+  assert.equal(item.pipeline.correction.status, 'blocked')
+  assert.equal(item.tasks, undefined)
+  assert.equal(item.joint, undefined)
+  const retry = await h.callRoute('/dsh-spec-robot/analyze', { id: 1 })
+  assert.equal(retry.status, 200, retry.body.message)
+  const next = h.readIssue().pipeline
+  assert.notEqual(next.analysisId, analysisId)
+  assert.equal(next.status, 'analyzing')
+  h.idle(next.sessionId)
+  await waitFor(() => h.readIssue().pipeline?.status === 'failed', '无报告的新一轮会话已结束')
+}))
+
+check('021 纠偏保留原项目或显式标识，继续独立分析不创建联合会话', async () => {
+  for (const explicit of [false, true]) {
+    await withCorrection(async ({ h, api, pair, report, sessionId }) => {
+      if (explicit) assert.doesNotMatch(h.controller.prompts[0].text, /项目说明 WEB/)
+      const result = await report(explicit ? undefined : [pair[1]])
+      assert.ok(result.ok, result.summary)
+      h.idle(sessionId)
+      await waitFor(() => h.readIssue().pipeline?.status === 'analyzed' && !h.readIssue().pipeline.correction, '单项分析结束')
+      assert.equal(h.readIssue().projectId, api.id)
+      assert.equal(h.readIssue().joint, undefined)
+      assert.equal(h.controller.sessions.length, 1)
+    }, explicit ? { sourceText: '#API 仅添加偏好接口', routingSource: undefined } : {})
+  }
+})
+
 // 同一远程、同一编号故意制造冲突；唯一不同的执行身份是项目。
 async function seedSharedIssue(h) {
   const projects = []

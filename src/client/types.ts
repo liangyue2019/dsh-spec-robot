@@ -126,6 +126,7 @@ export interface JointRun {
 
 export interface Issue {
   joint?: JointRun
+  correction?: { reason: string; analysisId: string; sessionId: string }
   routingDiagnostic?: RoutingDiagnostic
   projectId?: string | null
   assignment?: string
@@ -368,6 +369,7 @@ export interface PublishApproval {
 /** 一条问题的流水线状态。 */
 export interface IssuePipeline {
   jointRunId?: string
+  correction?: { status: 'pending' | 'blocked'; reason: string }
   projectConfig?: ProjectAutoFix & { projectId: string }
   clarification?: string
   status: PipelineStatus

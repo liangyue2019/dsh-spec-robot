@@ -301,5 +301,5 @@ export function createJoint({ ctx, runtime, loadBoard, saveBoard, issueStorePath
     }
     if (dirty) saveBoard(board)
   }
-  return { handler, tool, recover, analyze: id => request({ id, action: 'analyze' }) }
+  return { handler, tool, recover, analyze: (id, clarification) => request({ id, action: 'analyze', clarification }) }
 }

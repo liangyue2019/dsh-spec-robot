@@ -220,7 +220,11 @@ export function confidenceLabel(value?: number) {
 }
 
 /** 禁止从父项的兼容字段推断操作目标，必须传入任务投影或单项目问题。 */
-export function actionBody(kind: ActionKind, issue: Pick<Issue, 'id' | 'projectId' | 'tasks'>, fields = {}) {
+export function actionBody(kind: ActionKind, issue: Pick<Issue, 'id' | 'projectId' | 'tasks' | 'correction' | 'pipeline'>, fields = {}) {
+  if (issue.correction) throw new Error('归属已纠偏，请从问题级联合流程操作。')
+  if (issue.pipeline?.correction && (kind !== 'analyze' || issue.pipeline.correction.status !== 'blocked')) {
+    throw new Error('项目归属尚未确认，暂不能执行该操作。')
+  }
   if (issue.tasks || issue.projectId === null) throw new Error('请先选择项目任务。')
   const target = issue.projectId === undefined ? { id: issue.id } : { id: issue.id, projectId: issue.projectId }
   if (kind === 'publish-confirm') return { ...target, confirm: true }
@@ -230,7 +234,7 @@ export function actionBody(kind: ActionKind, issue: Pick<Issue, 'id' | 'projectI
 /** 明确区分普通修复、确认假设、补充分析，永不发送发布确认字段。 */
 export function reviewAction(pipeline: IssuePipeline, choice: 'fix' | 'confirm' | 'clarify', draft = ''): ReviewAction | null {
   const { analysisId } = pipeline
-  if (!analysisId) return null
+  if (!analysisId || pipeline.correction) return null
   const pending = reviewItems(pipeline.spec?.openQuestions).length > 0
   if (choice === 'clarify') {
     const clarification = draft.trim()
@@ -556,6 +560,7 @@ export interface PanelActions {
 export function panelActions(pipeline: IssuePipeline | undefined | null, autofixReady: boolean, analysisReady = autofixReady): PanelActions {
   const none: PanelActions = { analyze: false, fix: false, publish: false, confirmPartial: false }
   if (!analysisReady) return none
+  if (pipeline?.correction) return { ...none, analyze: pipeline.correction.status === 'blocked' && canAnalyze(pipeline) }
   if (!autofixReady) return { ...none, analyze: canAnalyze(pipeline) }
   if (!pipeline) return { ...none, analyze: true }
 

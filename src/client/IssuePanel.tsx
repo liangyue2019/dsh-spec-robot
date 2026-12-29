@@ -284,7 +284,8 @@ function PipelineBlock({ pipeline, children, joint }: { pipeline: IssuePipeline;
   const [fixOpen, setFixOpen] = useState(false)
   const detailsRegionId = useId()
   const fixRegionId = useId()
-  const meta = joint && pipeline.status === 'fixed' ? { label: '已修复，等待联合验证', color: 'gold' }
+  const meta = pipeline.correction?.status === 'pending' ? { label: '核对归属中', color: 'processing' }
+    : joint && pipeline.status === 'fixed' ? { label: '已修复，等待联合验证', color: 'gold' }
     : PIPELINE_META[pipeline.status] ?? { label: pipelineStatusLabel(pipeline.status), color: 'default' }
   const hasBrief = Boolean(pipeline.brief)
   const analysisText = (pipeline.summary ?? '').trim()
@@ -457,7 +458,7 @@ function RoutingInfo({ issue, block, loading, onRematch }: {
     pending: '当时未匹配', unchanged: '保留原归属' })[d.outcome]
   return <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'baseline' }}>
     <details style={{ flex: '1 1 210px', fontSize: 12, color: INK_SECONDARY, lineHeight: 1.7 }}>
-      <summary style={{ cursor: 'pointer' }}>匹配诊断 · {outcome || '暂无记录'}</summary>
+      <summary style={{ cursor: 'pointer' }}>{issue.correction ? '纠偏前的匹配诊断' : '匹配诊断'} · {outcome || '暂无记录'}</summary>
       {!d ? '此问题未保存匹配诊断，无法还原当时的判断。' : <>
         <div>{d.reason}</div>
         <div>{new Date(d.at).toLocaleString()} · {d.manual ? '手动重新识别' : '收件时判断'} · {d.attempted ? '已尝试智能匹配' : '未调用模型'} · {d.elapsedMs} 毫秒</div>
@@ -508,7 +509,10 @@ function IssueCard({ issue, label, buttons, children }: {
             style={{ objectFit: 'cover', borderRadius: 6 }} alt={item.file} />)}
         </Space>
       </Image.PreviewGroup>}
-      {issue.routingSource === 'description' && !issue.pipeline && !issue.tasks?.some(task => task.pipeline) &&
+      {issue.correction && <Alert type="info" role="status" showIcon message="归属纠偏：已补充协作项目"
+        description={<><div>{issue.correction.reason}</div>
+          {issue.correction.sessionId && <Muted size={12}>原分析会话：{issue.correction.sessionId}</Muted>}</>} />}
+      {!issue.correction && issue.routingSource === 'description' && !issue.pipeline && !issue.tasks?.some(task => task.pipeline) &&
         <Muted>智能归属不会自动启动代码分析。请先核对项目与分工，再手动分析。</Muted>}
       {children}
       <SourceInfo issue={issue} />
@@ -555,7 +559,7 @@ function TaskContent({ issue, nested, projectName, assignment, routing, rematchi
   const canPublish = actions.publish && !actions.confirmPartial
   const canConfirmPartial = actions.confirmPartial
   const busy = busyKind !== null || rematching
-  const analyzeLabel = pipeline && pipeline.status !== 'failed' ? '重新分析' : '分析'
+  const analyzeLabel = pipeline && (pipeline.status !== 'failed' || pipeline.correction) ? '重新分析' : '分析'
 
   const buttons = canAnalyze || canFix || canPublish || canConfirmPartial
         ? (
@@ -587,7 +591,11 @@ function TaskContent({ issue, nested, projectName, assignment, routing, rematchi
         {routing}
         {issue.assignment && <div style={{ whiteSpace: 'pre-line' }}><b>项目分工：</b>{issue.assignment}</div>}
         {actionError && <Alert type="error" role="alert" showIcon message={actionError} />}
-        {analysisHint && (!pipeline || pipeline.status === 'failed') && <Muted size={12}>{analysisHint}</Muted>}
+        {pipeline?.correction && <Alert type={pipeline.correction.status === 'blocked' ? 'warning' : 'info'} role="status" showIcon
+          message={pipeline.correction.status === 'blocked' ? '项目归属待核实，暂不能单独修复' : '正在核对项目归属，请等待分析结束'}
+          description={<><div>{pipeline.correction.reason}</div>
+            {pipeline.correction.status === 'blocked' && canAnalyze && <div>核对项目说明和机器人路由后，可重新分析。</div>}</>} />}
+        {analysisHint && (!pipeline || pipeline.status === 'failed' || pipeline.correction) && <Muted size={12}>{analysisHint}</Muted>}
         {canAnalyze && !autofixReady && <Muted size={12}>仅手动只读分析。需要修复时，请在项目管理中启用项目自动修复。</Muted>}
         {pipeline?.projectConfig && <Muted size={12}>
           本轮仓库：{pipeline.projectConfig.localPath || pipeline.projectConfig.repoUrl}
@@ -942,7 +950,7 @@ function PanelContent({ ctx, panel, panelMenu, onPanelChange }: PanelProps) {
               const failed = tasks.filter(task => actionErrors[`${issue.id}:${task.projectId}`] ||
                 ['failed', 'fix_failed', 'verify_failed'].includes(task.pipeline?.status ?? '')).length
               const joint = board && jointView(board, issue.id)
-              const content = tasks.map(task => taskContent({ ...shared, ...task }, true, !!joint))
+              const content = tasks.map(task => taskContent({ ...shared, ...task }, true, !!joint || !!issue.correction))
               return <IssueCard key={issue.id} issue={issue} label={names.join('、')}>
                 {routingInfo(issue)}
                 {joint && <JointPanel model={joint} visible={tasks.length} busy={!!jointBusy[issue.id] || rematching === issue.id}

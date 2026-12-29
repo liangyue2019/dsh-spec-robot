@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { sealFixSession } from '../issueWorkspace.js'
+import { attachSingleSession, sealFixSession } from '../issueWorkspace.js'
 
 function fixture(t) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'joint-seal-')))
@@ -94,4 +94,72 @@ test('020 持久化失败拒绝归集，重试必须重新 flush；并发加入�
   }
   await assert.rejects(other.seal())
   assert.ok(!other.calls.includes('delete'))
+})
+
+function singleFixture(t) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'single-issue-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const path = join(root, 'issue-13')
+  mkdirSync(path)
+  const issue = { id: 13, title: '表格列设置', pipeline: { worktree: path } }
+  const rows = [], resources = [{ kind: 'dir', path }]
+  const registry = {
+    async findByMainDirectory(dir) { assert.equal(dir, path); return rows.slice() },
+    resolveBySession(id) { return rows.find(row => row.sessionIds.includes(id)) },
+    get(id) { return rows.find(row => row.id === id) },
+    environments: { get: () => ({ resources }) },
+    async create(dir, title) {
+      assert.equal(dir, path)
+      const row = { id: randomUUID(), defaultEnvironmentId: randomUUID(), title, sessionIds: [],
+        async setTitle(value) { this.title = value },
+        async attachSession(id) { this.sessionIds.unshift(id) },
+        getSessionHeaders() { return this.sessionIds.map(id => ({ id, cwd: path })) },
+      }
+      rows.push(row)
+      return row
+    },
+  }
+  const ctx = { get: key => key === 'workspaceRegistry' ? registry : undefined }
+  const attach = sid => attachSingleSession(ctx, issue, path, sid)
+  return { registry, root, path, resources, rows, attach }
+}
+
+test('021 单项目分析、修复、验证归于同一工作区，重复挂接不改变顺序', async t => {
+  const f = singleFixture(t)
+  const id = await f.attach('analysis')
+  for (const sid of ['fix', 'verify', 'fix']) assert.equal(await f.attach(sid), id)
+  assert.equal(f.rows.length, 1)
+  assert.equal(f.rows[0].title, '[#13] 表格列设置')
+  assert.deepEqual(f.rows[0].sessionIds, ['verify', 'fix', 'analysis'])
+  assert.deepEqual(f.resources, [{ kind: 'dir', path: f.path }])
+})
+
+test('021 旧分析登记可升级，拒绝其他工作区、多个根目录及重复登记', async t => {
+  const f = singleFixture(t)
+  const row = await f.registry.create(f.path, '问题 #13 分析')
+  await row.attachSession('analysis')
+  await f.attach('fix')
+  assert.equal(row.title, '[#13] 表格列设置')
+  f.resources.push({ kind: 'dir', path: f.root })
+  await assert.rejects(f.attach('verify'))
+  f.resources.pop()
+  row.title = '用户工作区'
+  await assert.rejects(f.attach('verify'))
+  assert.equal(row.title, '用户工作区')
+  row.title = '[#13] 表格列设置'
+  await f.registry.create(f.path, row.title)
+  await assert.rejects(f.attach('verify'))
+  assert.deepEqual(row.sessionIds, ['fix', 'analysis'])
+})
+
+test('021 不迁移已属其他工作区的会话，不给来源不明的会话增添写根', async t => {
+  const f = singleFixture(t)
+  const row = await f.registry.create(f.path, '问题 #13 分析')
+  await row.attachSession('analysis')
+  row.getSessionHeaders = () => [{ id: 'analysis', cwd: f.root }]
+  await assert.rejects(f.attach('fix'))
+  assert.equal(row.title, '问题 #13 分析')
+  f.registry.resolveBySession = () => ({ id: 'other' })
+  await assert.rejects(f.attach('verify'))
+  assert.deepEqual(row.sessionIds, ['analysis'])
 })
