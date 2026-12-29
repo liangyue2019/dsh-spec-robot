@@ -14,6 +14,11 @@ test('022 审阅字段合法、问题按序、推荐不能越界',()=>{
 })
 test('022 三题按原题号汇总，禁止漏答、伪造答案和过期提交',()=>{
   const submit = (values,more={})=>resolveAnswers(record,{reviewVersion:'v',decisions:values,...more})
+  const partial = [decisions[0]]
+  assert.throws(()=>submit(partial),/第 1 题/)
+  const reply = resolveAnswers(record,{reviewVersion:'v',decisions:partial},undefined,false)
+  assert.equal(reply.answer,'3. 自定义')
+  assert.deepEqual(reply.reviewContext,[{number:3,question:'其他？',answer:'自定义'}])
   assert.equal(submit(decisions,{clarification:'备注'}).answer,'1. 甲\n2. 乙\n3. 自定义\n备注')
   for(const bad of [[],[...decisions,decisions[0]],...['Q3','Q1'].map(id=>[{id,choiceIndex:5},...decisions.slice(1)]),[{...decisions[0],choiceIndex:0},...decisions.slice(1)]])assert.throws(()=>submit(bad))
   assert.throws(()=>submit(decisions,{reviewVersion:'old'}));assert.throws(()=>submit(decisions,{clarification:'长'.repeat(1000)}))

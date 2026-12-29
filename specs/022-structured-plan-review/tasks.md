@@ -11,7 +11,7 @@
 - [X] T006 [US1] 在 src/client/Review.tsx 用统一审阅模型展示业务区和默认折叠技术/环境详情，同时支持旧 openQuestions/assumptions 回退
 - [X] T007 [US1] 在 src/client/JointPanel.tsx 接入同一审阅模型，确保完整项目名单、责任和跨项目验收始终明确
 ## Phase 4 User Story 2 - 逐题回答与安全执行 (P1)
-- Independent Test：至少三个待决事项依次选择推荐、其他选项和自定义后，按问题 ID 传给修复 Agent；缺答、非法选项、超长内容或旧轮次请求零执行。
+- Independent Test：至少三个待决事项依次选择推荐、其他选项和自定义后，按问题 ID 传给修复 Agent；缺答不启动修复，但可带部分答复重新分析；非法选项、超长内容或旧轮次请求零执行。
 - [X] T008 [P] [US2] 在 test/pipeline-view.mjs 覆盖逐题答案映射、漏答/越界/自定义/长度限制及旧轮失效
 - [X] T009 [US2] 在 src/client/Review.tsx 为每个单项目决策提供独立选择/自定义值、推荐标记和必答校验，保留显式确认与补充分析分离
 - [X] T010 [US2] 在 src/client/JointPanel.tsx 增加联合逐题决策输入、补充说明和完整范围确认，绑定当前 runId
