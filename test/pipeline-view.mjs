@@ -1325,6 +1325,18 @@ check('022 业务审阅兼容历史内容，三题需独立选择且绑定当前
   assert.throws(()=>view.reviewInput({reviewVersion:'v',review:{decisions:[{...decisions[0],recommendedIndex:9}]}},[], '',false))
 })
 
+check('022 联合卡片与弹窗共享业务正文，预览不再平铺接口约定', () => {
+  const panel = readFileSync(new URL('../src/client/JointPanel.tsx', import.meta.url), 'utf8')
+  const review = readFileSync(new URL('../src/client/Review.tsx', import.meta.url), 'utf8')
+  assert.ok(panel.includes('<PlanContent') && review.includes('<PlanContent'))
+  assert.ok(!panel.includes('{joint.contract}'))
+  assert.match(review, /<details><summary[^>]*>技术实现详情/)
+  assert.match(review, /<details><summary[^>]*>执行环境/)
+  const joint = {runId:'current',summary:'长方案',contract:'接口',review:{need:'自定义列',steps:['保存布局'],criteria:['同步生效'],decisions:[]}}
+  assert.equal(view.reviewProjection(joint, []).need,'自定义列')
+  assert.deepEqual(view.reviewProjection(joint, []).steps,['保存布局'])
+})
+
 let failed = 0
 for (const [name, fn] of checks) {
   try {

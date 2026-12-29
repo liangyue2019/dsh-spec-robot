@@ -1,8 +1,8 @@
 import React, { useState } from 'react'
 import { Alert, Button, Input, Modal, Space, Tag, theme } from 'antd'
 import type { JointRun } from './types'
-import { PlanReview, StaleReview, safeReviewText } from './Review'
-import { jointBody, pipelineStatusLabel, reviewItems, type JointAction, type JointView } from './pipelineView'
+import { PlanContent, PlanReview, StaleReview, safeReviewText } from './Review'
+import { jointBody, pipelineStatusLabel, type JointAction, type JointView } from './pipelineView'
 
 const stages: Record<JointRun['status'], string> = {
   preparing: '准备工作区', analyzing: '联合分析中', planned: '待确认方案', fixing: '协同修复中',
@@ -15,17 +15,13 @@ function Plan({ model }: { model: JointView }) {
   const { joint, participants } = model
   if (!joint) return null
   const names = new Map(participants.map(({ task, name }) => [task.projectId, name]))
-  const questions = reviewItems(joint.questions)
-  return <div style={{ display: 'grid', gap: 6, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-    {joint.summary && <div><b>统一方案：</b>{joint.summary}</div>}
-    {joint.contract && <div><b>跨项目约定：</b>{joint.contract}</div>}
+  const parts = participants.map(({name, task}) => ({name, projectId:task.projectId,
+    assignment:task.assignment, pipeline:task.pipeline ?? {status:'preparing' as const}}))
+  return <div style={{ display: 'grid', gap: 12, marginTop: 12, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+    <PlanContent title={model.title} joint={joint} parts={parts} />
     {!!joint.batches?.length && <div><b>执行顺序：</b>{joint.batches.map(batch =>
       batch.map(id => names.get(id) || id).join(' ＋ ')).join(' → ')}（同批并行）</div>}
-    {joint.clarification && <div><b>补充信息：</b>{joint.clarification}</div>}
-    {!!questions.length && <div><b>方案中的待决事项：</b><ol style={{ paddingInlineStart: 22, marginBlock: 4 }}>
-      {questions.map((question, i) => <li key={i}>{question}</li>)}</ol></div>}
-    {joint.answer && <div><b>确认时答复：</b>{joint.answer}</div>}
-    {joint.fixSummary && <div><b>协同修复结果：</b>{joint.fixSummary}</div>}
+    {joint.fixSummary && <div><b>协同修复结果：</b>{safeReviewText(joint.fixSummary)}</div>}
   </div>
 }
 
@@ -90,10 +86,10 @@ export default function JointPanel({ model, visible, busy, onSubmit }: {
     {!dialog && errorAlert}
     {joint?.workspaceWarning && <Alert type="warning" role="status" message={joint.workspaceWarning} showIcon />}
     {joint?.error && <Alert type="error" role="alert" message={joint.error} showIcon />}
-    {joint?.summary && <details key={status === 'planned' ? 'planned' : 'summary'}>
+    {(joint?.review || joint?.summary || joint?.contract) && <details key={joint.runId}>
       <summary style={{ cursor: 'pointer' }}>联合方案与约定</summary><Plan model={model} />
     </details>}
-    {joint?.verification && <div style={{ whiteSpace: 'pre-wrap' }}><b>联合验收：</b>{joint.verification}</div>}
+    {joint?.verification && <div style={{ whiteSpace: 'pre-wrap' }}><b>联合验收：</b>{safeReviewText(joint.verification)}</div>}
     {joint && <details style={{ fontSize: 12, color: token.colorTextSecondary }}>
       <summary style={{ cursor: 'pointer' }}>协调会话与项目进度</summary>
       {joint.workspaceId && <div>工作区：{joint.workspaceId}{joint.round && ` · 第${joint.round}轮`}</div>}

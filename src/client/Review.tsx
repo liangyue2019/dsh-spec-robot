@@ -85,11 +85,6 @@ export function PlanReview({ id, title, parts, joint, busy, error, allowAnalyze,
     } catch (e) { setProblem(e instanceof Error ? e.message : '提交失败，请重试。') }
     finally { lock.current = false }
   }
-  const list = (items: string[], empty = '原方案未单列') => items.length
-    ? <ul style={{ margin: 0, paddingInlineStart: 20 }}>{items.map((s,i) => <li key={i}>{safeReviewText(s)}</li>)}</ul>
-    : <span style={{ color: token.colorTextSecondary }}>{empty}</span>
-  const section = (name: string, content: React.ReactNode) => <section style={{ display:'grid',gap:6, minWidth: 0 }}>
-    <strong style={{ color:token.colorTextHeading }}>{name}</strong>{content}</section>
   const total = answers.reduce((n,a) => {
     const i = view.decisions.findIndex(d => d.id === a.id)
     return n + `${i+1}. ${'customText' in a ? a.customText.trim() : view.decisions[i]?.options[a.choiceIndex]?.label ?? ''}`.length + 1
@@ -97,7 +92,6 @@ export function PlanReview({ id, title, parts, joint, busy, error, allowAnalyze,
   const warning = problem || error
   const missingTests = parts.filter(p => !p.pipeline.projectConfig?.testCommand?.trim()).map(p => p.name)
   const remotes = parts.filter(p => p.pipeline.projectConfig?.repoUrl).map(p => p.name)
-  const need = joint && !joint.review?.need ? title : view.need || title
   return <Modal open centered width={780} title={<div style={{overflowWrap:'anywhere',paddingRight:28}}>#{id} · {safeReviewText(title)}</div>} onCancel={onCancel}
     closable={!busy} maskClosable={false} keyboard={!busy} styles={{body:{maxHeight:'min(65vh, calc(100dvh - 230px))',overflowY:'auto',paddingRight:8}}}
     footer={<div style={{display:'grid',gap:10}}>
@@ -115,12 +109,48 @@ export function PlanReview({ id, title, parts, joint, busy, error, allowAnalyze,
           : '发布范围请核对下方执行环境。'}</div>
         {!!missingTests.length && <div style={{color:token.colorWarningText}}>{missingTests.join('、')} 缺少测试命令，最多部分验证。</div>}
       </div>
+      <PlanContent title={title} joint={joint} parts={parts} editor={{answers,update,disabled}} />
+      <label>其他补充要求（选填，请勿填写凭据）
+        <Input.TextArea disabled={disabled} rows={3} value={draft} maxLength={1000} onChange={e=>{setDraft(e.target.value); setProblem('')}} />
+      </label>
+      <div style={{color:total>1000 ? token.colorError : token.colorTextSecondary,fontSize:13}}>答复合计 {total}/1000 字，将保存并发送给 Agent。{allowAnalyze && '补充并重新分析将替换原方案、修复及验证记录，可能丢弃未推送的改动，不会启动修复。'}</div>
+    </div>
+  </Modal>
+}
+
+/** 卡片和确认弹窗使用相同的分区与快照；只有弹窗持有可编辑的答复。 */
+export function PlanContent({title, joint, parts, editor}: Pick<Props, 'title' | 'joint' | 'parts'> & {
+  editor?: { answers: DecisionAnswer[]; update: (answer: DecisionAnswer) => void; disabled: boolean }
+}) {
+  const { token } = theme.useToken()
+  const record = joint ?? parts[0].pipeline
+  const view = reviewProjection(record, parts.map(p => p.pipeline))
+  const need = joint && !joint.review?.need ? title : view.need || title
+  const list = (items: string[], empty = '原方案未单列') => items.length
+    ? <ul style={{ margin: 0, paddingInlineStart: 20 }}>{items.map((s,i) => <li key={i}>{safeReviewText(s)}</li>)}</ul>
+    : <span style={{ color: token.colorTextSecondary }}>{empty}</span>
+  const section = (name: string, content: React.ReactNode) => <section style={{ display:'grid',gap:6, minWidth: 0 }}>
+    <strong style={{ color:token.colorTextHeading }}>{name}</strong>{content}</section>
+  return <div style={{display:'grid',gridTemplateColumns:'minmax(0, 1fr)',gap:17,overflowWrap:'anywhere',lineHeight:1.7,whiteSpace:'pre-wrap'}}>
       {section('需求理解', safeReviewText(need))}
       {section('预期效果',list(view.effects.filter(effect => effect !== need)))}
       {section('实施方案',view.steps.length ? list(view.steps) : (record.summary !== need && safeReviewText(record.summary)) || '详见原方案与技术实现详情。')}
       {section('项目分工',parts.map(p=><div key={p.projectId}><Tag>{p.name}</Tag>{safeReviewText(p.assignment || p.pipeline.spec?.desiredBehavior || '本项目负责实施')}</div>))}
       {section('当前假设',list(view.assumptions,'未记录假设'))}
       {section('待决事项',view.decisions.length ? view.decisions.map((d,i)=>{
+        if (!editor) {
+          const saved = record.reviewAnswers?.find(a => a.id === d.id)
+          return <div key={d.id}>
+            <b>{i+1}. {safeReviewText(d.question)}</b>
+            {d.options.map((o,k) => <div key={k} style={{paddingInlineStart:16}}>
+              {safeReviewText(o.label)} {k === d.recommendedIndex && <Tag color="blue">推荐</Tag>}
+              {saved && 'choiceIndex' in saved && saved.choiceIndex === k && <Tag color="green">已选</Tag>}
+              {o.impact && <span style={{color:token.colorTextSecondary}}> · {safeReviewText(o.impact)}</span>}
+            </div>)}
+            {saved && 'customText' in saved && <div>自定义答复：{safeReviewText(saved.customText)}</div>}
+          </div>
+        }
+        const {answers, update, disabled} = editor
         const answer = answers.find(a=>a.id===d.id)
         const custom = answer && 'customText' in answer
         return <fieldset key={d.id} style={{minWidth:0,margin:0,padding:12,border:`1px solid ${token.colorBorderSecondary}`,borderRadius:8}}>
@@ -134,7 +164,7 @@ export function PlanReview({ id, title, parts, joint, busy, error, allowAnalyze,
           {custom && <Input.TextArea aria-label={`第${i+1}题自定义回答`} disabled={disabled} value={answer.customText} maxLength={1000}
             onChange={e=>update({id:d.id,customText:e.target.value})} />}
         </fieldset>
-      }) : view.questions.length ? <>{list(view.questions)}<div>旧方案没有预设选项。可在下方按题号补充，留空确认表示按现有假设继续。</div></> : '无待决事项')}
+      }) : view.questions.length ? <>{list(view.questions)}{editor && <div>旧方案没有预设选项。可在下方按题号补充，留空确认表示按现有假设继续。</div>}</> : '无待决事项')}
       {section('验收标准',list(view.criteria))}
       {section('影响范围及风险',list(view.risks,'未单列风险，请核对实施范围。'))}
       <details><summary style={{cursor:'pointer'}}>技术实现详情</summary>
@@ -160,13 +190,8 @@ export function PlanReview({ id, title, parts, joint, busy, error, allowAnalyze,
           ? `${safeReviewText(p.projectConfig.repoUrl)} · ${p.projectConfig.prMode === 'api' ? '草稿 PR' : '比对链接'}`
           : '仅本地，不推送'}</div></div>)}</details>
       {record.clarification && <div>分析时补充：{safeReviewText(record.clarification)}</div>}
-      {record.answer && <div>上次答复：{safeReviewText(record.answer)}</div>}
-      <label>其他补充要求（选填，请勿填写凭据）
-        <Input.TextArea disabled={disabled} rows={3} value={draft} maxLength={1000} onChange={e=>{setDraft(e.target.value); setProblem('')}} />
-      </label>
-      <div style={{color:total>1000 ? token.colorError : token.colorTextSecondary,fontSize:13}}>答复合计 {total}/1000 字，将保存并发送给 Agent。{allowAnalyze && '补充并重新分析将替换原方案、修复及验证记录，可能丢弃未推送的改动，不会启动修复。'}</div>
+      {record.answer && <div>{editor ? '上次答复' : '确认时答复'}：{safeReviewText(record.answer)}</div>}
     </div>
-  </Modal>
 }
 
 export function ReviewDialog({pipeline, projectName, projectId, assignment, onSubmit, ...props}: Omit<Props,'parts'|'submit'> & {
