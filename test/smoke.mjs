@@ -288,6 +288,53 @@ function mockProjectModel(f, respond) {
   return () => { f.ctx.get = get }
 }
 
+check('023 测试环境只发一条只读规划请求，缺说明降级，策略或投递失败不泄密', () => withChannelFixture(async start => {
+  const f = start({ wecomSecret: 'fixture-document-marker' })
+  const repo = createRepoFixture()
+  try {
+    const endpoint = 'projects/test-environment'
+    const body = { localPath: repo.work, baseBranch: 'main', testCommand: 'ignored-command' }
+    const calls = []
+    let mode, count = 0
+    const session = { append(event, data) { assert.equal(event, 'sandbox/mode'); mode = data.mode } }
+    const controller = {
+      create({ cwd }) { assert.notEqual(cwd, repo.work); return { sessionId: `s${++count}` } },
+      resolveAgent() { return { agent: { session } } },
+      prompt(payload) { assert.equal(mode, 'read-only'); calls.push(payload) },
+    }
+    const policy = { resolve: () => ({ mode }) }
+    const get = f.ctx.get
+    f.ctx.get = key => key === 'sessionController' ? controller : key === 'sandboxPolicy' ? policy : get?.(key)
+    assert.equal((await f.request(endpoint)).status, 405)
+    assert.equal((await f.request(endpoint, {})).status, 400)
+    assert.equal(count, 0)
+    gitSync(['mv', 'README.md', 'readme.me'], repo.work)
+    writeFileSync(join(repo.work, 'readme.me'), '# test repo\n密码：hidden-password-value\nfixture-document-marker\n')
+    gitSync(['add', 'readme.me'], repo.work)
+    gitSync(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'alternate docs'], repo.work)
+    const result = await f.request(endpoint, body)
+    assert.deepEqual(result.response, { sessionId: 's1' })
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].sessionId, 's1')
+    assert.match(calls[0].content[0].text, /test repo/)
+    assert.match(calls[0].content[0].text, /Docker/)
+    assert.doesNotMatch(calls[0].content[0].text, /ignored-command|hidden-password-value|fixture-document-marker/)
+    gitSync(['mv', 'readme.me', 'other.md'], repo.work)
+    writeFileSync(join(repo.work, 'go.mod'), 'module demo\ngo 1.25\n')
+    gitSync(['add', 'go.mod'], repo.work)
+    gitSync(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'no docs'], repo.work)
+    assert.equal((await f.request(endpoint, body)).status, 200)
+    assert.match(calls[1].content[0].text, /go\.mod/)
+    assert.match(calls[1].content[0].text, /未找到/)
+    controller.prompt = () => { throw Error('fixture-document-marker') }
+    const failed = await f.request(endpoint, body)
+    assert.match(failed.response.error, /投递/)
+    assert.doesNotMatch(failed.response.error, /fixture-document-marker/)
+    policy.resolve = () => ({ mode: 'workspace-write' })
+    assert.match((await f.request(endpoint, body)).response.error, /只读/)
+  } finally { removeTempDir(repo.root) }
+}))
+
 check('014 生成说明只读已提交的基线 README，不落库；拒绝错误请求和不可用模型', () => withChannelFixture(async start => {
   const f = start({ wecomSecret: 'fixture-document-marker' })
   const repo = createRepoFixture()
@@ -5891,12 +5938,13 @@ check('004 补充分析校验代次和 UTF-16 长度，面板可追溯，原文�
     assert.equal(report.ok, true, report.summary)
     assert.deepEqual([...h.webServer.routes.keys()].sort(), [
       '/dsh-spec-robot/bots', '/dsh-spec-robot/credential-state', '/dsh-spec-robot/projects',
-      '/dsh-spec-robot/projects/description',
+      '/dsh-spec-robot/projects/description', '/dsh-spec-robot/projects/test-environment',
       '/dsh-spec-robot/issues', '/dsh-spec-robot/media', '/dsh-spec-robot/autofix/check',
       '/dsh-spec-robot/analyze', '/dsh-spec-robot/fix', '/dsh-spec-robot/publish',
       '/dsh-spec-robot/rematch', '/dsh-spec-robot/joint',
     ].sort())
     assert.equal(h.webServer.routes.get('/dsh-spec-robot/joint').auth, 'required')
+    assert.equal(h.webServer.routes.get('/dsh-spec-robot/projects/test-environment').auth, 'required')
     assert.equal(h.webServer.routes.get('/dsh-spec-robot/rematch').auth, 'required')
     assert.equal(h.webServer.routes.get('/dsh-spec-robot/credential-state').auth, 'required')
     assert.equal(h.webServer.routes.get('/dsh-spec-robot/bots').auth, 'required')

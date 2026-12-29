@@ -1,7 +1,7 @@
 import React, { useContext, useEffect, useRef, useState } from 'react'
 import { Alert, Button, Drawer, Input, InputNumber, Select, Switch, theme } from 'antd'
 import type { Project, ProjectAutoFix, ProjectState } from './types'
-import { applyDescription, descriptionSource, drawerInset, pickProjectDirectory, projectReadError, relatedBots, type Bot } from './configModel'
+import { applyDescription, descriptionSource, drawerInset, openEnvironmentSession, pickProjectDirectory, projectReadError, relatedBots, type Bot } from './configModel'
 import { DirectoryContext } from './DirectoryContext'
 import { platformLabel } from './pipelineView'
 
@@ -27,10 +27,11 @@ const pair = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(mi
 const field = { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 4, alignContent: 'start' }
 const row = { display: 'flex', gap: 10, alignItems: 'center', justifyContent: 'space-between' }
 
-export default function ProjectEditor({ project, bots, botError, state, busy, enabled, error, onSave, onCancel }: {
+export default function ProjectEditor({ project, bots, botError, state, busy: saving, enabled, error, onSave, onCancel, onSessionOpened, sessionBlocked }: {
+  sessionBlocked?: boolean
   bots?: Bot[]; botError: boolean; state: ProjectState
   project?: Project; busy: boolean; enabled?: boolean; error: string
-  onSave: (action: ProjectSave) => void; onCancel: () => void
+  onSave: (action: ProjectSave) => void; onCancel: () => void; onSessionOpened?: () => void
 }) {
   const { token } = theme.useToken()
   const muted = { color: token.colorTextSecondary, fontSize: 12, lineHeight: 1.6 }
@@ -45,7 +46,11 @@ export default function ProjectEditor({ project, bots, botError, state, busy, en
   const generation = useRef<AbortController>()
   const [generationStatus, setGenerationStatus] = useState<Probe>()
   const generating = generationStatus?.state === 'running'
-  useEffect(() => () => { picker.current = undefined; request.current?.abort(); generation.current?.abort() }, [])
+  const planning = useRef<AbortController>()
+  const [opening, setOpening] = useState(false)
+  const [sessionError, setSessionError] = useState('')
+  const busy = saving || opening
+  useEffect(() => () => { picker.current = undefined; request.current?.abort(); generation.current?.abort(); planning.current?.abort() }, [])
   const fix = draft.autoFix
   const repoUrl = fix.repoUrl.trim(), localPath = fix.localPath.trim()
   const hasSource = Boolean(repoUrl || localPath)
@@ -116,6 +121,18 @@ export default function ProjectEditor({ project, bots, botError, state, busy, en
     }
   }
 
+  async function planEnvironment() {
+    if (busy || planning.current || !hasSource || generating || picking || project?.archived || sessionBlocked) return
+    if (draft !== initial && !window.confirm('将使用当前仓库和基线打开新会话。未保存的项目修改会丢失，继续吗？')) return
+    setOpening(true)
+    setSessionError('')
+    try {
+      if (await openEnvironmentSession(ctx, fix, planning)) (onSessionOpened ?? onCancel)()
+    } catch (cause) {
+      setSessionError(cause instanceof Error ? cause.message : '无法打开测试环境会话，请稍后重试。')
+    } finally { setOpening(false) }
+  }
+
   async function checkRepo() {
     request.current?.abort()
     const controller = new AbortController()
@@ -153,7 +170,7 @@ export default function ProjectEditor({ project, bots, botError, state, busy, en
         <span style={muted} role="status">{invalid}</span>
         <div style={{ display: 'flex', gap: 8 }}>
           <Button disabled={busy} onClick={cancel}>取消</Button>
-          <Button type="primary" loading={busy} disabled={!!invalid || generating || !!picking} onClick={save}>{project ? '保存项目' : '创建项目'}</Button>
+          <Button type="primary" loading={saving} disabled={opening || !!invalid || generating || !!picking} onClick={save}>{project ? '保存项目' : '创建项目'}</Button>
         </div>
       </div>
     </>}>
@@ -228,10 +245,19 @@ export default function ProjectEditor({ project, bots, botError, state, busy, en
             options={[{ value: 'all', label: '全部新问题' }, { value: 'high-bug', label: '仅高优先级 Bug' }, { value: 'off', label: '仅手动分析' }]} /></div>
           <div style={field}>SDD 模式<Select aria-label="SDD 模式" value={fix.sddMode} disabled={busy} onChange={sddMode => update({ sddMode })}
             options={[{ value: 'auto', label: '自动检测' }, { value: 'on', label: '强制开启' }, { value: 'off', label: '关闭' }]} /></div>
-          <label style={field}>测试命令<Input value={fix.testCommand} disabled={busy || !fix.enabled} placeholder="例如 pnpm test" onChange={e => update({ testCommand: e.target.value })} /></label>
-          <label style={field}>测试超时（秒）<InputNumber value={fix.testTimeoutSec || null} min={1} max={3600} disabled={busy || (!fix.enabled && !invalidTimeout)}
+          <div style={field}>
+            <div style={{ ...row, flexWrap: 'wrap', gap: 4 }}>
+              <span>测试命令</span>
+              <Button size="small" loading={opening} disabled={busy || !hasSource || generating || !!picking || !!project?.archived || sessionBlocked}
+                onClick={planEnvironment}>搭建测试环境</Button>
+            </div>
+            <Input aria-label="测试命令" value={fix.testCommand} disabled={busy || !fix.enabled} placeholder="例如 pnpm test" onChange={e => update({ testCommand: e.target.value })} />
+          </div>
+          <label style={field}><span style={{ display: 'flex', alignItems: 'center', minHeight: token.controlHeightSM }}>测试超时（秒）</span><InputNumber value={fix.testTimeoutSec || null} min={1} max={3600} disabled={busy || (!fix.enabled && !invalidTimeout)}
             style={{ width: '100%' }} onChange={value => update({ testTimeoutSec: value ?? 0 })} /></label>
         </div>
+        {sessionError && <Alert type="error" role="alert" message={sessionError} style={{ overflowWrap: 'anywhere' }} />}
+        <div style={muted} role="status">{opening ? '正在创建测试环境会话…' : sessionBlocked ? '请先保存或放弃共享设置和机器人草稿，再打开方案会话。' : !hasSource ? '请先填写远程仓库地址或本地仓库路径。' : '搭建测试环境会打开新会话，根据项目说明和本机工具提出方案，不会自动安装。'}</div>
         {fix.enabled && <div style={muted}>自动分析只读，智能归属的问题需手动分析。修复需手动触发。仅填写可信命令；留空时最多部分验证，发布前需人工确认。</div>}
         <div style={field}>发布方式<Select aria-label="发布方式" disabled={busy || !fix.enabled || !repoUrl} value={fix.prMode} onChange={prMode => update({ prMode })}
           options={[{ value: 'compare-link', label: '推送并生成比对链接' }, { value: 'api', label: 'GitHub API 创建 PR' },

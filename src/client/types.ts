@@ -47,6 +47,7 @@ export interface RowConfigProps {
   t?: (key: string) => string
   /** 表单有未保存草稿时通知外层（抽屉用于关闭前确认）。 */
   onDirtyChange?: (dirty: boolean) => void
+  onSessionOpened?: () => void
   /** 保存请求进行中时通知外层（抽屉据此暂时禁用关闭）。 */
   onSavingChange?: (saving: boolean) => void
 }

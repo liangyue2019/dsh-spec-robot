@@ -162,6 +162,7 @@ export default function SettingsDrawer(props: { ctx?: ClientContext; open: boole
           view="page"
           form={pageForm}
           onDirtyChange={setDirty}
+          onSessionOpened={onClose}
           onSavingChange={setSaving}
         />
       )}

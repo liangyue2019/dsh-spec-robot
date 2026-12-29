@@ -38,6 +38,32 @@ export function descriptionSource({ repoUrl, localPath, baseBranch }: Source) {
   return { repoUrl: repoUrl.trim(), localPath: localPath.trim(), baseBranch: baseBranch.trim() }
 }
 
+export async function openEnvironmentSession(ctx: Pick<ClientContext, 'get'> | undefined, source: Source,
+  lock: { current: AbortController | undefined }, post = fetch) {
+  if (lock.current) return false
+  const workspace = ctx?.get?.<{ openSession(id: string): void }>('uiWorkspace')
+  if (typeof workspace?.openSession !== 'function') throw new Error('当前环境不支持会话跳转，请在 DSH 工作区中打开。')
+  const controller = new AbortController()
+  lock.current = controller
+  const { signal } = controller
+  const timeout = setTimeout(() => controller.abort('timeout'), 90_000)
+  try {
+    const response = await post('/dsh-spec-robot/projects/test-environment', {
+      method: 'POST', signal, mode: 'same-origin', redirect: 'error', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(descriptionSource(source)),
+    }).catch(() => null)
+    if (!response && !signal.aborted) throw new Error('连接中断，请先检查会话列表，避免重复创建。')
+    const data = await response?.json().catch(() => null)
+    if (signal.reason === 'timeout') throw new Error('创建会话请求超时，请先检查会话列表，避免重复创建。')
+    if (signal.aborted || !response) return false
+    if (!response.ok) throw new Error(data?.error || projectReadError(response.status))
+    if (typeof data?.sessionId !== 'string' || !data.sessionId.trim()) throw new Error('未收到会话标识，请检查会话列表。')
+    try { await workspace.openSession(data.sessionId) }
+    catch { throw new Error(`会话 ${data.sessionId} 已创建，但跳转失败，请从会话列表打开。`) }
+    return true
+  } finally { clearTimeout(timeout); lock.current = undefined }
+}
+
 /** 生成期间可编辑其他字段；只对同一来源、同一原文的最新草稿应用结果。 */
 export function applyDescription<T extends { autoFix: Source; description: string }>(draft: T, source: Source, original: string, value: unknown): T {
   const description = typeof value === 'string' ? value.trim() : ''

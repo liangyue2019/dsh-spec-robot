@@ -42,7 +42,15 @@ async function runGit(file, args, options) {
 }
 
 // source 已经过 validateSource。只读 Git 对象，不检出工作区，不解析符号链接或文档中的外链。
-export async function readProjectReadme(source, env = process.env, root = join(env.DSH_HOME || join(homedir(), '.dsh'), 'dsh-spec-robot'), run = runGit) {
+export async function readProjectReadme(source, env, root, run = runGit) {
+  return readBaseline(source, env, root, run, false)
+}
+
+export async function readEnvironmentContext(source, env, root) {
+  return readBaseline(source, env, root, runGit, true)
+}
+
+async function readBaseline(source, env = process.env, root = join(env.DSH_HOME || join(homedir(), '.dsh'), 'dsh-spec-robot'), run, planning) {
   const { localPath, repoUrl, baseBranch } = source
   let cwd = localPath
   let temporary
@@ -71,6 +79,19 @@ export async function readProjectReadme(source, env = process.env, root = join(e
     for (const entry of (await git('ls-tree', '-z', ref)).toString().split('\0')) {
       const match = /^100(?:644|755) blob ([a-f0-9]{40,64})\t([^\r\n]+)$/.exec(entry)
       if (match) files.set(match[2].toLowerCase(), match[1])
+    }
+    if (planning) {
+      const evidence = {}
+      const doc = [...names, 'readme.me'].find(name => files.has(name))
+      const manifests = ['package.json', 'go.mod', 'pyproject.toml', 'requirements.txt', 'pom.xml', 'cargo.toml', 'global.json', 'build.gradle', 'composer.json']
+      const markers = ['dockerfile', 'compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml', 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock']
+      for (const name of [doc, ...manifests.filter(key => files.has(key)).slice(0, 3)].filter(Boolean)) {
+        const id = files.get(name)
+        if (Number(await git('cat-file', '-s', id)) > maxBytes) continue
+        const blob = await git('cat-file', 'blob', id)
+        if (!blob.includes(0)) evidence[name] = blob.toString('utf8').trim().slice(0, name === doc ? 12000 : 2500)
+      }
+      return { readme: evidence[doc] ? doc : '未找到可读的 README', markers: markers.filter(key => files.has(key)), evidence }
     }
     const oid = files.get(names.find(name => files.has(name)))
     if (!oid) throw new ReadmeError('基线根目录没有可用的 README 文档。')

@@ -21,6 +21,41 @@ const checks = []
 function check(name, fn) { checks.push([name, fn]) }
 const valueOf = (values) => (path) => values[path]
 
+check('023 方案会话仅提交当前来源，防止重复创建，成功后跳转一次', async () => {
+  const calls = [], opened = [], lock = {}
+  const ctx = { get: key => key === 'uiWorkspace' ? { openSession: id => opened.push(id) } : undefined }
+  const source = { repoUrl: ' https://example.org/a.git ', localPath: '', baseBranch: ' main ', testCommand: 'private' }
+  const post = async (url, init) => {
+    calls.push([url, init.method, JSON.parse(init.body)])
+    return Response.json({ sessionId: 'session-23' })
+  }
+  const start = () => model.openEnvironmentSession(ctx, source, lock, post)
+  assert.deepEqual(await Promise.all([start(), start()]), [true, false])
+  assert.deepEqual(calls, [['/dsh-spec-robot/projects/test-environment', 'POST', {
+    repoUrl: 'https://example.org/a.git', localPath: '', baseBranch: 'main',
+  }]])
+  assert.deepEqual(opened, ['session-23'])
+  assert.equal(lock.current, undefined)
+})
+
+check('023 导航不可用不创建，投递失败不跳转，跳转失败保留会话标识', async () => {
+  const source = { repoUrl: '', localPath: '/repo', baseBranch: '' }, lock = {}
+  const ctx = { get: () => ({ openSession() { throw new Error('private') } }) }
+  let requests = 0
+  const create = async () => { requests++; return Response.json({ sessionId: 'session-23' }) }
+  await assert.rejects(model.openEnvironmentSession(undefined, source, lock, create), /不支持/)
+  assert.equal(requests, 0)
+  await assert.rejects(model.openEnvironmentSession(ctx, source, lock, async () =>
+    Response.json({ error: '投递失败' }, { status: 503 })), /投递失败/)
+  await assert.rejects(model.openEnvironmentSession(ctx, source, lock, create), /session-23/)
+  assert.equal(requests, 1)
+  assert.equal(await model.openEnvironmentSession(ctx, source, lock, () => { lock.current.abort(); return create() }), false)
+  await assert.rejects(model.openEnvironmentSession(ctx, source, lock, async () => {
+    lock.current.abort('timeout'); throw new Error('cancelled')
+  }), /超时/)
+  assert.equal(lock.current, undefined)
+})
+
 check('015 浏览调用宿主目录选择器，取消不回填，失败可手输', async () => {
   const service = { path: 'D:\\代码 空格', async pickDirectory() { return this.path } }
   const ctx = { get: key => key === 'uiWorkspace' ? service : undefined }

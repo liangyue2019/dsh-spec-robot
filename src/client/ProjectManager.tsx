@@ -12,7 +12,8 @@ type Action = ProjectSave
 
 const row = { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 10 }
 
-export default function ProjectManager({ projects, botProjects, botRoutes, knownGroups, onChange, onClose, initialProjectId, enabled, scope }: ProjectState & {
+export default function ProjectManager({ projects, botProjects, botRoutes, knownGroups, onChange, onClose, initialProjectId, enabled, scope, sessionBlocked, onSessionOpened }: ProjectState & {
+  sessionBlocked?: boolean; onSessionOpened?: () => void
   scope?: { panel: Panel; onChange: (panel: Panel) => void }
   initialProjectId?: string
   onChange: (state: ProjectState) => void; onClose: () => void
@@ -116,7 +117,8 @@ export default function ProjectManager({ projects, botProjects, botRoutes, known
       <Button onClick={() => { setLinking(false); setSelection([]); setError('') }}>取消</Button>
     </div>}
     {editing && compatible && <ProjectEditor project={editing === 'new' ? undefined : editing} busy={busy} error={error}
-      bots={bots} botError={botError} state={state} enabled={enabled} onSave={save} onCancel={() => edit()} />}
+      bots={bots} botError={botError} state={state} enabled={enabled} onSave={save} onCancel={() => edit()}
+      sessionBlocked={sessionBlocked} onSessionOpened={() => { onClose(); onSessionOpened?.() }} />}
     {routing && compatible && <RouteEditor bot={routing} state={state} onClose={() => setRouting(undefined)}
       onChange={next => { onChange(next); setNotice(`「${routing.name}」路由已保存，仅影响新消息。`) }} />}
     {error && !editing && <Alert type="error" role="alert" message={error} style={{ marginBottom: 10 }} />}

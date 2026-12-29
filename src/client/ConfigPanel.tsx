@@ -201,7 +201,9 @@ function Field(props: {
 }
 
 /** 读取已保存的项目状态；项目编辑独立于共享设置的草稿与保存动作。 */
-function ProjectOverview({ disabled, enabled }: { disabled: boolean; enabled: unknown }) {
+function ProjectOverview({ disabled, enabled, sessionBlocked, onSessionOpened }: {
+  disabled: boolean; enabled: unknown; sessionBlocked: boolean; onSessionOpened?: () => void
+}) {
   const [state, setState] = useState<ProjectState>()
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
@@ -242,6 +244,7 @@ function ProjectOverview({ disabled, enabled }: { disabled: boolean; enabled: un
       </div>
     })}
     {editing !== null && state && <ProjectManager {...state} initialProjectId={editing || undefined}
+      sessionBlocked={sessionBlocked} onSessionOpened={onSessionOpened}
       onChange={next => setState({ ...state, ...next })} onClose={() => setEditing(null)} />}
   </section>
 }
@@ -442,6 +445,7 @@ export default function ConfigPanel(props: RowConfigProps) {
             </section>
           ))}
           {tab.key === 'autofix' && activeTab === 'autofix' && <ProjectOverview
+            sessionBlocked={dirtyCount > 0 || editingBot || savingBot} onSessionOpened={props.onSessionOpened}
             enabled={readPath(values, 'autoFix.enabled')} disabled={disabled || saving} />}
         </>
       ),
