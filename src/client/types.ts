@@ -103,7 +103,23 @@ export interface RoutingDiagnostic {
   candidates: { projectId: string; name: string; confidence?: number; assignment?: string }[]
 }
 
-export interface JointRun {
+export interface ReviewPlan {
+  need: string
+  effects: string[]
+  steps: string[]
+  assumptions: string[]
+  criteria: string[]
+  risks: string[]
+  decisions: {id: string; question: string; options: {label: string; impact?: string}[]; recommendedIndex: number; required: true}[]
+}
+export type DecisionAnswer = {id: string; choiceIndex: number} | {id: string; customText: string}
+export interface ReviewRecord {
+  review?: ReviewPlan
+  reviewVersion?: string
+  reviewAnswers?: DecisionAnswer[]
+  answer?: string
+}
+export interface JointRun extends ReviewRecord {
   runId: string
   phase: 'analysis' | 'fix' | 'verify' | 'publish'
   status: 'preparing' | 'analyzing' | 'planned' | 'fixing' | 'verifying' | 'verified' | 'publishing' | 'published' | 'partial' | 'failed'
@@ -367,7 +383,7 @@ export interface PublishApproval {
 }
 
 /** 一条问题的流水线状态。 */
-export interface IssuePipeline {
+export interface IssuePipeline extends ReviewRecord {
   jointRunId?: string
   correction?: { status: 'pending' | 'blocked'; reason: string }
   projectConfig?: ProjectAutoFix & { projectId: string }

@@ -3,6 +3,7 @@ import { dirname, join, resolve } from 'node:path'
 import { RequestError, readBody } from './bots.js'
 import { canStartAnalysis, canStartFix, verificationIsCurrent, publishGate } from './pipelineModel.js'
 import { leadPrompt, validateBatches, validateJointReport } from './jointModel.js'
+import { reviewSchema, resolveAnswers } from './reviewModel.js'
 
 const active = new Set(['preparing', 'analyzing', 'fixing', 'verifying', 'publishing'])
 const stageStatus = { analysis: 'analyzing', fix: 'fixing', verify: 'verifying', publish: 'publishing' }
@@ -65,7 +66,7 @@ export function createJoint({ ctx, runtime, loadBoard, saveBoard, issueStorePath
   function briefFor(issue) {
     const j = issue.joint
     return safe(JSON.stringify({ summary: j.summary, contract: j.contract, clarification: j.clarification,
-      answer: j.answer, questions: j.questions, projects: issue.tasks.map(t => ({ projectId: t.projectId,
+      answer: j.answer, questions: j.questions, reviewContext: j.reviewContext, projects: issue.tasks.map(t => ({ projectId: t.projectId,
         assignment: t.assignment, completed: t.pipeline?.fixCommit, files: t.pipeline?.fixFiles?.slice(0, 40) })) }, null, 2))
   }
   async function batch(run, stage, ids) {
@@ -118,8 +119,9 @@ export function createJoint({ ctx, runtime, loadBoard, saveBoard, issueStorePath
       return output(current(run))
     }
     requireState(args.action === 'report' && run.finished, '请先成功派发并等待全部项目返回')
-    const report = validateJointReport(args, run.phase)
+    const report = validateJointReport(args, run.phase, safe)
     run.report = { summary: safe(report.summary), ...(report.contract && { contract: safe(report.contract) }),
+      ...(report.review && { review: report.review, reviewVersion: randomUUID(), reviewProjects: run.ids }),
       ...(report.questions && { questions: report.questions.map(text => safe(text)) }), passed: report.passed }
     return '已接收协调结论。现在结束会话，不再调用任何工具。'
   }
@@ -128,6 +130,7 @@ export function createJoint({ ctx, runtime, loadBoard, saveBoard, issueStorePath
     parameters: { type: 'object', required: ['id', 'runId', 'action'], additionalProperties: false, properties: {
       id: { type: 'integer' }, runId: { type: 'string' }, action: { type: 'string', enum: ['dispatch', 'report'] },
       batches: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
+      review: reviewSchema,
       summary: { type: 'string' }, contract: { type: 'string' }, questions: { type: 'array', items: { type: 'string' } }, passed: { type: 'boolean' },
     } },
     output: { schema: { type: 'object', additionalProperties: false, required: ['ok', 'summary'], properties: {
@@ -211,7 +214,7 @@ export function createJoint({ ctx, runtime, loadBoard, saveBoard, issueStorePath
     }
     requireState(run.report && run.finished, '协调会话结束但未提交完整结论，请检查会话。')
     if (run.phase === 'analysis') {
-      current(run, j => Object.assign(j, { status: 'planned', summary: run.report.summary, contract: run.report.contract, questions: run.report.questions }))
+      current(run, j => Object.assign(j, run.report, { status: 'planned' }))
     } else if (run.phase === 'fix') {
       current(run, j => Object.assign(j, { phase: 'verify', status: 'verifying', fixSummary: run.report.summary }))
       return start({ ...run, phase: 'verify' })
@@ -238,7 +241,7 @@ export function createJoint({ ctx, runtime, loadBoard, saveBoard, issueStorePath
     const work = phase === 'publish' ? publish(run) : lead(run)
     void work.catch(e => fail(run, e))
   }
-  function request({ id, action, runId, clarification, confirm }) {
+  function request({ id, action, runId, clarification, confirm, decisions, reviewVersion }) {
     requireState(enabled(), '请先启用插件工具')
     const board = loadBoard()
     const issue = board.issues.find(i => i.id === id)
@@ -249,20 +252,33 @@ export function createJoint({ ctx, runtime, loadBoard, saveBoard, issueStorePath
     requireState(typeof phase === 'string', '无效的联合操作')
     requireState(clarification === undefined || (typeof clarification === 'string' && clarification.length <= 1000), '补充说明最多 1000 字')
     const list = checkProjects(board, issue, phase)
-    const text = safe(clarification?.trim() || '')
+    let text = safe(clarification?.trim() || '')
+    let answers = {}
+    if (old?.review && (phase === 'fix' || decisions !== undefined || reviewVersion !== undefined)) {
+      requireState(issue.status === 'doing' && issue.tasks.every(t => t.status === 'doing') && JSON.stringify(idsOf(issue)) === JSON.stringify(old.reviewProjects), '项目范围或状态已变化，请重新审阅。')
+    }
+    if (phase === 'fix' || decisions !== undefined || reviewVersion !== undefined) {
+      requireState(old && phase !== 'publish', '此操作不接受方案答复。')
+      answers = resolveAnswers(old, { reviewVersion, decisions, clarification }, safe, phase === 'fix')
+      text = answers.answer
+      if (phase === 'analysis') requireState(text, '请先补充信息。')
+    }
     if (phase === 'analysis') {
       requireState(old ? ['planned', 'failed', 'partial'].includes(old.status) && old.phase !== 'publish'
         : issue.tasks.every(t => !t.pipeline && t.status === 'open'), '已有独立进度或已发布，无法开始联合分析')
       requireState(issue.tasks.every(t => canStartAnalysis(t.pipeline)), '存在正在处理或已发布的任务')
+      const history = old ?? issue.jointHistory
       issue.joint = { runId: randomUUID(), phase, status: 'preparing', sessions: {}, clarification: text, startedAt: Date.now(),
-        round: (old?.round ?? (old ? 1 : 0)) + 1, workspaceId: old?.workspaceId,
-        workspacePaths: old?.workspacePaths ?? (old?.workspaceId ? issue.tasks.map(t => t.pipeline?.worktree) : undefined),
-        previousSessions: [...new Set([...(old?.previousSessions ?? []), ...Object.values(old?.sessions ?? {})])],
+        ...(answers.reviewContext && {reviewContext: answers.reviewContext}),
+        round: (history?.round ?? (old ? 1 : 0)) + 1, workspaceId: history?.workspaceId,
+        workspacePaths: history?.workspacePaths ?? (old?.workspaceId ? issue.tasks.map(t => t.pipeline?.worktree) : undefined),
+        previousSessions: [...new Set([...(history?.previousSessions ?? []), ...Object.values(old?.sessions ?? {})])],
         legacyRootId: old?.legacyRootId ?? (old?.workspaceId && !old.round ? old.runId : undefined) }
+      delete issue.jointHistory
     } else if (phase === 'fix') {
       requireState(old?.status === 'planned' && confirm === true && issue.tasks.every(t => t.pipeline?.jointRunId === runId &&
         t.pipeline.status === 'analyzed' && canStartFix(t.pipeline)), '请先审阅并确认最新的完整方案')
-      Object.assign(old, { phase, status: 'fixing', answer: text, confirmedAt: Date.now() })
+      Object.assign(old, { phase, status: 'fixing', ...answers, confirmedAt: Date.now() })
     } else {
       requireState(old?.phase === 'publish' && ['verified', 'failed'].includes(old.status), '暂不能发布')
       publishCheck(issue)

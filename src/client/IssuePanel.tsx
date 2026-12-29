@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Card, Empty, Image, Segmented, Select, Space, Spin, Tag, theme } from 'antd'
-import { Feedback, ReviewDialog, SourceInfo } from './Review'
+import { Feedback, ReviewDialog, SourceInfo, StaleReview, safeReviewText } from './Review'
 import JointPanel from './JointPanel'
 import type { ActionKind, ReviewAction } from './pipelineView'
 import { SettingOutlined } from '@ant-design/icons'
@@ -24,7 +24,6 @@ import {
   panelActions,
   readyProjects,
   rematchBlock,
-  reviewAction,
   reviewItems,
   verificationIsCurrent,
   pipelineStatusLabel,
@@ -543,18 +542,15 @@ function TaskContent({ issue, nested, projectName, assignment, routing, rematchi
   const actions = panelActions(pipeline, autofixReady, analysisReady)
   const canAnalyze = actions.analyze
   const canFix = actions.fix
-  const [reviewing, setReviewing] = useState(false)
+  const [reviewing, setReviewing] = useState<string>()
+  const reviewKey = JSON.stringify([issue.id, issue.projectId, issue.status, pipeline?.status, pipeline?.analysisId, pipeline?.reviewVersion])
   const [reviewError, setReviewError] = useState('')
   const questions = reviewItems(pipeline?.spec?.openQuestions)
   const needsReview = canFix && questions.length > 0
   const requestFix = () => {
     if (!canFix || !pipeline) return
-    const direct = reviewAction(pipeline, 'fix')
-    if (direct) void onReview(direct)
-    else if (needsReview) {
-      setReviewError('')
-      setReviewing(true)
-    }
+    setReviewError('')
+    setReviewing(reviewKey)
   }
   const canPublish = actions.publish && !actions.confirmPartial
   const canConfirmPartial = actions.confirmPartial
@@ -568,7 +564,7 @@ function TaskContent({ issue, nested, projectName, assignment, routing, rematchi
               <Button size="small" loading={busyKind === 'analyze'} disabled={busy} onClick={() => onAnalyze(issue.id)}>{analyzeLabel}</Button>
             ) : null}
             {canFix ? (
-              <Button size="small" type="primary" loading={busyKind === 'fix'} disabled={busy} onClick={requestFix}>{needsReview ? '确认方案' : '修复'}</Button>
+              <Button size="small" type="primary" loading={busyKind === 'fix'} disabled={busy} onClick={requestFix}>确认方案</Button>
             ) : null}
             {canPublish ? (
               <Button size="small" type="primary" loading={busyKind === 'publish'} disabled={busy} onClick={() => onPublish(issue.id)}>提交 PR</Button>
@@ -598,9 +594,9 @@ function TaskContent({ issue, nested, projectName, assignment, routing, rematchi
         {analysisHint && (!pipeline || pipeline.status === 'failed' || pipeline.correction) && <Muted size={12}>{analysisHint}</Muted>}
         {canAnalyze && !autofixReady && <Muted size={12}>仅手动只读分析。需要修复时，请在项目管理中启用项目自动修复。</Muted>}
         {pipeline?.projectConfig && <Muted size={12}>
-          本轮仓库：{pipeline.projectConfig.localPath || pipeline.projectConfig.repoUrl}
-          {pipeline.baseBranch && ` · ${pipeline.baseBranch}`}
-          {!pipeline.projectConfig.repoUrl ? ' · 仅本地，不发布' : ` · 发布至 ${pipeline.projectConfig.repoUrl}`}
+          本轮仓库：{safeReviewText(pipeline.projectConfig.localPath || pipeline.projectConfig.repoUrl)}
+          {pipeline.baseBranch && ` · ${safeReviewText(pipeline.baseBranch)}`}
+          {!pipeline.projectConfig.repoUrl ? ' · 仅本地，不发布' : ` · 发布至 ${safeReviewText(pipeline.projectConfig.repoUrl)}`}
         </Muted>}
         {nested && !issue.joint && pipeline?.sessionId && <Muted>分析会话：{pipeline.sessionId}</Muted>}
         {pipeline && <PipelineBlock pipeline={pipeline} joint={!!issue.joint}>
@@ -611,13 +607,14 @@ function TaskContent({ issue, nested, projectName, assignment, routing, rematchi
               <Button type="link" size="small" disabled={busy} onClick={requestFix}>查看并确认</Button>
             </div>} />}
         </PipelineBlock>}
-        {needsReview && reviewing && pipeline && <ReviewDialog pipeline={pipeline} id={issue.id} projectName={projectName}
-          busy={busy} error={reviewError} allowAnalyze={canAnalyze} onCancel={() => setReviewing(false)} onSubmit={async action => {
+        {reviewing && (canFix && reviewing === reviewKey && pipeline ? <ReviewDialog pipeline={pipeline} id={issue.id} title={issue.title}
+          projectId={issue.projectId ?? 'default'} assignment={issue.assignment} projectName={projectName}
+          busy={busy} error={reviewError} allowAnalyze={canAnalyze} onCancel={() => setReviewing(undefined)} onSubmit={async action => {
             setReviewError('')
             const message = await onReview(action)
             if (message) setReviewError(message)
-            else setReviewing(false)
-          }} />}
+            else setReviewing(undefined)
+          }} /> : <StaleReview busy={busy} onCancel={() => setReviewing(undefined)} />)}
         {assignment}
   </>
   if (!nested) return <IssueCard issue={issue} label={projectName} buttons={buttons}>{content}</IssueCard>

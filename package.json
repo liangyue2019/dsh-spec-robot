@@ -16,6 +16,7 @@
     "jointRuntime.js",
     "issueWorkspace.js",
     "jointModel.js",
+    "reviewModel.js",
     "bots.js",
     "projects.js",
     "readme.js",

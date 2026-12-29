@@ -4,7 +4,7 @@
  * `panelActions` 严格对应 `contracts/http-routes.md` §5 的按钮门禁表；
  * Host 端的 `startAnalysis/startFix/publishFix` 仍是最终守门。
  */
-import type { Board, ChannelDiagnostic, Issue, IssuePipeline, IssueStatus } from './types'
+import type { Board, ChannelDiagnostic, Issue, IssuePipeline, IssueStatus, ReviewRecord, DecisionAnswer, JointRun } from './types'
 
 /** 旧版 Host 和停用渠道不显示状态，不透传未知错误文本。 */
 function channelStatusLabel(status?: string): string {
@@ -141,9 +141,48 @@ export function feedbackForDisplay(issue: Pick<Issue, 'sourceText' | 'summary'>)
   return { label: source ? '用户反馈' : '问题摘要', text, preview: points.length > 140 ? points.slice(0, 139).join('') + '…' : text }
 }
 
-export type ReviewAction =
+export function reviewProjection(record: IssuePipeline | JointRun, parts: IssuePipeline[]) {
+  const review = record.review
+  const single = 'runId' in record ? undefined : record
+  const pipelines = single ? [single] : parts
+  const criteria = pipelines.flatMap(p => p.spec?.acceptanceCriteria?.map(a => a.text) ?? [])
+  return {
+    need: review?.need || single?.spec?.desiredBehavior || single?.brief?.summary || record.summary,
+    effects: review?.effects ?? pipelines.flatMap(p => reviewItems([p.spec?.desiredBehavior])),
+    steps: review?.steps ?? [],
+    assumptions: review?.assumptions ?? pipelines.flatMap(p => reviewItems(p.spec?.assumptions)),
+    criteria: review?.criteria ?? criteria,
+    risks: review?.risks ?? pipelines.flatMap(p => reviewItems(p.plan?.risks)),
+    decisions: review?.decisions ?? [],
+    questions: reviewItems('runId' in record ? record.questions : record.spec?.openQuestions),
+  }
+}
+
+export function reviewInput(record: ReviewRecord, values: DecisionAnswer[], note: string, confirm: boolean) {
+  const items = record.review?.decisions ?? []
+  const lines: string[] = []
+  const answers: DecisionAnswer[] = []
+  if (new Set(values.map(v => v.id)).size !== values.length || values.some(v => !items.some(d => d.id === v.id))) throw new Error('题目已变化，请重新审阅。')
+  items.forEach((d,i) => {
+    if (!Number.isInteger(d.recommendedIndex) || !d.options?.[d.recommendedIndex]) throw new Error('推荐选项无效，请重新分析。')
+    const v = values.find(a => a.id === d.id)
+    if (!v && !confirm) return
+    const answer = v && ('customText' in v ? v.customText.trim() : Number.isInteger(v.choiceIndex) && d.options[v.choiceIndex]?.label)
+    if (!v || !answer) throw new Error(`请先回答第 ${i+1} 题。`)
+    answers.push(v)
+    lines.push(`${i+1}. ${answer}`)
+  })
+  if (note.trim()) lines.push(note.trim())
+  const length = lines.join('\n').length
+  if (length > 1000) throw new Error(`答复共 ${length} 字，最多 1000 字。`)
+  if (!confirm && !length) throw new Error('请填写答复或补充信息后再分析。')
+  return { length, fields: { ...(record.review && {reviewVersion: record.reviewVersion, decisions: answers}), ...(note.trim() && {clarification:note.trim()}) } }
+}
+
+export type ReviewAction = (
   | { kind: 'fix'; analysisId: string; confirmAssumptions?: true }
-  | { kind: 'analyze'; analysisId: string; clarification: string }
+  | { kind: 'analyze'; analysisId: string }
+) & { reviewVersion?: string; decisions?: DecisionAnswer[]; clarification?: string }
 
 export type ActionKind = 'analyze' | 'fix' | 'publish' | 'publish-confirm'
 
@@ -182,7 +221,7 @@ export function jointView(board: Board, id: number) {
     : staleApproval ? '联合验收凭据缺失或已失效，不可发布。'
     : fixBlock.length ? `需先启用项目自动修复：${fixBlock.join('、')}。` : '')
   return {
-    id, joint, names, participants, block,
+    id, title: issue.title, joint, names, participants, block,
     analyze: !unavailable && !published && joint?.phase !== 'publish' && (!joint || ['planned', 'failed', 'partial'].includes(joint.status)),
     fix: !block && !published && joint?.status === 'planned',
     publish: !block && retryPublish && pendingRemote,

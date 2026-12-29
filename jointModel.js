@@ -1,3 +1,4 @@
+import { reviewPrompt, validateReview } from './reviewModel.js'
 // 调度只接受当前问题内的项目 ID，不能由协调者指定目录、命令、仓库或工作区。
 export function validateBatches(batches, ids) {
   if (!Array.isArray(ids) || !ids.length) throw new Error('缺少项目列表。')
@@ -32,13 +33,14 @@ function required(value, field, limit = 4000) {
 }
 
 // 不回显模型的原始输出，不让阶段报告覆盖轮次、会话、调度批次或发布状态。
-export function validateJointReport(args, phase) {
+export function validateJointReport(args, phase, safe) {
   const summary = required(args?.summary, 'summary')
   if (phase === 'analysis') {
     const contract = required(args.contract, 'contract')
     if (!Array.isArray(args.questions) || args.questions.length > 20) throw new Error('questions 须为数组，最多 20 项。')
     const questions = Array.from(args.questions, question => required(question, '待决问题', 500))
-    return { summary, contract, questions }
+    const review = validateReview(args.review, questions, safe)
+    return { summary, contract, questions, ...(review && { review }) }
   }
   if (phase === 'fix') return { summary }
   if (phase === 'verify') {
@@ -50,6 +52,7 @@ export function validateJointReport(args, phase) {
 
 const instructions = {
   analysis: [
+    reviewPrompt,
     '你是联合分析协调者。先 dispatch，插件并行启动每个项目的只读分析子 Agent。',
     '汇总各项目证据，主动消解技术分歧，设计完整方案；不要把可从代码或分工解决的问题退给用户。',
     'report 提交 summary（需求、分工、依赖、实施顺序、默认假设、统一验收标准）和 contract（可直接交付各项目执行的接口、字段、状态、错误处理和联调约定）。',
@@ -82,9 +85,9 @@ export function leadPrompt(issue, projects) {
   }))
   const context = {
     title: issue.title, summary: issue.summary, feedback: issue.sourceText, tasks,
-    clarification: joint.clarification,
+    clarification: joint.clarification, reviewContext: joint.reviewContext,
     ...(joint.phase !== 'analysis' && {
-      plan: joint.summary, contract: joint.contract, questions: joint.questions, answer: joint.answer,
+      plan: joint.summary, contract: joint.contract, questions: joint.questions, answer: joint.answer, review: joint.review,
     }),
     ...(joint.phase === 'verify' && { batches: joint.batches }),
   }

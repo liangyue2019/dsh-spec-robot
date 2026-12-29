@@ -1603,6 +1603,7 @@ async function runAnalysis(h, options = {}) {
     id,
     action: 'report',
     summary: '分析摘要：value 初始为 1',
+    ...(options.review && {review:options.review}),
     files: ['src/app.js:1'],
     steps: ['运行管理员测试命令'],
     spec,
@@ -4918,6 +4919,43 @@ check('003 旧 002 v1 brief：startFix 兼容并完成修复验证，旧字段�
   }
 })
 
+const sampleReview = { need:'表格配置', effects:['跨设备保留'], steps:['先存储再展示'], assumptions:[], criteria:['刷新生效'], risks:[],
+  decisions:[{id:'D1',question:'范围？',options:[{label:'用户页'},{label:'全部页面'}],recommendedIndex:0,required:true}] }
+
+check('022 单项绑定版本和选择，答复仅在显式确认后传给修复', async () => {
+  const h = createPipelineHarness()
+  try {
+    const { issue } = await runAnalysis(h,{review:sampleReview,spec:{...defaultSpec(),openQuestions:['范围？']}})
+    const {analysisId,reviewVersion} = issue.pipeline
+    assert.ok(reviewVersion)
+    const request = {id:1,analysisId,reviewVersion,confirmAssumptions:true,decisions:[{id:'D1',choiceIndex:1}],clarification:'保留排序'}
+    for (const bad of [{confirmAssumptions:false},{decisions:[]},{reviewVersion:'old'},{decisions:[{id:'x',choiceIndex:0}]}]) {
+      assert.equal((await h.callRoute('/dsh-spec-robot/fix',{...request,...bad})).status,400)
+    }
+    assert.equal(h.controller.sessions.length,1)
+    const result = await h.callRoute('/dsh-spec-robot/fix',request)
+    assert.equal(result.status,200,result.body.message)
+    assert.equal(h.readIssue().pipeline.answer,'1. 全部页面\n保留排序')
+    assert.match(h.controller.prompts.at(-1).text,/全部页面.*保留排序/)
+  } finally { h.cleanup() }
+})
+
+check('022 补充并重新分析保留原题语义而非修复授权', async () => {
+  const h = createPipelineHarness()
+  try {
+    const { issue } = await runAnalysis(h,{review:sampleReview,spec:{...defaultSpec(),openQuestions:['范围？']}})
+    const {analysisId,reviewVersion} = issue.pipeline
+    const request = {id:1,analysisId,reviewVersion,decisions:[{id:'D1',customText:'限本页面'}]}
+    const result = await h.callRoute('/dsh-spec-robot/analyze',request)
+    assert.equal(result.status,200,result.body.message)
+    assert.match(h.controller.prompts.at(-1).text,/范围？.*限本页面/)
+    const next = h.readIssue().pipeline
+    assert.equal(next.status,'analyzing')
+    assert.equal(next.reviewAnswers,undefined)
+    assert.notEqual(next.analysisId,analysisId)
+  } finally { h.cleanup() }
+})
+
 check('004 待确认问题仅接受面板对当次分析的显式确认，工具与发布确认不可替代', async () => {
   const h = createPipelineHarness()
   try {
@@ -5399,7 +5437,7 @@ async function withJoint(run) {
       assert.ok(result.ok, result.summary)
       h.idle(who.sessionId)
     }
-    async function analyze(viaTool = false, fields = {}) {
+    async function analyze(viaTool = false, fields = {}, review) {
       const before = children.length
       const started = viaTool ? { body: await h.tools.spec_robot_autofix.execute({ id: 1, action: 'analyze', projectId: 'joint' }, {}) } : await post('analyze', fields)
       assert.ok(started.body.ok, started.body.message)
@@ -5422,7 +5460,7 @@ async function withJoint(run) {
       }
       const result = await pending
       assert.ok(result.ok, result.summary)
-      await finish(main, { summary: '统一修改前后端', contract: '前后端 value 均为 2', questions: [] })
+      await finish(main, { summary: '统一修改前后端', contract: '前后端 value 均为 2', questions: review?.decisions.map(d=>d.question) ?? [], review })
       await waitFor(() => joint()?.status === 'planned', '统一方案')
       assert.equal(joint().contract, '前后端 value 均为 2')
       assert.equal(children.length, before + 2)
@@ -5436,6 +5474,26 @@ async function withJoint(run) {
     await run({ h, web, api, joint, leads, children, post, lead, call, worker, finish, analyze, fix, pushed })
   } finally { h.cleanup() }
 }
+
+check('022 重置后联合分析沿用工作区，旧轮与缺答被拒绝，自定义回答进入新协调会话', () => withJoint(async ({ h,joint,leads,post,lead,analyze }) => {
+  const b=h.readBoard()
+  b.issues[0].jointHistory={round:1,workspaceId:'joint-workspace',previousSessions:['prior']}
+  writeFileSync(h.issueStorePath,JSON.stringify(b))
+  const runId=await analyze(false,{},sampleReview)
+  assert.equal(joint().round,2)
+  assert.equal(leads.get('analysis').requestedWorkspace,'joint-workspace')
+  assert.deepEqual(joint().previousSessions,['prior'])
+  assert.equal(h.readIssue().jointHistory,undefined)
+  const req={runId,confirm:true,reviewVersion:joint().reviewVersion,decisions:[{id:'D1',customText:'限本页面'}]}
+  for(const bad of [{runId:'old'},{reviewVersion:'old'},{decisions:[]}]) assert.equal((await post('fix',{...req,...bad})).body.ok,false)
+  const result=await post('fix',req)
+  assert.ok(result.body.ok,result.body.message)
+  const main=await lead('fix')
+  assert.equal(joint().answer,'1. 限本页面')
+  assert.match(h.controller.prompts.at(-1).text,/限本页面/)
+  h.idle(main.sessionId)
+  await waitFor(()=>joint().status==='failed','结束测试协调者')
+}))
 
 check('020 同一问题补充信息后复用工作区，旧确认与旧协调者失效', () => withJoint(async ({ joint, leads, children, post, call, analyze, pushed }) => {
   const firstRun = await analyze()

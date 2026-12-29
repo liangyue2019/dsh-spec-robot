@@ -1274,7 +1274,7 @@ check('004 有疑问时展示确认，不再直接发起修复；验收方式固
   assert.match(ISSUE_PANEL_SOURCE, /gridTemplateColumns/)
   assert.ok(ISSUE_PANEL_SOURCE.includes('<ReviewDialog'))
   const dialog = readFileSync(new URL('../src/client/Review.tsx', import.meta.url), 'utf8')
-  assert.match(dialog, /按当前假设修复/)
+  assert.match(dialog, /确认方案并修复/)
   assert.match(dialog, /补充并重新分析/)
   assert.match(dialog, /onCancel=\{onCancel\}/)
   assert.ok(!dialog.includes('fetch('))
@@ -1309,6 +1309,20 @@ check('004 补充信息仅启动分析，空白及超长不发请求', () => {
   assert.equal(reviewAction(pending, 'clarify', '  '), null)
   assert.equal(reviewAction(pending, 'clarify', 'a'.repeat(1001)), null)
   assert.equal(reviewAction(pending, 'clarify', 'a'.repeat(1000)).kind, 'analyze')
+})
+
+check('022 业务审阅兼容历史内容，三题需独立选择且绑定当前方案', () => {
+  const legacy = view.reviewProjection({ spec: SPEC, plan: PLAN }, [])
+  assert.equal(legacy.need, SPEC.desiredBehavior)
+  assert.deepEqual(legacy.decisions, [])
+  const decisions = ['甲','乙','丙'].map((question,i) => ({ id:`Q${i}`, question, options:[{label:'保留'},{label:'移除'}], recommendedIndex:0, required:true }))
+  const record = {reviewVersion:'v',review:{decisions}}
+  const answers = [{id:'Q0',choiceIndex:0},{id:'Q1',choiceIndex:1},{id:'Q2',customText:'其他'}]
+  assert.equal(view.reviewInput(record, answers, '', true).length,'1. 保留\n2. 移除\n3. 其他'.length)
+  assert.throws(()=>view.reviewInput(record, answers.slice(1), '', true))
+  assert.throws(()=>view.reviewInput(record, answers, '超'.repeat(1000), true))
+  assert.throws(()=>view.reviewInput(record, [{id:'Q0',choiceIndex:3}], '', false))
+  assert.throws(()=>view.reviewInput({reviewVersion:'v',review:{decisions:[{...decisions[0],recommendedIndex:9}]}},[], '',false))
 })
 
 let failed = 0

@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { Alert, Button, Input, Modal, Space, Tag, theme } from 'antd'
 import type { JointRun } from './types'
+import { PlanReview, StaleReview, safeReviewText } from './Review'
 import { jointBody, pipelineStatusLabel, reviewItems, type JointAction, type JointView } from './pipelineView'
 
 const stages: Record<JointRun['status'], string> = {
@@ -34,7 +35,11 @@ export default function JointPanel({ model, visible, busy, onSubmit }: {
 }) {
   const { token } = theme.useToken()
   const { id, joint, participants, names, block } = model
-  const [dialog, setDialog] = useState<{ action: JointAction; runId?: string }>()
+  const [dialog, setDialog] = useState<{ action: JointAction; runId?: string; reviewKey: string }>()
+  const reviewKey = JSON.stringify([id, joint?.runId, joint?.reviewVersion, participants.map(({ task }) =>
+    [task.projectId, task.status, task.pipeline?.analysisId, task.pipeline?.status])])
+  const parts = participants.flatMap(({ task, name }) => task.pipeline
+    ? [{ projectId: task.projectId, name, assignment: task.assignment, pipeline: task.pipeline }] : [])
   const [draft, setDraft] = useState('')
   const [error, setError] = useState('')
   const scope = `全部 ${names.length} 个项目：${names.join('、')}`
@@ -43,7 +48,7 @@ export default function JointPanel({ model, visible, busy, onSubmit }: {
   const open = (action: JointAction) => {
     setError('')
     setDraft('')
-    setDialog({ action, runId: joint?.runId })
+    setDialog({ action, runId: joint?.runId, reviewKey })
   }
   async function execute(action: JointAction, runId?: string, text = '') {
     if (busy) return
@@ -85,7 +90,7 @@ export default function JointPanel({ model, visible, busy, onSubmit }: {
     {!dialog && errorAlert}
     {joint?.workspaceWarning && <Alert type="warning" role="status" message={joint.workspaceWarning} showIcon />}
     {joint?.error && <Alert type="error" role="alert" message={joint.error} showIcon />}
-    {joint?.summary && <details key={status === 'planned' ? 'planned' : 'summary'} open={status === 'planned'}>
+    {joint?.summary && <details key={status === 'planned' ? 'planned' : 'summary'}>
       <summary style={{ cursor: 'pointer' }}>联合方案与约定</summary><Plan model={model} />
     </details>}
     {joint?.verification && <div style={{ whiteSpace: 'pre-wrap' }}><b>联合验收：</b>{joint.verification}</div>}
@@ -106,27 +111,31 @@ export default function JointPanel({ model, visible, busy, onSubmit }: {
         </div>
       })}
     </details>}
-    {dialog && <Modal open centered title={`#${id} · ${title}`} onCancel={() => setDialog(undefined)}
+    {dialog?.action === 'fix' && (joint && model.fix && dialog.reviewKey === reviewKey && parts.length === participants.length
+      ? <PlanReview id={id} title={model.title} joint={joint} busy={busy} parts={parts}
+          error={error} allowAnalyze={model.analyze} onCancel={() => setDialog(undefined)} submit={async (fix, fields) => {
+            const body = jointBody(model, fix ? 'fix' : 'analyze', dialog.runId, fields.clarification)
+            await onSubmit({ ...body, ...fields })
+            setDialog(undefined)
+          }} />
+      : <StaleReview busy={busy} onCancel={() => setDialog(undefined)} />)}
+    {dialog && dialog.action !== 'fix' && <Modal open centered title={`#${id} · ${title}`} onCancel={() => setDialog(undefined)}
       closable={!busy} maskClosable={!busy} keyboard={!busy} styles={{ body: { maxHeight: '60vh', overflowY: 'auto', overflowWrap: 'anywhere' } }}
       footer={<Space wrap>
         <Button disabled={busy} onClick={() => setDialog(undefined)}>取消</Button>
         <Button type="primary" loading={busy} disabled={busy || !model[dialog.action] || dialog.runId !== joint?.runId}
           onClick={() => void execute(dialog.action, dialog.runId, draft)}>
-          {dialog.action === 'fix' ? '确认方案并修复' : dialog.action === 'publish' ? '确认重试发布' : joint ? '确认重新分析' : '开始联合分析'}
+          {dialog.action === 'publish' ? '确认重试发布' : joint ? '确认重新分析' : '开始联合分析'}
         </Button>
       </Space>}>
       <p><b>本次将操作{scope}。</b></p>
-      {dialog.action === 'fix' && <>
-        <Plan model={model} />
-        <p>确认后按当前方案与补充信息启动协同修复。只有各项目和联合验收均完整通过后，才可按策略推送修复分支，不会合并。</p>
-      </>}
       {dialog.action !== 'analyze' && participants.map(({ task, name }) => {
         const config = task.pipeline?.projectConfig
-        return <div key={task.projectId}><b>{name}：</b>{config?.repoUrl || '仅本地，不推送'}</div>
+        return <div key={task.projectId}><b>{name}：</b>{safeReviewText(config?.repoUrl || '仅本地，不推送')}</div>
       })}
       {dialog.action === 'analyze' && joint && <Alert type="warning" showIcon message="将替换现有分析方案、修复及验证记录，并可能丢弃未推送的修复。新方案需要重新确认。" />}
       {dialog.action !== 'publish' && <label style={{ display: 'block', marginBlock: 10 }}>
-        {dialog.action === 'fix' ? '方案答复与补充信息' : '补充分析要求'}（选填，将保存并发给 Agent，请勿填写凭据）
+        补充分析要求（选填，将保存并发给 Agent，请勿填写凭据）
         <Input.TextArea disabled={busy} value={draft} maxLength={1000} rows={4} onChange={e => setDraft(e.target.value)} />
       </label>}
       {(!model[dialog.action] || dialog.runId !== joint?.runId) && <Alert type="warning" message="流程或项目权限已变化，请关闭后重新审阅。" />}
