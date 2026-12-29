@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createChannelRouter } from '../channels.js'
+import { createChannelRouter, routeIssue } from '../channels.js'
 
 function channel(platform, accountId = 'a') {
   return {
@@ -42,6 +42,59 @@ test('同号消息按平台、账号、类型和目标隔离，覆盖伪造来�
   await a.receive({ ...inbound, target: '2', conversation: 'group:2' })
   assert.equal(new Set(a.replies.map(r => r.message.routeKey)).size, 3)
   assert.deepEqual(errors, [])
+  await router.stop()
+})
+
+test('013 候选范围先于标识、唯一项目和默认项；不匹配不回落', () => {
+  const projects = [{ id: 'a', key: 'A' }, { id: 'b', key: 'WEB_2' }, { id: 'c', key: 'C' }]
+  const route = { projectIds: ['a', 'b', 'c'], defaultProjectId: 'c', groups: [
+    { groupId: 'g', projectIds: ['a', 'b'] }, { groupId: 'one', projectIds: ['a'] },
+  ] }
+  const pick = (text, target = 'g', kind = 'group') => routeIssue(projects, route, {
+    text, target, kind, quote: { text: '#A' }, projectId: 'wrong',
+  })
+  assert.equal(pick('反馈 #web_2：登录失败').projectId, 'b')
+  assert.equal(pick('#A #a 重复').projectId, 'a')
+  assert.equal(pick('#A #WEB_2').routingReason, 'conflict')
+  assert.equal(pick('#C 登录').routingReason, 'out-of-scope')
+  assert.equal(pick('#BAD 登录', 'one').routingReason, 'unknown-key')
+  assert.equal(pick('登录', 'one').projectId, 'a')
+  assert.equal(pick('#123 https://example.org/#A').routingReason, 'ambiguous')
+  assert.equal(pick('私聊', 'g', 'c2c').projectId, 'c')
+  assert.equal(pick('#WEB_2 反馈', 'g', 'c2c').projectId, 'b')
+  assert.equal(pick('#A', 'other').projectId, 'a')
+  assert.equal(pick('#A.bad 登录', 'other').projectId, null)
+  assert.equal(routeIssue(projects, { ...route, projectIds: [], groups: [] }, inbound).projectId, null)
+})
+
+test('017 群规则限定智能候选，默认仅作回退，快照不附带仓库资料', () => {
+  const projects = [{ id: 'a', name: '商城', key: 'A', description: '订单', autoFix: {} }, { id: 'b', name: '图表', description: '报表' }, { id: 'c', description: '其他' }]
+  const route = { projectIds: ['b', 'a'], defaultProjectId: null, groups: [{ groupId: 'g', projectIds: ['a', 'b'] }] }
+  const pick = (text, target = 'other') => routeIssue(projects, route, { kind: 'group', text, target })
+  const snapshot = pick('订单异常')
+  assert.deepEqual(pick('订单异常', 'g').candidates.map(p => p.id), ['a', 'b'])
+  assert.equal(pick('#BAD 登录失败').candidates, undefined)
+  assert.equal(pick('#A 登录失败').candidates, undefined)
+  assert.equal(pick('').candidates, undefined)
+  route.defaultProjectId = 'a'
+  assert.deepEqual(pick('报表异常').candidates, snapshot.candidates)
+  assert.equal(pick('报表异常').projectId, 'a')
+  projects[0].description = '新说明'
+  assert.deepEqual(snapshot.candidates, [{ id: 'b', name: '图表', key: '', description: '报表' }, { id: 'a', name: '商城', key: 'A', description: '订单' }])
+})
+
+test('项目在入队时确定，改绑不影响已收到的消息', async () => {
+  const bot = channel('qq')
+  let project = 'first'
+  const seen = []
+  const router = createChannelRouter({ adapters: [bot], resolveProject: () => project,
+    processMessage(message) { seen.push(message.projectId) }, onError(_, __, error) { throw error } })
+  await router.start()
+  const first = bot.receive({ ...inbound, projectId: 'spoof' })
+  project = 'second'
+  const second = bot.receive({ ...inbound, eventId: '43' })
+  await Promise.all([first, second])
+  assert.deepEqual(seen, ['first', 'second'])
   await router.stop()
 })
 

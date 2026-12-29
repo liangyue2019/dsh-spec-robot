@@ -2,7 +2,8 @@ import React, { useEffect, useState } from 'react'
 import { Button, Input, Select, Switch, Tag, theme } from 'antd'
 import { botDraft, botSave } from './configModel'
 import type { Bot } from './configModel'
-import type { ChannelDiagnostic } from './types'
+import type { ChannelDiagnostic, ProjectState } from './types'
+import RouteEditor, { requestProjects, routeSummary } from './RouteEditor'
 import { botStatusLabel, diagnosticCards, platformLabel } from './pipelineView'
 
 const route = '/dsh-spec-robot/bots'
@@ -56,6 +57,23 @@ export default function BotManager({ active, disabled, onEditing, onSaving }: {
   const [error, setError] = useState('')
   const [feedback, setFeedback] = useState<{ id: string; text: string }>()
   const [stale, setStale] = useState(false)
+  const [projects, setProjects] = useState<ProjectState>()
+  const [routing, setRouting] = useState<Bot>()
+  const [routingError, setRoutingError] = useState('')
+
+  useEffect(() => {
+    if (!active || routing) return
+    const controller = new AbortController()
+    const { signal } = controller
+    setProjects(undefined)
+    setRoutingError('')
+    void requestProjects({ signal }).then(data => {
+      if (!signal.aborted) setProjects(data)
+    }, cause => {
+      if (!signal.aborted) setRoutingError(cause instanceof Error ? cause.message : '请重新打开设置。')
+    })
+    return () => controller.abort()
+  }, [active, routing])
 
   // 写入时取消在途轮询，防止旧响应覆盖成功结果。轮询不修改表单草稿。
   useEffect(() => {
@@ -86,7 +104,7 @@ export default function BotManager({ active, disabled, onEditing, onSaving }: {
     setError('')
   }
 
-  const locked = disabled || busy || stale
+  const locked = disabled || busy || stale || !!routing
   async function submit(action: Action) {
     if (locked) return
     setBusy(true)
@@ -122,6 +140,10 @@ export default function BotManager({ active, disabled, onEditing, onSaving }: {
   const row: React.CSSProperties = { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }
   return (
     <section style={{ marginBottom: 20, display: 'grid', gap: 10, gridTemplateColumns: 'minmax(0, 1fr)' }}>
+      {routingError && <span role="alert">项目路由读取失败：{routingError}</span>}
+      {routing && projects && <RouteEditor bot={routing} state={projects} onSaving={onSaving}
+        onClose={() => { setRouting(undefined); onEditing(false) }}
+        onChange={next => { setProjects(next); setFeedback({ id: routing.id, text: '路由已保存，仅影响新消息。' }) }} />}
       {stale ? <span role="alert">无法读取机器人列表，状态可能已过期，正在重试。</span>
         : !list ? <span>正在读取机器人列表…</span> : null}
       {list && <div style={{ fontSize: 12 }}>{list.managed
@@ -165,9 +187,11 @@ export default function BotManager({ active, disabled, onEditing, onSaving }: {
               <Tag color={bot.status === 'ready' ? 'success' : bot.enabled ? 'warning' : 'default'}>{botStatusLabel(bot.status)}</Tag>
             </div>
             <div style={{ margin: '4px 0 8px', fontSize: 12 }}>{bot.platform === 'wecom' ? 'Bot ID' : 'App ID'}：{bot.accountId ? `${bot.accountId.slice(0, 4)}••••` : '未填写账号'}</div>
+            {projects && <div style={{ fontSize: 12, marginBottom: 8 }}>关联项目：{routeSummary(projects, bot.id)}</div>}
             <BotActivity bot={bot} />
             <div style={row}>
               <Button size="small" disabled={locked} onClick={() => edit(botDraft(bot))}>编辑</Button>
+              <Button size="small" disabled={locked || !projects} onClick={() => { setError(''); setFeedback(undefined); setRouting(bot); onEditing(true) }}>项目路由</Button>
               <Button size="small" disabled={locked} onClick={() => void submit({ action: 'toggle', id: bot.id, enabled: !bot.enabled })}>{bot.enabled ? '停用' : '启用'}</Button>
               <Button size="small" disabled={locked || !bot.enabled || !bot.configured} onClick={() => void submit({ action: 'reconnect', id: bot.id })}>重连</Button>
               <Button size="small" danger disabled={locked} onClick={() => {

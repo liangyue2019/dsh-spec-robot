@@ -2,10 +2,84 @@
  * 设置表单的结构与纯逻辑：字段分组、tab 归属、可见性与校验。
  *
  * 单独放在这里，既不依赖 React / antd，也方便离线测试。
- * 字段结构与 Host 的 Config schema 一一对应。
+ * 仅展示 Host Config schema 中仍归共享设置管理的字段。
  */
+import type { BotRoute, ClientContext, Project, ProjectState } from './types'
 
-export type FieldType = 'text' | 'number' | 'switch' | 'select' | 'lines' | 'paragraph'
+export async function pickProjectDirectory(ctx?: Pick<ClientContext, 'get'>): Promise<string | null> {
+  try {
+    const workspace = ctx?.get?.<{ pickDirectory(): Promise<string | null> }>('uiWorkspace')
+    const directory = await workspace?.pickDirectory()
+    if (directory === null || (typeof directory === 'string' && directory.trim())) return directory
+  } catch {
+    throw new Error('打开文件夹选择器失败，请重试或手动输入路径。')
+  }
+  throw new Error('当前环境不支持文件夹选择，请手动输入路径。')
+}
+
+// 桌面窗口上沿为可拖动标题栏，右上角另有原生窗口按钮。
+export const drawerInset = { top: 44 }
+export const reloadProjects = '项目配置接口不可用。请重载 DSH Spec Robot 插件，再刷新页面。'
+export function projectReadError(status: number) {
+  return status === 405 || status === 404 ? `${reloadProjects}（HTTP ${status}）` : `HTTP ${status}`
+}
+
+export function hasProjectSettings(state: Partial<ProjectState> | null | undefined) {
+  return !!state?.botProjects && Array.isArray(state.projects) && state.projects.some(p => p?.id === 'default') &&
+    state.projects.every(p => typeof p?.ready === 'boolean' && typeof p.autoFix?.enabled === 'boolean' &&
+      typeof p.autoFix.repoUrl === 'string' && typeof p.autoFix.localPath === 'string')
+}
+
+type Bindings = Pick<ProjectState, 'botProjects' | 'botRoutes'>
+
+type Source = Pick<Project['autoFix'], 'repoUrl' | 'localPath' | 'baseBranch'>
+
+export function descriptionSource({ repoUrl, localPath, baseBranch }: Source) {
+  return { repoUrl: repoUrl.trim(), localPath: localPath.trim(), baseBranch: baseBranch.trim() }
+}
+
+/** 生成期间可编辑其他字段；只对同一来源、同一原文的最新草稿应用结果。 */
+export function applyDescription<T extends { autoFix: Source; description: string }>(draft: T, source: Source, original: string, value: unknown): T {
+  const description = typeof value === 'string' ? value.trim() : ''
+  const current = descriptionSource(draft.autoFix)
+  if (!description || description.length > 500 || draft.description !== original || current.repoUrl !== source.repoUrl ||
+    current.localPath !== source.localPath || current.baseBranch !== source.baseBranch) return draft
+  return { ...draft, description }
+}
+
+export function hasRouting(state: Partial<Bindings>) {
+  return !!state.botRoutes && typeof state.botRoutes === 'object' && !Array.isArray(state.botRoutes)
+}
+
+export function routeForBot(state: Bindings, id: string): BotRoute {
+  const route = state.botRoutes?.[id]
+  if (route) return route
+  return { projectIds: [state.botProjects[id] ?? 'default'], defaultProjectId: null, groups: [] }
+}
+
+export function relatedBots(state: Bindings, bots: Bot[], projectId: string) {
+  return bots.filter(b => routeForBot(state, b.id).projectIds.includes(projectId)).map(b => b.id)
+}
+
+export function changeProjects(route: BotRoute, projectIds: string[]): BotRoute {
+  const keep = (id: string) => projectIds.includes(id)
+  return { projectIds, defaultProjectId: route.defaultProjectId && keep(route.defaultProjectId) ? route.defaultProjectId : null,
+    groups: route.groups.map(g => ({ ...g, projectIds: g.projectIds.filter(keep) })) }
+}
+
+export function routeError(route: BotRoute) {
+  const groups = new Set<string>()
+  for (const rule of route.groups) {
+    const id = rule.groupId.trim()
+    if (!id) return '请填写群 ID。'
+    if (groups.has(id)) return '群 ID 重复，请合并规则。'
+    groups.add(id)
+    if (!rule.projectIds.length) return '请为每个群选择项目，或移除空规则。'
+  }
+  return ''
+}
+
+export type FieldType = 'text' | 'number' | 'switch' | 'lines' | 'paragraph'
 
 export interface FieldSpec {
   /** 配置路径，点号分隔，相对于插件行 config 的根。 */
@@ -14,9 +88,6 @@ export interface FieldSpec {
   type: FieldType
   hint?: string
   placeholder?: string
-  options?: { value: string; label: string }[]
-  /** 仅在另一个字段等于某值时显示（条件展示，不改变存储）。 */
-  visibleWhen?: { path: string; equals: string }
   /** 保存后需要重载插件才会生效。 */
   reloadRequired?: boolean
 }
@@ -52,7 +123,7 @@ export const SETTINGS_TABS: SettingsTabSpec[] = [
   {
     key: 'autofix',
     label: '自动修复',
-    description: '配置自动分析与修复流水线。自动分析是只读的；修复仍需在问题卡片上手动触发，修复提交后由独立只读验证会话核对，测试命令由插件实际执行。',
+    description: '本机统一控制流水线开关和自动分析并发。仓库缓存和工作区由插件按项目自动管理。',
   },
 ]
 
@@ -83,35 +154,13 @@ export const CONFIG_GROUPS: GroupSpec[] = [
   },
   {
     tab: 'autofix',
-    title: '开关与分析',
+    title: '本机设置',
     fields: [
       {
         path: 'autoFix.enabled',
-        label: '启用流水线',
+        label: '自动修复总开关',
         type: 'switch',
-        hint: '启用后才能运行自动分析与修复；启用时仓库地址必填。自动分析只读，修复仍需手动触发。',
-      },
-      {
-        path: 'autoFix.autoAnalyze',
-        label: '自动分析',
-        type: 'select',
-        options: [
-          { value: 'all', label: '全部问题（默认）' },
-          { value: 'high-bug', label: '仅高优先级 BUG' },
-          { value: 'off', label: '关闭（只手动）' },
-        ],
-        hint: '新登记的问题是否自动开始只读分析。',
-      },
-      {
-        path: 'autoFix.sddMode',
-        label: 'SDD 模式',
-        type: 'select',
-        options: [
-          { value: 'auto', label: '自动检测（默认）' },
-          { value: 'off', label: '关闭' },
-          { value: 'on', label: '强制开启' },
-        ],
-        hint: '目标仓库 Spec Kit 文档兼容：auto 按是否存在 .specify/ 自动检测；off 不读/不写/不要求 SDD 文档；on 强制写 specs/ 文档，但不会自动创建 .specify/。在每次分析开始时快照，修改只影响之后开始的分析。',
+        hint: '关闭并保存后，所有项目暂停启动新任务。开启后仍需在对应项目中启用修复。',
       },
       {
         path: 'autoFix.maxConcurrent',
@@ -119,52 +168,6 @@ export const CONFIG_GROUPS: GroupSpec[] = [
         type: 'number',
         hint: '同时运行多少条自动分析，默认 1；手动分析和修复不计入。',
       },
-    ],
-  },
-  {
-    tab: 'autofix',
-    title: '代码来源',
-    fields: [
-      { path: 'autoFix.repoUrl', label: '仓库地址', type: 'text', placeholder: 'git@github.com:owner/repo.git', hint: '启用流水线时必填；SSH 或 HTTPS 地址。' },
-      { path: 'autoFix.baseBranch', label: '基线分支', type: 'text', placeholder: '留空读 origin/HEAD（通常 main）' },
-      {
-        path: 'autoFix.deployRef',
-        label: '版本来源',
-        type: 'select',
-        options: [
-          { value: 'latest-tag', label: '主分支最新 tag（默认）' },
-          { value: 'latest-commit', label: '主分支最新提交' },
-          { value: 'tag-pattern', label: '按 tag 正则匹配' },
-        ],
-        hint: '决定从哪个版本切出工作区。',
-      },
-      {
-        path: 'autoFix.tagPattern',
-        label: 'Tag 正则',
-        type: 'text',
-        placeholder: '例如 ^v\\d+\\.\\d+\\.\\d+$',
-        visibleWhen: { path: 'autoFix.deployRef', equals: 'tag-pattern' },
-        hint: '只在「按 tag 正则匹配」时生效，取匹配到的最新一个。',
-      },
-    ],
-  },
-  {
-    tab: 'autofix',
-    title: '交付与运行',
-    fields: [
-      {
-        path: 'autoFix.prMode',
-        label: 'PR 方式',
-        type: 'select',
-        options: [
-          { value: 'gh', label: 'gh 命令行' },
-          { value: 'api', label: 'GitHub REST API' },
-          { value: 'compare-link', label: '只推送 + 比对链接' },
-        ],
-      },
-      { path: 'autoFix.testCommand', label: '测试命令', type: 'text', placeholder: 'pnpm test', hint: '验证时由插件在工作区实际执行；留空表示未配置，总体最高为部分验证（需人工确认后才能发布）。' },
-      { path: 'autoFix.mirrorDir', label: '镜像目录', type: 'text' },
-      { path: 'autoFix.worktreeRoot', label: '工作区根目录', type: 'text' },
     ],
   },
 ]
@@ -236,9 +239,14 @@ export function parseLines(text: string): string[] {
   return [...new Set(items)]
 }
 
-/** 条件字段是否应该显示。传入 valueOf 是为了让草稿里的选择也能立即影响可见性。 */
-export function isFieldVisible(field: FieldSpec, valueOf: (path: string) => unknown): boolean {
-  return field.visibleWhen === undefined || valueOf(field.visibleWhen.path) === field.visibleWhen.equals
+/** 状态只反映已保存的 Host 配置，不把总开关草稿当成已生效。 */
+export function projectStatus(project: Project, enabled: boolean) {
+  if (project.archived) return '已归档'
+  if (!project.autoFix) return '配置不可用'
+  if (!project.autoFix?.localPath && !project.autoFix?.repoUrl) return '未配置仓库'
+  if (!enabled) return '全局暂停'
+  if (!project.autoFix.enabled) return project.analysisReady ? '仅手动分析' : '已停用'
+  return project.ready ? '已就绪' : '未就绪'
 }
 
 /** 比较宿主值与草稿值；列表字段按内容比较，避免仅仅点过输入框就算未保存。 */
@@ -254,17 +262,9 @@ export function valuesEqual(left: unknown, right: unknown): boolean {
  */
 export function validateSettings(valueOf: (path: string) => unknown): Record<string, string> {
   const errors: Record<string, string> = {}
-  const autoFixEnabled = valueOf('autoFix.enabled') === true
-  const repoUrl = valueOf('autoFix.repoUrl')
-  const deployRef = valueOf('autoFix.deployRef')
-  const tagPattern = valueOf('autoFix.tagPattern')
-
-  if (autoFixEnabled && (typeof repoUrl !== 'string' || repoUrl.trim().length === 0)) {
-    errors['autoFix.repoUrl'] = '启用流水线时必须填写仓库地址'
-  }
-  if (deployRef === 'tag-pattern'
-    && (typeof tagPattern !== 'string' || tagPattern.trim().length === 0)) {
-    errors['autoFix.tagPattern'] = '选择「按 tag 正则匹配」时必须填写正则'
+  const limit = valueOf('autoFix.maxConcurrent')
+  if (limit !== undefined && (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1)) {
+    errors['autoFix.maxConcurrent'] = '自动分析并发上限必须为正整数'
   }
   return errors
 }

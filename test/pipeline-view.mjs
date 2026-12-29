@@ -30,6 +30,181 @@ import {
 const checks = []
 function check(name, fn) { checks.push([name, fn]) }
 
+function jointFixture(joint) {
+  const projects = ['前端', '后端'].map((name, i) => ({ id: `p${i}`, name, ready: true, analysisReady: true }))
+  const tasks = projects.map(({ id }) => ({ projectId: id, status: 'open' }))
+  const issue = { id: 12, projectId: 'p0', status: 'open', tasks, joint }
+  return { issue, tasks, projects, board: { jointSupported: true, rematchSupported: true, issues: [issue], projects } }
+}
+
+check('019 联合入口按整单判断，不将局部视图、既有进度或单项目误作新联合轮次', () => {
+  const { board, issue, tasks } = jointFixture()
+  const visible = filterBoard([issue], '', 'all', 'p0').issues[0]
+  assert.equal(visible.tasks.length, 1)
+  const model = view.jointView(board, visible.id)
+  assert.deepEqual(model.names, ['前端', '后端'])
+  assert.equal(model.analyze, true)
+  assert.equal(model.fix, false)
+  assert.deepEqual(view.jointBody(model, 'analyze'), { id: 12, action: 'analyze' })
+  assert.equal(view.jointView({ ...board, jointSupported: false }, 12).analyze, false)
+  assert.equal(view.jointView({ ...board, issues: [{ ...issue, tasks: undefined }] }, 12), undefined)
+  tasks[1].status = 'doing'
+  assert.equal(view.jointView(board, 12), undefined)
+  tasks[1].status = 'open'
+  tasks[1].pipeline = { status: 'analyzed' }
+  assert.equal(view.jointView(board, 12), undefined)
+})
+
+check('019 确认绑定当前轮次与全部项目权限；补充重分析不授权修复', () => {
+  const { board, projects, tasks } = jointFixture({ runId: 'now', status: 'planned', phase: 'analysis' })
+  assert.equal(view.jointView(board, 12).fix, false)
+  for (const task of tasks) task.pipeline = { status: 'analyzed', jointRunId: 'now' }
+  const model = view.jointView(board, 12)
+  assert.equal(model.fix, true)
+  assert.deepEqual(view.jointBody(model, 'fix', 'now', ' 弹窗 '), { id: 12, action: 'fix', runId: 'now', confirm: true, clarification: '弹窗' })
+  assert.deepEqual(view.jointBody(model, 'analyze', 'now', ' 弹窗 '), { id: 12, action: 'analyze', runId: 'now', clarification: '弹窗' })
+  assert.throws(() => view.jointBody(model, 'fix', 'past'))
+  assert.throws(() => view.jointBody(model, 'fix'))
+  assert.throws(() => view.jointBody(model, 'fix', 'now', 'a'.repeat(1001)))
+  projects[1].ready = false
+  const blocked = view.jointView(board, 12)
+  assert.equal(blocked.analyze, true)
+  assert.equal(blocked.fix, false)
+  assert.match(blocked.block, /后端/)
+  assert.throws(() => view.jointBody(blocked, 'fix', 'now'))
+  assert.ok(view.rematchBlock(board, 12, false))
+})
+
+check('019 忙碌、失败、部分验证及已发布记录不能绕过联合发布门禁', () => {
+  const { board, issue, tasks } = jointFixture({ runId: 'now', status: 'failed', phase: 'publish', passed: true })
+  for (const task of tasks) task.pipeline = { status: 'verified', analysisId: 'a', fixCommit: 'c', jointRunId: 'now',
+    projectConfig: { repoUrl: 'remote', projectId: task.projectId }, verification: { analysisId: 'a', fixCommit: 'c', verdict: 'verified' } }
+  assert.equal(view.jointView(board, 12).publish, false)
+  issue.joint.approved = tasks.map(({ projectId }) => ({ projectId, analysisId: 'a', commit: 'c', repo: 'remote' }))
+  assert.deepEqual(view.jointBody(view.jointView(board, 12), 'publish', 'now'), { id: 12, action: 'publish', runId: 'now' })
+  tasks[1].pipeline.fixCommit = 'new'
+  assert.equal(view.jointView(board, 12).publish, false)
+  issue.joint.phase = 'verify'
+  for (const status of ['preparing', 'analyzing', 'fixing', 'verifying', 'publishing', 'published', 'failed', 'partial']) {
+    issue.joint.status = status
+    const model = view.jointView(board, 12)
+    assert.equal(model.analyze, ['failed', 'partial'].includes(status))
+    assert.equal(model.fix, false)
+    assert.equal(model.publish, false)
+  }
+  tasks[1].pipeline.prUrl = 'published'
+  assert.equal(view.jointView(board, 12).analyze, false)
+})
+
+check('011 项目筛选先于状态计数；清除项目保留来源与状态，旧记录归默认项目', () => {
+  const issues = [
+    { id: 1, platform: 'qq', status: 'done' },
+    { id: 2, platform: 'qq', status: 'done', projectId: 'a' },
+    { id: 3, platform: 'qq', status: 'open', projectId: 'a' },
+    { id: 4, platform: 'wecom', status: 'done', projectId: 'a' },
+  ]
+  const result = filterBoard(issues, 'qq', 'done', 'a')
+  assert.deepEqual(result.counts, { all: 2, open: 1, done: 1, doing: 0, review: 0 })
+  assert.deepEqual(result.issues, [issues[1]])
+  assert.deepEqual(filterBoard(issues, 'qq', 'done', 'default').issues, [issues[0]])
+  assert.deepEqual(filterBoard(issues, 'qq', 'done', '').issues, [issues[1], issues[0]])
+})
+
+check('018 重新识别必须核对整条原始问题、宿主能力和操作状态', () => {
+  const issue = { id: 12, projectId: null, status: 'open' }
+  const board = { rematchSupported: true, issues: [issue] }
+  assert.equal(view.rematchBlock(board, 12, false), '')
+  assert.match(view.rematchBlock({ issues: [issue] }, 12, false), /重载/)
+  assert.match(view.rematchBlock(board, 12, true), /操作/)
+  assert.ok(view.rematchBlock(board, 11, false))
+  const left = { projectId: 'ui', status: 'open' }, right = { projectId: 'api', status: 'open' }
+  for (const progress of [{ status: 'doing' }, { status: 'done' }, { pipeline: { status: 'failed' } }]) {
+    assert.ok(view.rematchBlock({ ...board, issues: [{ ...issue, ...progress }] }, 12, false))
+    const multi = { ...issue, projectId: 'ui', tasks: [left, { ...right, ...progress }] }
+    assert.ok(view.rematchBlock({ ...board, issues: [multi] }, 12, false))
+  }
+  assert.equal(view.rematchBlock({ ...board, issues: [{ ...issue, projectId: 'ui', tasks: [left, right] }] }, 12, false), '')
+})
+
+check('018 诊断不把缺失或异常分数当成零，保留低于门槛的真实分数', () => {
+  for (const score of [undefined, null, -1, NaN, Infinity, '0.85', 1.1]) assert.equal(view.confidenceLabel(score), '')
+  assert.equal(view.confidenceLabel(0), '0%')
+  assert.equal(view.confidenceLabel(0.849), '84.9%')
+  assert.equal(view.confidenceLabel(0.85), '85%')
+})
+
+check('017 操作载荷按具体项目定位，确认发布不影响普通提交与旧记录', () => {
+  const target = { id: 11, projectId: 'backend' }
+  assert.deepEqual(view.actionBody('analyze', target), target)
+  assert.deepEqual(view.actionBody('fix', target, { analysisId: 'x', confirmAssumptions: true }), { ...target, analysisId: 'x', confirmAssumptions: true })
+  assert.deepEqual(view.actionBody('publish', target), target)
+  assert.deepEqual(view.actionBody('publish-confirm', target), { ...target, confirm: true })
+  assert.deepEqual(view.actionBody('analyze', { id: 3 }), { id: 3 })
+  assert.throws(() => view.actionBody('analyze', { id: 11, projectId: 'frontend', tasks: [target] }))
+})
+
+check('013 待分配独立于默认项目，按当前来源和状态统计，切换项目不重置其他条件', () => {
+  const rows = [
+    { id: 1, platform: 'qq', status: 'open' },
+    { id: 2, platform: 'qq', status: 'open', projectId: null },
+    { id: 3, platform: 'qq', status: 'done', projectId: null },
+    { id: 4, platform: 'wecom', status: 'open', projectId: null },
+    { id: 5, platform: 'qq', status: 'open', projectId: 'default' },
+  ]
+  const defaults = filterBoard(rows, 'qq', 'open', 'default')
+  assert.deepEqual(defaults.issues.map(i => i.id), [5, 1])
+  assert.equal(defaults.unassigned, 1)
+  const pool = filterBoard(rows, 'qq', 'open', view.UNASSIGNED)
+  assert.deepEqual(pool.issues.map(i => i.id), [2])
+  assert.deepEqual(pool.counts, { all: 2, open: 1, doing: 0, review: 0, done: 1 })
+  assert.equal(filterBoard(rows, '', 'all').unassigned, 3)
+  assert.deepEqual(filterBoard(rows, 'qq', 'open').issues.map(i => i.id), [5, 2, 1])
+})
+
+check('013 待分配不可执行，手动分配仅列出活动项目，未配置修复也允许接收', () => {
+  const projects = [{ id: 'default', name: '旧项目', ready: true }, { id: 'b', name: '新项目', key: 'NEW', ready: false },
+    { id: 'c', name: '归档', archived: true, ready: true }]
+  const ready = view.readyProjects({ projects })
+  assert.equal(view.issueReady(ready, undefined), true)
+  assert.equal(view.issueReady(ready, null), false)
+  assert.deepEqual(panelActions(pipeline(), view.issueReady(ready, null)), ALL_FALSE)
+  assert.deepEqual(view.assignmentOptions(projects), [{ value: 'default', label: '旧项目' }, { value: 'b', label: '新项目 · #NEW' }])
+  assert.deepEqual(view.assignmentOptions(undefined), [])
+})
+
+check('012 手动分析与修复独立：仅分析的项目不出现修复、确认与发布动作', () => {
+  const board = { projects: [{ id: 'a', analysisReady: true, ready: false }], autofix: { enabled: true } }
+  assert.equal(view.readyProjects(board).size, 0)
+  assert.equal(view.readyProjects(board, 'analysisReady').has('a'), true)
+  assert.deepEqual(panelActions(undefined, false, true), { ...ALL_FALSE, analyze: true })
+  assert.deepEqual(panelActions(pipeline({ status: 'analyzed' }), false, true), { ...ALL_FALSE, analyze: true })
+  for (const status of ['analyzing', 'fixing', 'verifying', 'pr_ready']) {
+    assert.deepEqual(panelActions(pipeline({ status }), false, true), ALL_FALSE)
+  }
+  assert.equal(panelActions(pipeline(), false, true).publish, false)
+  assert.equal(view.readyProjects({ ...board, autofix: { enabled: false } }, 'analysisReady').size, 0)
+})
+
+check('012 旧 Host 无项目就绪信息时只允许默认项目沿用全局状态', () => {
+  const autofix = { enabled: true, ready: true }
+  assert.deepEqual([...view.readyProjects({ autofix })], ['default'])
+  const projects = [{ id: 'default' }, { id: 'other' }]
+  assert.deepEqual([...view.readyProjects({ autofix, projects })], ['default'])
+  assert.equal(view.readyProjects({ projects }).size, 0)
+})
+
+check('012 以各项目 ready 独立控制所有流水线动作，归档、暂停或未知项目均不可执行', () => {
+  const projects = [{ id: 'default', ready: false }, { id: 'other', ready: true }, { id: 'old', ready: true, archived: true }]
+  for (const ready of [true, false]) {
+    const allowed = view.readyProjects({ projects, autofix: { enabled: true, ready } })
+    assert.deepEqual([...allowed], ['other'])
+    assert.equal(panelActions(undefined, allowed.has('other')).analyze, true)
+    assert.equal(panelActions(pipeline(), allowed.has('other')).publish, true)
+    for (const id of ['default', 'old', 'missing']) assert.deepEqual(panelActions(pipeline(), allowed.has(id)), ALL_FALSE)
+  }
+  assert.equal(view.readyProjects({ projects, autofix: { enabled: false, ready: true } }).size, 0)
+})
+
 const since = new Date(2026, 11, 26, 13, 30, 20).getTime()
 const emptyStats = {
   startedAt: since, received: 0, lastReceivedAt: 0, lastType: '', parsed: 0, parseFailed: 0,
@@ -296,6 +471,43 @@ function pipeline(overrides = {}) {
 
 const ALL_FALSE = { analyze: false, fix: false, publish: false, confirmPartial: false }
 
+check('021 分析纠偏中禁止操作，需要协作但未能补齐时仅允许重新分析', () => {
+  const pending = { status: 'pending', reason: '等待复检' }
+  const blocked = { status: 'blocked', reason: '前端项目未确定' }
+  for (const status of ['analyzed', 'failed', 'verified', 'verify_partial']) {
+    assert.deepEqual(panelActions(pipeline({ status, correction: pending }), true), ALL_FALSE)
+    assert.deepEqual(panelActions(pipeline({ status, correction: pending }), false, true), ALL_FALSE)
+    const p = pipeline({ status, correction: blocked })
+    assert.deepEqual(panelActions(p, true), { ...ALL_FALSE, analyze: true })
+    assert.deepEqual(panelActions(p, false, true), { ...ALL_FALSE, analyze: true })
+    assert.deepEqual(panelActions(p, false), ALL_FALSE)
+    assert.equal(reviewAction(p, 'fix'), null)
+    assert.equal(reviewAction({ ...p, spec: { ...p.spec, openQuestions: ['确认？'] } }, 'confirm'), null)
+  }
+  assert.deepEqual(panelActions(pipeline({ status: 'analyzing', correction: blocked }), true), ALL_FALSE)
+  assert.deepEqual(panelActions(pipeline({ publishedAt: 123, correction: blocked }), true), ALL_FALSE)
+  const task = { id: 13, projectId: 'api', pipeline: pipeline({ correction: blocked }) }
+  assert.deepEqual(view.actionBody('analyze', task), { id: 13, projectId: 'api' })
+  for (const action of ['fix', 'publish', 'publish-confirm']) assert.throws(() => view.actionBody(action, task), /归属/)
+  assert.throws(() => view.actionBody('analyze', { ...task, pipeline: pipeline({ correction: pending }) }), /归属/)
+})
+
+check('021 归属纠偏记录保留在同编号问题上，筛选后可继续联合分析而非按单仓修复', () => {
+  const { issue, board } = jointFixture()
+  issue.correction = { reason: '后端缺少表格界面', analysisId: 'old-analysis', sessionId: 'old-session' }
+  const [visible] = filterBoard([issue], '', 'all', 'p1').issues
+  assert.deepEqual(visible.correction, issue.correction)
+  assert.deepEqual(view.jointView(board, visible.id).names, ['前端', '后端'])
+  assert.equal(view.jointView(board, visible.id).analyze, true)
+  assert.equal(view.jointView(board, visible.id).fix, false)
+  assert.throws(() => view.actionBody('analyze', { ...issue, tasks: undefined, projectId: 'p1' }), /联合/)
+  assert.throws(() => view.actionBody('fix', { ...issue, tasks: undefined, projectId: 'p0' }), /联合/)
+  const ui = readFileSync(new URL('../src/client/IssuePanel.tsx', import.meta.url), 'utf8')
+  assert.match(ui, /issue\.correction\.reason/)
+  assert.match(ui, /pipeline\.correction\.reason/)
+  assert.ok(ui.includes('核对归属中') && ui.includes('归属待核实'))
+})
+
 check('pipelineStatusLabel 覆盖旧状态与四个新状态，绝不返回 undefined', () => {
   const statuses = [
     'preparing', 'analyzing', 'analyzed', 'failed', 'fixing', 'fixed', 'fix_failed',
@@ -385,6 +597,14 @@ check('verify_failed：可重新分析/重新修复，不可发布', () => {
   assert.deepEqual(panelActions(pipeline({ status: 'verify_failed', spec: undefined, plan: undefined }), true), {
     analyze: true, fix: false, publish: false, confirmPartial: false,
   })
+})
+
+check('012 本地源不显示发布或人工发布按钮，允许重新分析', () => {
+  for (const status of ['verified', 'verify_partial']) {
+    const p = pipeline({ status, projectConfig: { localPath: 'local', repoUrl: '' },
+      verification: { ...VERIFIED, verdict: status === 'verified' ? 'verified' : 'partial' } })
+    assert.deepEqual(panelActions(p, true), { analyze: true, fix: false, publish: false, confirmPartial: false })
+  }
 })
 
 check('verified（verification 当前）：只显示发布；过期/缺失不显示发布', () => {
@@ -955,8 +1175,11 @@ check('UI 源码契约（IssuePanel）：旧 001 也统一紧凑折叠；详情/
   assert.equal((panel.match(/<SpecBlock spec=\{pipeline\.spec\}/g) ?? []).length, 1,
     'SpecBlock 只在分析详情内渲染一次')
   assert.equal((panel.match(/<PlanBlock plan=\{pipeline\.plan\} \/>/g) ?? []).length, 1)
-  // 没有新增 fetch 调用点（现有仅面板加载与 runAction 两处）。
-  assert.equal((panel.match(/fetch\(/g) ?? []).length, 2)
+  // 018 重新识别、019 联合流程各有独立入口；诊断展示和任务折叠不发额外请求。
+  assert.equal((panel.match(/fetch\(/g) ?? []).length, 4)
+  assert.equal(panel.split("fetch('/dsh-spec-robot/joint'").length - 1, 1)
+  assert.equal(panel.split("fetch('/dsh-spec-robot/rematch'").length - 1, 1)
+  assert.ok(panel.includes('body: JSON.stringify({ id })'))
 })
 
 check('UI 源码契约（SpecChanges + IssuePanel）：只读组件、Drawer 属性/关闭方式、受 hasChanges 保护、按钮同行与接线', () => {
@@ -1051,7 +1274,7 @@ check('004 有疑问时展示确认，不再直接发起修复；验收方式固
   assert.match(ISSUE_PANEL_SOURCE, /gridTemplateColumns/)
   assert.ok(ISSUE_PANEL_SOURCE.includes('<ReviewDialog'))
   const dialog = readFileSync(new URL('../src/client/Review.tsx', import.meta.url), 'utf8')
-  assert.match(dialog, /按当前假设修复/)
+  assert.match(dialog, /确认方案并修复/)
   assert.match(dialog, /补充并重新分析/)
   assert.match(dialog, /onCancel=\{onCancel\}/)
   assert.ok(!dialog.includes('fetch('))
@@ -1086,6 +1309,32 @@ check('004 补充信息仅启动分析，空白及超长不发请求', () => {
   assert.equal(reviewAction(pending, 'clarify', '  '), null)
   assert.equal(reviewAction(pending, 'clarify', 'a'.repeat(1001)), null)
   assert.equal(reviewAction(pending, 'clarify', 'a'.repeat(1000)).kind, 'analyze')
+})
+
+check('022 业务审阅兼容历史内容，三题需独立选择且绑定当前方案', () => {
+  const legacy = view.reviewProjection({ spec: SPEC, plan: PLAN }, [])
+  assert.equal(legacy.need, SPEC.desiredBehavior)
+  assert.deepEqual(legacy.decisions, [])
+  const decisions = ['甲','乙','丙'].map((question,i) => ({ id:`Q${i}`, question, options:[{label:'保留'},{label:'移除'}], recommendedIndex:0, required:true }))
+  const record = {reviewVersion:'v',review:{decisions}}
+  const answers = [{id:'Q0',choiceIndex:0},{id:'Q1',choiceIndex:1},{id:'Q2',customText:'其他'}]
+  assert.equal(view.reviewInput(record, answers, '', true).length,'1. 保留\n2. 移除\n3. 其他'.length)
+  assert.throws(()=>view.reviewInput(record, answers.slice(1), '', true))
+  assert.throws(()=>view.reviewInput(record, answers, '超'.repeat(1000), true))
+  assert.throws(()=>view.reviewInput(record, [{id:'Q0',choiceIndex:3}], '', false))
+  assert.throws(()=>view.reviewInput({reviewVersion:'v',review:{decisions:[{...decisions[0],recommendedIndex:9}]}},[], '',false))
+})
+
+check('022 联合卡片与弹窗共享业务正文，预览不再平铺接口约定', () => {
+  const panel = readFileSync(new URL('../src/client/JointPanel.tsx', import.meta.url), 'utf8')
+  const review = readFileSync(new URL('../src/client/Review.tsx', import.meta.url), 'utf8')
+  assert.ok(panel.includes('<PlanContent') && review.includes('<PlanContent'))
+  assert.ok(!panel.includes('{joint.contract}'))
+  assert.match(review, /<details><summary[^>]*>技术实现详情/)
+  assert.match(review, /<details><summary[^>]*>执行环境/)
+  const joint = {runId:'current',summary:'长方案',contract:'接口',review:{need:'自定义列',steps:['保存布局'],criteria:['同步生效'],decisions:[]}}
+  assert.equal(view.reviewProjection(joint, []).need,'自定义列')
+  assert.deepEqual(view.reviewProjection(joint, []).steps,['保存布局'])
 })
 
 let failed = 0

@@ -1,0 +1,1 @@
+单项目沿用现状，可选 assignment 文本。多项目父项 projectId 保留首项用于存储兼容，不作为操作默认值；tasks 为至少两个不同项目的 {projectId, assignment, status, pipeline?, updatedAt?}，原文和媒体只存父项。全部 done 才 done，均 open 才 open，剩余全 review 则 review，其余 doing。

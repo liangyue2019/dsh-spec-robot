@@ -1,17 +1,29 @@
-import React, { useCallback, useEffect, useId, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Card, Empty, Image, Segmented, Select, Space, Spin, Tag, theme } from 'antd'
-import { Feedback, ReviewDialog, SourceInfo } from './Review'
-import type { ReviewAction } from './pipelineView'
+import { Feedback, ReviewDialog, SourceInfo, StaleReview, safeReviewText } from './Review'
+import JointPanel from './JointPanel'
+import type { ActionKind, ReviewAction } from './pipelineView'
 import { SettingOutlined } from '@ant-design/icons'
 import SettingsDrawer from './SettingsDrawer'
+import AssignProject from './AssignProject'
+import ProjectManager from './ProjectManager'
+import { panelIssues, panelProjects, showProjectFilter, type Panel } from './panelModel'
 import { SpecChangesBlock, SpecChangesDrawer } from './SpecChanges'
 import {
+  actionBody,
+  assignmentOptions,
   briefSummary,
+  confidenceLabel,
   filterBoard,
+  issueReady,
+  jointBody,
+  jointView,
+  UNASSIGNED,
   sourceLabel,
   sourceOptions,
   panelActions,
-  reviewAction,
+  readyProjects,
+  rematchBlock,
   reviewItems,
   verificationIsCurrent,
   pipelineStatusLabel,
@@ -265,13 +277,15 @@ function BriefBlock({ pipeline }: { pipeline: IssuePipeline }) {
 }
 
 /** 流水线结论：简述/分析详情/修复与验证详情三层；旧 001 记录也走同一紧凑布局。 */
-function PipelineBlock({ pipeline, children }: { pipeline: IssuePipeline; children?: React.ReactNode }) {
+function PipelineBlock({ pipeline, children, joint }: { pipeline: IssuePipeline; children?: React.ReactNode; joint?: boolean }) {
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [specOpen, setSpecOpen] = useState(false)
   const [fixOpen, setFixOpen] = useState(false)
   const detailsRegionId = useId()
   const fixRegionId = useId()
-  const meta = PIPELINE_META[pipeline.status] ?? { label: pipelineStatusLabel(pipeline.status), color: 'default' }
+  const meta = pipeline.correction?.status === 'pending' ? { label: '核对归属中', color: 'processing' }
+    : joint && pipeline.status === 'fixed' ? { label: '已修复，等待联合验证', color: 'gold' }
+    : PIPELINE_META[pipeline.status] ?? { label: pipelineStatusLabel(pipeline.status), color: 'default' }
   const hasBrief = Boolean(pipeline.brief)
   const analysisText = (pipeline.summary ?? '').trim()
   const fixText = (pipeline.fixSummary ?? '').trim()
@@ -435,68 +449,122 @@ function PipelineBlock({ pipeline, children }: { pipeline: IssuePipeline; childr
   )
 }
 
-/** 一条问题：antd Card。 */
-function IssueCard({ issue, autofixReady, busyKind, onAnalyze, onReview, onPublish, onPublishConfirm }: {
+function RoutingInfo({ issue, block, loading, onRematch }: {
+  issue: Issue; block: string; loading: boolean; onRematch: () => void
+}) {
+  const d = issue.routingDiagnostic
+  const outcome = d && ({ matched: '智能匹配成功', direct: '规则直接归属', fallback: '默认项目兜底',
+    pending: '当时未匹配', unchanged: '保留原归属' })[d.outcome]
+  return <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'baseline' }}>
+    <details style={{ flex: '1 1 210px', fontSize: 12, color: INK_SECONDARY, lineHeight: 1.7 }}>
+      <summary style={{ cursor: 'pointer' }}>{issue.correction ? '纠偏前的匹配诊断' : '匹配诊断'} · {outcome || '暂无记录'}</summary>
+      {!d ? '此问题未保存匹配诊断，无法还原当时的判断。' : <>
+        <div>{d.reason}</div>
+        <div>{new Date(d.at).toLocaleString()} · {d.manual ? '手动重新识别' : '收件时判断'} · {d.attempted ? '已尝试智能匹配' : '未调用模型'} · {d.elapsedMs} 毫秒</div>
+        {!!d.candidates?.length && <div>候选项目（模型置信度不代表准确率）：</div>}
+        {d.candidates?.map(candidate => {
+          const score = confidenceLabel(candidate.confidence)
+          return <div key={candidate.projectId}><b>{candidate.name}</b>{score && ` · ${score}`}{candidate.assignment && `：${candidate.assignment}`}</div>
+        })}
+      </>}
+      {block && !loading && <div>无法重新识别：{block}</div>}
+    </details>
+    <Button size="small" title={block || '按当前机器人及群范围重新判断整条问题的归属'}
+      aria-label={`重新识别问题 #${issue.id} 的项目归属`} loading={loading} disabled={!!block || loading} onClick={onRematch}>重新识别</Button>
+  </div>
+}
+
+/** 一条问题只展示一次编号、原始反馈和附件。 */
+function IssueCard({ issue, label, buttons, children }: {
+  issue: Issue; label: string; buttons?: React.ReactNode; children: React.ReactNode
+}) {
+  const kind = KIND_META[issue.kind] ?? KIND_META.other
+  const status = STATUS_META[issue.status] ?? STATUS_META.open
+  const severity = issue.severity ? SEVERITY_META[issue.severity] : undefined
+  const media = Array.isArray(issue.media) ? issue.media : []
+  return <Card size="small" hoverable
+    styles={{ body: { padding: '10px 12px' }, header: { padding: '8px 12px', minHeight: 0 } }}
+    title={<div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+      <strong style={{ color: 'var(--spec-robot-number)', fontWeight: 700 }}>#{issue.id}</strong>
+      <Tag color={issue.projectId === null ? 'orange' : 'geekblue'} style={{ maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{label}</Tag>
+      {issue.routingSource === 'description' && <Tag color="purple">智能归属</Tag>}
+      <Tag style={{ maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{sourceLabel(issue)}</Tag>
+      <Tag color={kind.color} style={{ marginInlineEnd: 0 }}>{kind.label}</Tag>
+      {issue.kind === 'bug' && severity && <Tag color={severity.color} style={{ marginInlineEnd: 0 }}>{severity.label}</Tag>}
+      <Tag color={status.color} style={{ marginInlineEnd: 0 }}>{status.label}</Tag>
+      <Muted size={11}>{new Date(issue.createdAt).toLocaleString()}</Muted>
+    </div>}
+    extra={buttons}
+  >
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, overflowWrap: 'anywhere' }}>
+      <div style={{ fontSize: 13, fontWeight: 600, color: INK, lineHeight: 1.5 }}>{issue.title}</div>
+      <Feedback issue={issue} />
+      {issue.quote?.text && <div style={{ borderLeft: `2px solid ${BORDER}`, paddingLeft: 8 }}>
+        <Muted>引用：{issue.quote.text.slice(0, 160)}</Muted>
+      </div>}
+      {media.length > 0 && <Image.PreviewGroup>
+        <Space wrap size={6}>
+          {media.map(item => <Image key={item.file} src={item.url} width={88} height={88}
+            style={{ objectFit: 'cover', borderRadius: 6 }} alt={item.file} />)}
+        </Space>
+      </Image.PreviewGroup>}
+      {issue.correction && <Alert type="info" role="status" showIcon message="归属纠偏：已补充协作项目"
+        description={<><div>{issue.correction.reason}</div>
+          {issue.correction.sessionId && <Muted size={12}>原分析会话：{issue.correction.sessionId}</Muted>}</>} />}
+      {!issue.correction && issue.routingSource === 'description' && !issue.pipeline && !issue.tasks?.some(task => task.pipeline) &&
+        <Muted>智能归属不会自动启动代码分析。请先核对项目与分工，再手动分析。</Muted>}
+      {children}
+      <SourceInfo issue={issue} />
+    </div>
+  </Card>
+}
+
+function TaskContent({ issue, nested, projectName, assignment, routing, rematching, autofixReady, analysisReady, analysisHint, busyKind, actionError, onAnalyze, onReview, onPublish, onPublishConfirm }: {
   issue: Issue
+  nested: boolean
+  projectName: string
+  assignment?: React.ReactNode
+  routing?: React.ReactNode
+  rematching: boolean
   autofixReady: boolean
-  busyKind: 'analyze' | 'fix' | 'publish' | 'publish-confirm' | null
+  analysisReady: boolean
+  analysisHint?: string
+  busyKind: ActionKind | null
+  actionError?: string
   onAnalyze: (id: number) => void
   onReview: (action: ReviewAction) => Promise<string>
   onPublish: (id: number) => void
   onPublishConfirm: (id: number) => void
 }) {
-  const kind = KIND_META[issue.kind] ?? KIND_META.other
   const status = STATUS_META[issue.status] ?? STATUS_META.open
-  const severity = issue.severity ? SEVERITY_META[issue.severity] : undefined
   const pipeline = issue.pipeline
-  const media = Array.isArray(issue.media) ? issue.media : []
   // 按钮显隐严格按 pipelineView.panelActions（Host 端仍会再次守门）。
-  const actions = panelActions(pipeline, autofixReady)
+  const actions = panelActions(pipeline, autofixReady, analysisReady)
   const canAnalyze = actions.analyze
   const canFix = actions.fix
-  const [reviewing, setReviewing] = useState(false)
+  const [reviewing, setReviewing] = useState<string>()
+  const reviewKey = JSON.stringify([issue.id, issue.projectId, issue.status, pipeline?.status, pipeline?.analysisId, pipeline?.reviewVersion])
   const [reviewError, setReviewError] = useState('')
   const questions = reviewItems(pipeline?.spec?.openQuestions)
   const needsReview = canFix && questions.length > 0
   const requestFix = () => {
     if (!canFix || !pipeline) return
-    const direct = reviewAction(pipeline, 'fix')
-    if (direct) void onReview(direct)
-    else if (needsReview) {
-      setReviewError('')
-      setReviewing(true)
-    }
+    setReviewError('')
+    setReviewing(reviewKey)
   }
   const canPublish = actions.publish && !actions.confirmPartial
   const canConfirmPartial = actions.confirmPartial
-  const busy = busyKind !== null
-  const analyzeLabel = pipeline && pipeline.status !== 'failed' ? '重新分析' : '分析'
+  const busy = busyKind !== null || rematching
+  const analyzeLabel = pipeline && (pipeline.status !== 'failed' || pipeline.correction) ? '重新分析' : '分析'
 
-  return (
-    <Card
-      size="small"
-      hoverable
-      styles={{ body: { padding: '10px 12px' }, header: { padding: '8px 12px', minHeight: 0 } }}
-      title={(
-        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-          <strong style={{ color: 'var(--spec-robot-number)', fontWeight: 700 }}>#{issue.id}</strong>
-          <Tag style={{ maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{sourceLabel(issue)}</Tag>
-          <Tag color={kind.color} style={{ marginInlineEnd: 0 }}>{kind.label}</Tag>
-          {issue.kind === 'bug' && severity ? (
-            <Tag color={severity.color} style={{ marginInlineEnd: 0 }}>{severity.label}</Tag>
-          ) : null}
-          <Tag color={status.color} style={{ marginInlineEnd: 0 }}>{status.label}</Tag>
-          <Muted size={11}>{new Date(issue.createdAt).toLocaleString()}</Muted>
-        </div>
-      )}
-      extra={canAnalyze || canFix || canPublish || canConfirmPartial
+  const buttons = canAnalyze || canFix || canPublish || canConfirmPartial
         ? (
           <Space size={6}>
             {canAnalyze ? (
               <Button size="small" loading={busyKind === 'analyze'} disabled={busy} onClick={() => onAnalyze(issue.id)}>{analyzeLabel}</Button>
             ) : null}
             {canFix ? (
-              <Button size="small" type="primary" loading={busyKind === 'fix'} disabled={busy} onClick={requestFix}>{needsReview ? '确认方案' : '修复'}</Button>
+              <Button size="small" type="primary" loading={busyKind === 'fix'} disabled={busy} onClick={requestFix}>确认方案</Button>
             ) : null}
             {canPublish ? (
               <Button size="small" type="primary" loading={busyKind === 'publish'} disabled={busy} onClick={() => onPublish(issue.id)}>提交 PR</Button>
@@ -514,39 +582,24 @@ function IssueCard({ issue, autofixReady, busyKind, onAnalyze, onReview, onPubli
             ) : null}
           </Space>
         )
-        : null}
-    >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, overflowWrap: 'anywhere' }}>
-        <div style={{ fontSize: 13, fontWeight: 600, color: INK, lineHeight: 1.5 }}>
-          {issue.title}
-        </div>
-
-        <Feedback issue={issue} />
-
-        {issue.quote?.text ? (
-          <div style={{ borderLeft: `2px solid ${BORDER}`, paddingLeft: 8 }}>
-            <Muted>引用：{issue.quote.text.slice(0, 160)}</Muted>
-          </div>
-        ) : null}
-
-        {media.length > 0 ? (
-          <Image.PreviewGroup>
-            <Space wrap size={6}>
-              {media.map((item) => (
-                <Image
-                  key={item.file}
-                  src={item.url}
-                  width={88}
-                  height={88}
-                  style={{ objectFit: 'cover', borderRadius: 6 }}
-                  alt={item.file}
-                />
-              ))}
-            </Space>
-          </Image.PreviewGroup>
-        ) : null}
-
-        {pipeline && <PipelineBlock pipeline={pipeline}>
+        : null
+  const content = <>
+        {routing}
+        {issue.assignment && <div style={{ whiteSpace: 'pre-line' }}><b>项目分工：</b>{issue.assignment}</div>}
+        {actionError && <Alert type="error" role="alert" showIcon message={actionError} />}
+        {pipeline?.correction && <Alert type={pipeline.correction.status === 'blocked' ? 'warning' : 'info'} role="status" showIcon
+          message={pipeline.correction.status === 'blocked' ? '项目归属待核实，暂不能单独修复' : '正在核对项目归属，请等待分析结束'}
+          description={<><div>{pipeline.correction.reason}</div>
+            {pipeline.correction.status === 'blocked' && canAnalyze && <div>核对项目说明和机器人路由后，可重新分析。</div>}</>} />}
+        {analysisHint && (!pipeline || pipeline.status === 'failed' || pipeline.correction) && <Muted size={12}>{analysisHint}</Muted>}
+        {canAnalyze && !autofixReady && <Muted size={12}>仅手动只读分析。需要修复时，请在项目管理中启用项目自动修复。</Muted>}
+        {pipeline?.projectConfig && <Muted size={12}>
+          本轮仓库：{safeReviewText(pipeline.projectConfig.localPath || pipeline.projectConfig.repoUrl)}
+          {pipeline.baseBranch && ` · ${safeReviewText(pipeline.baseBranch)}`}
+          {!pipeline.projectConfig.repoUrl ? ' · 仅本地，不发布' : ` · 发布至 ${safeReviewText(pipeline.projectConfig.repoUrl)}`}
+        </Muted>}
+        {nested && !issue.joint && pipeline?.sessionId && <Muted>分析会话：{pipeline.sessionId}</Muted>}
+        {pipeline && <PipelineBlock pipeline={pipeline} joint={!!issue.joint}>
           {needsReview && <Alert type="warning" showIcon style={{ marginTop: 8, padding: '6px 10px' }}
             message={<div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: 13 }}>
               <b>{questions.length} 个待确认问题</b>
@@ -554,21 +607,48 @@ function IssueCard({ issue, autofixReady, busyKind, onAnalyze, onReview, onPubli
               <Button type="link" size="small" disabled={busy} onClick={requestFix}>查看并确认</Button>
             </div>} />}
         </PipelineBlock>}
-        {needsReview && reviewing && pipeline && <ReviewDialog pipeline={pipeline} id={issue.id}
-          busy={busy} error={reviewError} allowAnalyze={canAnalyze} onCancel={() => setReviewing(false)} onSubmit={async action => {
+        {reviewing && (canFix && reviewing === reviewKey && pipeline ? <ReviewDialog pipeline={pipeline} id={issue.id} title={issue.title}
+          projectId={issue.projectId ?? 'default'} assignment={issue.assignment} projectName={projectName}
+          busy={busy} error={reviewError} allowAnalyze={canAnalyze} onCancel={() => setReviewing(undefined)} onSubmit={async action => {
             setReviewError('')
             const message = await onReview(action)
             if (message) setReviewError(message)
-            else setReviewing(false)
-          }} />}
-        <SourceInfo issue={issue} />
-      </div>
-    </Card>
-  )
+            else setReviewing(undefined)
+          }} /> : <StaleReview busy={busy} onCancel={() => setReviewing(undefined)} />)}
+        {assignment}
+  </>
+  if (!nested) return <IssueCard issue={issue} label={projectName} buttons={buttons}>{content}</IssueCard>
+  return <section aria-label={`${projectName} 项目任务`} style={{ borderTop: `1px solid ${BORDER}`, paddingTop: 10,
+    display: 'flex', flexDirection: 'column', gap: 8 }}>
+    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+      <b>{projectName}</b><Tag color={status.color}>{status.label}</Tag>
+      <span style={{ flex: 1 }} />{buttons}
+    </div>
+    {content}
+  </section>
 }
 
-/** 面板正文。 */
-export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
+type PanelProps = { ctx?: ClientContext; panel: Panel; panelMenu: React.ReactNode; onPanelChange: (panel: Panel) => void }
+
+function readFilters(key: string): { filter: Filter; source: string; projectId: string } {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key) ?? 'null')
+    return {
+      filter: FILTERS.includes(saved?.filter) ? saved.filter : 'all',
+      source: sourceOptions.some(option => option.value === saved?.source) ? saved.source : '',
+      projectId: typeof saved?.projectId === 'string' ? saved.projectId : '',
+    }
+  } catch {
+    return { filter: 'all', source: '', projectId: '' }
+  }
+}
+
+/** 切换页面时重置临时操作状态，筛选仅按稳定的面板 ID 在当前窗口保留。 */
+export default function IssuePanel(props: PanelProps) {
+  return <PanelContent key={props.panel.id} {...props} />
+}
+
+function PanelContent({ ctx, panel, panelMenu, onPanelChange }: PanelProps) {
   const { token } = theme.useToken()
   const colors = {
     '--spec-robot-text': token.colorText,
@@ -580,22 +660,41 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
   const [board, setBoard] = useState<Board | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
-  const [filter, setFilter] = useState<Filter>('all')
-  const [source, setSource] = useState('')
+  const filterKey = `dsh-spec-robot:filters:${panel.id}`
+  const [initial] = useState(() => readFilters(filterKey))
+  const [filter, setFilter] = useState<Filter>(initial.filter)
+  const [source, setSource] = useState(initial.source)
+  const [selection, setProjectId] = useState(initial.projectId)
+  const [assigned, setAssigned] = useState('')
+  const [routingNotice, setRoutingNotice] = useState<{ type: 'warning' | 'success' | 'error'; message: string }>()
+  const [assigning, setAssigning] = useState<Record<number, boolean>>({})
+  const routingLock = useRef<number>()
+  const [rematching, setRematching] = useState<number>()
+  const [jointBusy, setJointBusy] = useState<Record<number, boolean>>({})
+  const jointLocks = useRef(new Set<number>())
+  const [projectsOpen, setProjectsOpen] = useState(false)
+  const projectRevision = useRef(0)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [busy, setBusy] = useState<{ id: number; kind: 'analyze' | 'fix' | 'publish' | 'publish-confirm' } | null>(null)
+  const [busy, setBusy] = useState<Record<string, ActionKind>>({})
+  const [actionErrors, setActionErrors] = useState<Record<string, string>>({})
+  const latestLoad = useRef(0)
 
-  const load = useCallback(async (keepError = false) => {
+  const load = useCallback(async () => {
+    const request = ++latestLoad.current
+    const revision = projectRevision.current
     setLoading(true)
     try {
       const response = await fetch(ISSUE_ROUTE, { cache: 'no-store' })
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      setBoard((await response.json()) as Board)
-      if (!keepError) setError('')
+      const next = await response.json() as Board
+      // 轮询期间若保存了项目，或另一个任务发起了更新的请求，忽略旧快照。
+      if (revision !== projectRevision.current || request !== latestLoad.current) return
+      setBoard(next)
+      setError('')
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      if (request === latestLoad.current) setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
-      setLoading(false)
+      if (request === latestLoad.current) setLoading(false)
     }
   }, [])
 
@@ -610,26 +709,117 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
     }
   }, [load])
 
-  const { counts, issues } = useMemo(() => (
-    filterBoard(Array.isArray(board?.issues) ? board.issues : [], source, filter)
-  ), [board, source, filter])
+  // 先按面板限定数据，再做交互式筛选。清空筛选不会恢复面板外的项目。
+  const scopedIssues = useMemo(() => panelIssues(panel, Array.isArray(board?.issues) ? board.issues : []), [panel, board])
+  const projects = panelProjects(panel, board?.projects ?? [])
+  const projectNames = new Map(projects.map(p => [p.id, p.archived ? `${p.name}（已归档）` : p.name]))
+  const boardLoaded = board !== null
+  const validSelection = selection === UNASSIGNED ? panel.includeUnassigned : projectNames.has(selection)
+  const canFilterProjects = showProjectFilter(panel, projects.length)
+  const projectId = canFilterProjects && validSelection ? selection : ''
+  useEffect(() => {
+    if (!boardLoaded) return
+    if (selection !== projectId) setProjectId(projectId)
+    try { sessionStorage.setItem(filterKey, JSON.stringify({ filter, source, projectId })) }
+    catch { /* 隐私模式禁用存储时仍保留本次打开期间的筛选。 */ }
+  }, [boardLoaded, filterKey, filter, source, selection, projectId])
+  const { counts, issues, unassigned } = useMemo(() => (
+    filterBoard(scopedIssues, source, filter, projectId)
+  ), [scopedIssues, source, filter, projectId])
+  // 面板是视图，不是权限边界；人工分配仍可选择全部活动项目。
+  const targets = assignmentOptions(board?.projects)
+  const pendingLabel = `待分配 ${unassigned}`
+  const filters = Array.from(projectNames, ([value, label]) => ({ value, label }))
+  if (panel.includeUnassigned && (board?.botRoutes || unassigned || projectId === UNASSIGNED)) filters.unshift({ value: UNASSIGNED, label: pendingLabel })
+
+  function onAssigned(updated: Issue, name: string) {
+    projectRevision.current++
+    setRoutingNotice(undefined)
+    setAssigned(`问题 #${updated.id} 已分配至 ${name}`)
+    setBoard(current => current && { ...current, issues: current.issues.map(i => i.id === updated.id ? updated : i) })
+    void load()
+  }
+
+  function routingInfo(issue: Issue) {
+    const { id } = issue
+    const blocked = rematchBlock(board, id, !!jointBusy[id] || !!assigning[id] || Object.keys(busy).some(key => key.startsWith(`${id}:`)))
+    const block = blocked || (rematching !== undefined ? '已有重新识别操作正在进行。' : '')
+    return <RoutingInfo issue={issue} block={block} loading={rematching === id} onRematch={() => {
+      if (block || jointLocks.current.has(id) || routingLock.current !== undefined) return
+      if (issue.projectId !== null && !window.confirm(`重新识别问题 #${id}？\n匹配成功会替换整条问题的项目归属与全部分工，包括当前面板外的任务。未匹配则保留原归属。不会自动启动代码分析。`)) return
+      void rematch(id)
+    }} />
+  }
+
+  async function rematch(id: number) {
+    routingLock.current = id
+    setRematching(id)
+    setAssigned('')
+    setRoutingNotice(undefined)
+    try {
+      const response = await fetch('/dsh-spec-robot/rematch', {
+        method: 'POST', mode: 'same-origin', redirect: 'error', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id }),
+      })
+      const result = await response.json() as { ok?: boolean; matched?: boolean; issue?: Issue; message?: string }
+      const updated = result.issue
+      if (!response.ok || !result.ok || updated?.id !== id || typeof result.matched !== 'boolean') {
+        throw new Error(result.message || `结果未确认（HTTP ${response.status}），请刷新后核对。`)
+      }
+      projectRevision.current++
+      setBoard(current => current && { ...current, issues: current.issues.map(item => item.id === id ? updated : item) })
+      const visible = filterBoard(panelIssues(panel, [updated]), source, filter, projectId).issues.length > 0
+      const notice = result.message || `#${id} ${result.matched ? '已更新项目归属。' : '未匹配，保留原归属。'}`
+      setRoutingNotice({ type: result.matched ? 'success' : 'warning',
+        message: `${notice}${visible ? '' : ' 已不在当前面板或筛选范围，请切换视图查看。'}` })
+    } catch (cause) {
+      setRoutingNotice({ type: 'error', message: `问题 #${id} 重新识别失败：${cause instanceof Error ? cause.message : '请刷新后重试。'}` })
+    } finally {
+      routingLock.current = undefined
+      setRematching(undefined)
+      void load()
+    }
+  }
 
   const segments = FILTERS.map((value) => ({
     value,
     label: `${value === 'all' ? '全部' : STATUS_META[value].label} ${counts[value]}`,
   }))
 
+  async function runJoint(body: ReturnType<typeof jointBody>) {
+    const { id } = body
+    if (routingLock.current === id || jointLocks.current.has(id)) throw new Error('当前问题有操作正在进行，请稍后再试。')
+    jointLocks.current.add(id)
+    setJointBusy(current => ({ ...current, [id]: true }))
+    try {
+      const response = await fetch('/dsh-spec-robot/joint', {
+        method: 'POST', mode: 'same-origin', redirect: 'error', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      const result = await response.json() as { ok?: boolean; message?: string }
+      if (!response.ok || result.ok !== true) throw new Error(result.message || `联合操作失败（HTTP ${response.status}）`)
+      setRoutingNotice({ type: 'success', message: `#${id} ${result.message || '已受理联合操作，请在全部问题中查看进度。'}` })
+    } finally {
+      projectRevision.current++
+      await load()
+      jointLocks.current.delete(id)
+      setJointBusy(current => ({ ...current, [id]: false }))
+    }
+  }
+
   /** POST 一个流水线动作，结束后立即刷新面板。 */
-  const runAction = useCallback(async (kind: 'analyze' | 'fix' | 'publish' | 'publish-confirm', id: number, fields = {}) => {
-    setBusy({ id, kind })
+  const runAction = useCallback(async (kind: ActionKind, issue: Issue, fields = {}) => {
+    if (routingLock.current === issue.id) return '项目归属正在重新识别，请稍后再试。'
+    const key = `${issue.id}:${issue.projectId ?? 'default'}`
+    setBusy(current => ({ ...current, [key]: kind }))
+    setActionErrors(current => ({ ...current, [key]: '' }))
     let actionError = ''
     try {
       const route = kind === 'analyze' ? '/dsh-spec-robot/analyze' : kind === 'fix' ? '/dsh-spec-robot/fix' : '/dsh-spec-robot/publish'
       const response = await fetch(route, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        // 只有「确认并发布（部分验证）」才发送 confirm:true；verified 的重试发布只发 {id}。
-        body: JSON.stringify(kind === 'publish-confirm' ? { id, confirm: true } : { id, ...fields }),
+        body: JSON.stringify(actionBody(kind, issue, fields)),
       })
       const result = await response.json() as { ok?: boolean; message?: string; needsConfirm?: boolean }
       if (result.ok !== true) {
@@ -640,22 +830,57 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
     } catch (cause) {
       actionError = cause instanceof Error ? cause.message : String(cause)
     } finally {
-      // 动作错误必须在随后的面板刷新成功后仍然可见（load 成功默认会清空 error）。
-      setError(actionError)
-      await load(actionError.length > 0)
-      setBusy(null)
+      if (actionError) setActionErrors(current => ({ ...current, [key]: actionError }))
+      await load()
+      setBusy(current => {
+        const next = { ...current }
+        delete next[key]
+        return next
+      })
     }
     return actionError
   }, [load])
 
-  const autofixReady = board?.autofix?.ready === true
+  const ready = readyProjects(board)
+  const analysisReady = readyProjects(board, 'analysisReady')
+  const hints = new Map(projects.map(p => [p.id, p.archived ? '项目已归档，恢复后才能分析。'
+    : board?.autofix?.enabled === false ? '本机流水线已暂停，请在设置 → 自动修复中开启总开关。'
+    : analysisReady.has(p.id) ? undefined
+    : !p.autoFix?.repoUrl && !p.autoFix?.localPath ? '请先在项目管理中配置代码仓库，再手动分析。'
+    : '手动分析暂不可用，请检查插件版本和项目配置。']))
+
+  function taskContent(issue: Issue, nested = false, jointManaged = false) {
+    const project = issue.projectId ?? 'default'
+    const key = `${issue.id}:${project}`
+    return <TaskContent key={`${key}:${issue.pipeline?.analysisId ?? ''}`} issue={issue} nested={nested}
+      routing={nested ? undefined : routingInfo(issue)} rematching={rematching === issue.id}
+      projectName={issue.projectId === null ? '待分配' : projectNames.get(project) ?? (issue.projectId || '默认项目')}
+      autofixReady={!jointManaged && issueReady(ready, issue.projectId)}
+      analysisReady={!jointManaged && issueReady(analysisReady, issue.projectId)}
+      analysisHint={jointManaged || issue.projectId === null ? undefined : hints.get(project)}
+      assignment={issue.projectId === null && (board?.botRoutes && !issue.pipeline
+        ? <AssignProject issue={issue} options={targets} onAssigned={onAssigned} disabled={rematching === issue.id}
+          onSaving={saving => setAssigning(current => ({ ...current, [issue.id]: saving }))} />
+        : <Muted>无法分配此问题，请核对流水线状态和插件版本。</Muted>)}
+      busyKind={busy[key] ?? null} actionError={actionErrors[key]}
+      onAnalyze={() => { void runAction('analyze', issue) }}
+      onReview={({ kind, ...fields }) => runAction(kind, issue, fields)}
+      onPublish={() => { void runAction('publish', issue) }}
+      onPublishConfirm={() => { void runAction('publish-confirm', issue) }}
+    />
+  }
 
   return (
     <div style={{ ...colors, height: '100%', display: 'flex', flexDirection: 'column', padding: '14px 20px 0' }}>
       <style>{'@container (max-width: 400px) { .spec-robot-ac-row > .spec-robot-ac-text { grid-column: 1 / -1; grid-row: 2 } }'}</style>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
-        <span style={{ fontSize: 15, fontWeight: 600, color: INK }}>问题面板</span>
+        <span style={{ fontSize: 15, fontWeight: 600, color: INK, overflowWrap: 'anywhere' }}>{panel.pageTitle || panel.title}</span>
+        {panelMenu}
         <Muted>共 {counts.all} 条</Muted>
+        {canFilterProjects && <Select size="small" aria-label="筛选项目" style={{ width: 150 }} allowClear showSearch optionFilterProp="label"
+          placeholder={panel.projectIds === null ? '全部项目' : panel.projectIds.length ? '本面板项目' : '仅待分配'}
+          value={projectId || undefined} onChange={value => setProjectId(value ?? '')}
+          options={filters} />}
         <Select
           size="small"
           aria-label="筛选问题来源"
@@ -667,6 +892,8 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
           options={sourceOptions}
         />
         <span style={{ flex: 1 }} />
+        {canFilterProjects && unassigned > 0 && projectId !== UNASSIGNED && <Button size="small" onClick={() => setProjectId(UNASSIGNED)}>{pendingLabel}</Button>}
+        <Button size="small" disabled={!board?.projects} onClick={() => setProjectsOpen(true)}>项目管理</Button>
         <Button size="small" onClick={() => void load()} loading={loading}>刷新</Button>
         <Button
           size="small"
@@ -678,7 +905,18 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
         />
       </div>
 
-      <SettingsDrawer ctx={ctx} open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <SettingsDrawer ctx={ctx} open={settingsOpen} onClose={() => {
+        setSettingsOpen(false)
+        projectRevision.current++
+        void load()
+      }} />
+      {projectsOpen && board && <ProjectManager projects={board.projects} botProjects={board.botProjects} enabled={board.autofix?.enabled}
+        scope={{ panel, onChange: next => { onPanelChange(next); setProjectId('') } }}
+        botRoutes={board.botRoutes} knownGroups={board.knownGroups}
+        onClose={() => setProjectsOpen(false)} onChange={state => {
+          projectRevision.current++
+          setBoard(current => current && { ...current, ...state })
+        }} />}
 
       <Segmented
         options={segments}
@@ -687,38 +925,42 @@ export default function IssuePanel({ ctx }: { ctx?: ClientContext }) {
         style={{ marginBottom: 12 }}
       />
 
+      {assigned && <Alert type="success" role="status" message={assigned} closable afterClose={() => setAssigned('')} style={{ marginBottom: 8 }} />}
+      {routingNotice && <Alert role={routingNotice.type === 'error' ? 'alert' : 'status'} {...routingNotice} showIcon closable
+        onClose={() => setRoutingNotice(undefined)} style={{ marginBottom: 8, overflowWrap: 'anywhere' }} />}
       <div style={{ flex: 1, overflowY: 'auto', paddingBottom: 12 }}>
         {error && <Alert type="error" showIcon message="操作或加载失败" description={error} />}
         {board === null && error ? null : board === null ? (
           <div style={{ padding: 24, textAlign: 'center' }}><Spin /></div>
-        ) : !board.issues?.length && !source ? (
-          <Empty
-            description={
-              <span>
-                还没有登记的问题。
-                <br />
-                通过已接入的消息渠道提交问题或建议，即可在这里查看和管理。
-              </span>
-            }
-          />
+        ) : !scopedIssues.length ? (
+          <Empty description={panel.projectIds?.length === 0 ? '暂无待分配问题' : '本面板范围内暂无问题。通过已接入的消息渠道提交反馈后，可在这里查看。'} />
         ) : issues.length === 0 ? (
-          <Empty description="没有符合当前来源和状态的问题">
-            <Button size="small" onClick={() => { setSource(''); setFilter('all') }}>清除筛选</Button>
+          <Empty description="没有符合当前筛选条件的问题">
+            <Button size="small" onClick={() => { setProjectId(''); setSource(''); setFilter('all') }}>清除全部筛选</Button>
           </Empty>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {issues.map((issue) => (
-              <IssueCard
-                key={`${issue.id}:${issue.pipeline?.analysisId ?? ''}`}
-                issue={issue}
-                autofixReady={autofixReady}
-                busyKind={busy?.id === issue.id ? busy.kind : null}
-                onAnalyze={(id) => { void runAction('analyze', id) }}
-                onReview={({ kind, ...fields }) => runAction(kind, issue.id, fields)}
-                onPublish={(id) => { void runAction('publish', id) }}
-                onPublishConfirm={(id) => { void runAction('publish-confirm', id) }}
-              />
-            ))}
+            {issues.map(issue => {
+              const { tasks, ...shared } = issue
+              if (!tasks) return taskContent(issue)
+              const names = tasks.map(task => projectNames.get(task.projectId) ?? task.projectId)
+              const failed = tasks.filter(task => actionErrors[`${issue.id}:${task.projectId}`] ||
+                ['failed', 'fix_failed', 'verify_failed'].includes(task.pipeline?.status ?? '')).length
+              const joint = board && jointView(board, issue.id)
+              const content = tasks.map(task => taskContent({ ...shared, ...task }, true, !!joint || !!issue.correction))
+              return <IssueCard key={issue.id} issue={issue} label={names.join('、')}>
+                {routingInfo(issue)}
+                {joint && <JointPanel model={joint} visible={tasks.length} busy={!!jointBusy[issue.id] || rematching === issue.id}
+                  onSubmit={runJoint} />}
+                {tasks.length === 1 ? content : <details>
+                  <summary style={{ cursor: 'pointer', color: INK }}>
+                    项目任务 · 已完成 {tasks.filter(task => task.status === 'done').length}/{tasks.length}
+                    {failed > 0 && <Tag color="error" style={{ marginInlineStart: 8 }}>失败 {failed}</Tag>}
+                  </summary>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12, marginTop: 8 }}>{content}</div>
+                </details>}
+              </IssueCard>
+            })}
           </div>
         )}
       </div>

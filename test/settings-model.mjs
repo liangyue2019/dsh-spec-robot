@@ -3,11 +3,11 @@
  * 运行：node test/settings-model.mjs
  */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import * as model from '../src/client/configModel.ts'
 import {
   asLines,
   CONFIG_GROUPS,
-  isFieldVisible,
   parseLines,
   readPath,
   SETTINGS_TABS,
@@ -21,8 +21,102 @@ const checks = []
 function check(name, fn) { checks.push([name, fn]) }
 const valueOf = (values) => (path) => values[path]
 
+check('015 浏览调用宿主目录选择器，取消不回填，失败可手输', async () => {
+  const service = { path: 'D:\\代码 空格', async pickDirectory() { return this.path } }
+  const ctx = { get: key => key === 'uiWorkspace' ? service : undefined }
+  assert.equal(await model.pickProjectDirectory(ctx), service.path)
+  service.path = null
+  assert.equal(await model.pickProjectDirectory(ctx), null)
+  await assert.rejects(model.pickProjectDirectory(undefined), /手动输入/)
+  service.pickDirectory = async () => { throw new Error('test') }
+  await assert.rejects(model.pickProjectDirectory(ctx), /手动输入/)
+})
+
+check('015 问题面板与插件设置均接入浏览；两个目标独立且保留旧 Host 限制', () => {
+  const ui = name => readFileSync(new URL(`../src/client/${name}.tsx`, import.meta.url), 'utf8')
+  assert.equal(ui('index').match(/<DirectoryContext.Provider/g)?.length, 2)
+  const editor = ui('ProjectEditor')
+  assert.match(editor, /browse\('localPath'\)/)
+  assert.match(editor, /browse\('codePath'\)/)
+  assert.match(editor, /disabled=\{[^}]*!supportsCodePath[^}]*\}[^>]*loading=/)
+})
+
+check('014 生成说明仅发送仓库来源和基线，拒绝空白、超长、失效结果', () => {
+  const fix = { repoUrl: ' https://example.org/team/app.git ', localPath: ' ', baseBranch: ' main ', testCommand: 'private' }
+  assert.deepEqual(model.descriptionSource(fix), { repoUrl: 'https://example.org/team/app.git', localPath: '', baseBranch: 'main' })
+  const source = model.descriptionSource(fix)
+  const draft = { autoFix: fix, description: '旧说明', name: '新改名' }
+  assert.deepEqual(model.applyDescription(draft, source, '旧说明', '  自动生成  '), { ...draft, description: '自动生成' })
+  for (const invalid of ['', '   ', null, 0, '字'.repeat(501)]) {
+    assert.equal(model.applyDescription(draft, source, '旧说明', invalid), draft)
+  }
+  assert.equal(model.applyDescription(draft, source, '', '旧请求'), draft)
+  for (const field of ['repoUrl', 'localPath', 'baseBranch']) {
+    assert.equal(model.applyDescription(draft, { ...source, [field]: 'changed' }, '旧说明', '旧请求'), draft)
+  }
+})
+
+check('014 项目编辑、路由与卡片均说明生成和智能归属边界', () => {
+  const ui = name => readFileSync(new URL(`../src/client/${name}.tsx`, import.meta.url), 'utf8')
+  const editor = ui('ProjectEditor')
+  assert.match(editor, /\/dsh-spec-robot\/projects\/description/)
+  assert.match(editor, /向问题分类模型发送基线 README 摘选/)
+  assert.match(editor, /发送项目说明和反馈正文/)
+  assert.match(editor, /confirm\(.*替换/)
+  assert.match(ui('RouteEditor'), /已保存的项目说明/)
+  assert.match(ui('IssuePanel'), /issue\.routingSource === 'description'.*智能归属/)
+})
+
+check('项目接口 405 和旧快照不能当成空仓库配置供编辑', () => {
+  assert.match(model.projectReadError(405), /重载/)
+  assert.equal(model.projectReadError(403), 'HTTP 403')
+  const project = { id: 'default', name: 'A', archived: false }
+  const board = { projects: [project], botProjects: {} }
+  assert.equal(model.hasProjectSettings(board), false)
+  assert.equal(model.hasProjectSettings({ ...board, projects: [{ ...project, ready: false, autoFix: {} }] }), false)
+  assert.equal(model.hasProjectSettings({ ...board, projects: [{ ...project, ready: false, autoFix: { enabled: false, repoUrl: '', localPath: '' } }] }), true)
+  assert.equal(model.projectStatus(project, true), '配置不可用')
+})
+
+check('新建在抽屉正文，标题栏留出空间，默认绑定不是解除动作', () => {
+  const ui = name => readFileSync(new URL(`../src/client/${name}.tsx`, import.meta.url), 'utf8')
+  const manager = ui('ProjectManager')
+  assert.ok(!manager.includes('extra={') && manager.includes('>新建项目</Button>'))
+  assert.ok(manager.includes('默认项目') && !manager.includes('（解除绑定）'))
+  for (const name of ['ProjectManager', 'ProjectEditor', 'SettingsDrawer', 'SpecChanges', 'RouteEditor']) {
+    assert.match(ui(name), /rootStyle=\{drawerInset\}/)
+  }
+})
+
 const bot = { id: 'one', platform: 'qq', name: '客服', enabled: true, accountId: '101',
   configured: true, respondToC2C: false, allowedGroups: ['a', 'b'], status: 'ready' }
+
+check('013 旧绑定单项、隐式默认、显式清空及多选反查互不混用', () => {
+  const data = { botProjects: { one: 'a', two: 'b' }, botRoutes: {
+    two: { projectIds: [], defaultProjectId: null, groups: [] },
+    three: { projectIds: ['a', 'b'], defaultProjectId: 'b', groups: [] },
+  } }
+  assert.deepEqual(model.routeForBot(data, 'one').projectIds, ['a'])
+  assert.deepEqual(model.routeForBot(data, 'two').projectIds, [])
+  assert.deepEqual(model.routeForBot(data, 'four').projectIds, ['default'])
+  const bots = ['one', 'two', 'three', 'four'].map(id => ({ ...bot, id }))
+  assert.deepEqual(model.relatedBots(data, bots, 'a'), ['one', 'three'])
+  assert.deepEqual(model.relatedBots(data, bots, 'default'), ['four'])
+  assert.equal(model.hasRouting({ botProjects: {} }), false)
+  assert.equal(model.hasRouting(data), true)
+})
+
+check('013 取消项目清除失效默认项、保留空群待修正；不修改保存快照', () => {
+  const old = { projectIds: ['a','b'], defaultProjectId: 'b', groups: [{groupId:'group', projectIds:['b']}] }
+  const next = model.changeProjects(old, ['a'])
+  assert.equal(next.defaultProjectId, null)
+  assert.deepEqual(next.groups[0].projectIds, [])
+  assert.deepEqual(old.groups[0].projectIds, ['b'])
+  assert.match(model.routeError(next), /群/)
+  assert.match(model.routeError({ ...old, groups: [...old.groups, { groupId: ' group ', projectIds:['a'] }] }), /重复/)
+  assert.match(model.routeError({ ...old, groups: [{ groupId:' ', projectIds:['a'] }] }), /群/)
+  assert.equal(model.routeError({ projectIds: [], defaultProjectId: null, groups: [] }), '')
+})
 
 check('编辑草稿不回填密码，不发送诊断字段；空白密码保留', () => {
   const draft = model.botDraft({ ...bot, secret: 'not-for-display' })
@@ -56,7 +150,7 @@ for (const platform of ['qq', 'wecom', 'feishu']) {
   })
 }
 
-check('每个字段只属于一个 tab，三块分别有 1 / 7 / 12 个字段', () => {
+check('每个字段只属于一个 tab，自动修复仅保留本机设置', () => {
   const paths = []
   const counts = { bot: 0, issues: 0, autofix: 0 }
   for (const group of CONFIG_GROUPS) {
@@ -67,64 +161,43 @@ check('每个字段只属于一个 tab，三块分别有 1 / 7 / 12 个字段', 
     }
   }
   assert.equal(new Set(paths).size, paths.length, '字段路径不应重复')
-  assert.deepEqual(counts, { bot: 1, issues: 7, autofix: 12 })
+  assert.deepEqual(counts, { bot: 1, issues: 7, autofix: 2 })
+  assert.deepEqual(paths.filter(p => p.startsWith('autoFix.')), [
+    'autoFix.enabled', 'autoFix.maxConcurrent',
+  ])
 })
 
-check('autoFix.sddMode 属于 autofix tab，三选项 auto/off/on，提示不自动创建 .specify/', () => {
-  const field = CONFIG_GROUPS
-    .flatMap((group) => group.fields)
-    .find((entry) => entry.path === 'autoFix.sddMode')
-  assert.ok(field, '缺少 autoFix.sddMode 字段定义')
-  assert.equal(tabForPath('autoFix.sddMode'), 'autofix')
-  assert.equal(field.type, 'select')
-  assert.equal(field.label, 'SDD 模式')
-  assert.deepEqual(field.options.map((option) => option.value), ['auto', 'off', 'on'])
-  assert.match(field.options.find((option) => option.value === 'auto').label, /自动检测/)
-  assert.match(field.options.find((option) => option.value === 'off').label, /关闭/)
-  assert.match(field.options.find((option) => option.value === 'on').label, /强制开启/)
-  assert.match(field.hint, /\.specify\//)
-  assert.match(field.hint, /不会自动创建|不创建/)
-  const autofixFields = CONFIG_GROUPS.filter((group) => group.tab === 'autofix').flatMap((group) => group.fields)
-  assert.equal(autofixFields.filter((entry) => entry.path === 'autoFix.sddMode').length, 1)
+check('012 旧快照中的项目专属字段不能被全局设置写回', () => {
+  const autoFix = { enabled: false, repoUrl: '', deployRef: 'tag-pattern', sddMode: 'auto', autoAnalyze: 'off',
+    baseBranch: '', tagPattern: '', prMode: 'api', testCommand: '', localPath: '', testTimeoutSec: 300 }
+  const draft = Object.fromEntries(Object.keys(autoFix).map(key => [`autoFix.${key}`, true]))
+  assert.deepEqual(model.settingsOps({ autoFix }, draft), [{ op: 'set', path: ['autoFix', 'enabled'], value: true }])
+  assert.deepEqual(validateSettings(path => readPath({ autoFix: { ...autoFix, enabled: true } }, path)), {})
 })
 
-check('自动修复的两个条件必填项只在对应条件下报错', () => {
+check('012 并发数与 Host 一致，未投影时不校验', () => {
   assert.deepEqual(validateSettings(valueOf({})), {})
-  assert.deepEqual(
-    validateSettings(valueOf({ 'autoFix.enabled': true, 'autoFix.repoUrl': '   ' })),
-    { 'autoFix.repoUrl': '启用流水线时必须填写仓库地址' },
-  )
-  assert.deepEqual(
-    validateSettings(valueOf({ 'autoFix.enabled': true, 'autoFix.repoUrl': 'git@example.com:o/r.git' })),
-    {},
-  )
-  assert.deepEqual(
-    validateSettings(valueOf({ 'autoFix.enabled': false, 'autoFix.deployRef': 'tag-pattern' })),
-    { 'autoFix.tagPattern': '选择「按 tag 正则匹配」时必须填写正则' },
-  )
-  assert.deepEqual(
-    validateSettings(valueOf({
-      'autoFix.enabled': false,
-      'autoFix.deployRef': 'tag-pattern',
-      'autoFix.tagPattern': '^v\\d+\\.\\d+\\.\\d+$',
-    })),
-    {},
-  )
+  assert.deepEqual(validateSettings(valueOf({ 'autoFix.maxConcurrent': 2 })), {})
+  for (const value of [0, -1, 1.5, null]) {
+    assert.match(validateSettings(valueOf({ 'autoFix.maxConcurrent': value }))['autoFix.maxConcurrent'], /正整数/)
+  }
 })
 
-check('Tag 正则字段随草稿里的版本来源立即显示或隐藏', () => {
-  const tagPattern = CONFIG_GROUPS
-    .flatMap((group) => group.fields)
-    .find((field) => field.path === 'autoFix.tagPattern')
-  assert.ok(tagPattern, '缺少 Tag 正则字段定义')
-  assert.equal(isFieldVisible(tagPattern, valueOf({ 'autoFix.deployRef': 'latest-tag' })), false)
-  assert.equal(isFieldVisible(tagPattern, valueOf({ 'autoFix.deployRef': 'tag-pattern' })), true)
+check('012 项目修复状态区分暂停、未配置、停用、归档和就绪', () => {
+  const project = { archived: false, ready: true, autoFix: { enabled: true, localPath: '/code' } }
+  assert.equal(model.projectStatus(project, true), '已就绪')
+  assert.equal(model.projectStatus(project, false), '全局暂停')
+  assert.equal(model.projectStatus({ ...project, archived: true }, true), '已归档')
+  assert.equal(model.projectStatus({ ...project, autoFix: { enabled: true } }, true), '未配置仓库')
+  assert.equal(model.projectStatus({ ...project, autoFix: { repoUrl: 'remote', enabled: false } }, true), '已停用')
+  assert.equal(model.projectStatus({ ...project, ready: false, analysisReady: true, autoFix: { repoUrl: 'remote', enabled: false } }, true), '仅手动分析')
+  assert.equal(model.projectStatus({ ...project, ready: false }, true), '未就绪')
 })
 
 check('tab 上的未保存数量与校验错误按字段路径汇总', () => {
   const states = summarizeSettingsTabs(
-    ['appId', 'replyPrefix', 'autoFix.repoUrl'],
-    { 'autoFix.repoUrl': '启用流水线时必须填写仓库地址' },
+    ['appId', 'replyPrefix', 'autoFix.enabled'],
+    { 'autoFix.maxConcurrent': '请输入正整数' },
   )
   assert.deepEqual(states, {
     bot: { dirty: 1, invalid: false },

@@ -85,7 +85,70 @@ export interface IssueQuote {
   messageType?: number
 }
 
+export interface ProjectTask {
+  projectId: string
+  assignment: string
+  status: IssueStatus
+  pipeline?: IssuePipeline
+  updatedAt?: number
+}
+
+export interface RoutingDiagnostic {
+  at: number
+  elapsedMs: number
+  manual: boolean
+  attempted: boolean
+  outcome: 'matched' | 'pending' | 'fallback' | 'unchanged' | 'direct'
+  reason: string
+  candidates: { projectId: string; name: string; confidence?: number; assignment?: string }[]
+}
+
+export interface ReviewPlan {
+  need: string
+  effects: string[]
+  steps: string[]
+  assumptions: string[]
+  criteria: string[]
+  risks: string[]
+  decisions: {id: string; question: string; options: {label: string; impact?: string}[]; recommendedIndex: number; required: true}[]
+}
+export type DecisionAnswer = {id: string; choiceIndex: number} | {id: string; customText: string}
+export interface ReviewRecord {
+  review?: ReviewPlan
+  reviewVersion?: string
+  reviewAnswers?: DecisionAnswer[]
+  answer?: string
+}
+export interface JointRun extends ReviewRecord {
+  runId: string
+  phase: 'analysis' | 'fix' | 'verify' | 'publish'
+  status: 'preparing' | 'analyzing' | 'planned' | 'fixing' | 'verifying' | 'verified' | 'publishing' | 'published' | 'partial' | 'failed'
+  summary?: string
+  contract?: string
+  clarification?: string
+  answer?: string
+  fixSummary?: string
+  passed?: boolean
+  approved?: { projectId: string; analysisId: string; commit: string; repo: string }[]
+  questions?: string[]
+  batches?: string[][]
+  error?: string
+  verification?: string
+  workspaceId?: string
+  workspaceWarning?: string
+  round?: number
+  sessions?: Partial<Record<'analysis' | 'fix' | 'verify', string>>
+}
+
 export interface Issue {
+  joint?: JointRun
+  correction?: { reason: string; analysisId: string; sessionId: string }
+  routingDiagnostic?: RoutingDiagnostic
+  projectId?: string | null
+  assignment?: string
+  tasks?: ProjectTask[]
+  routingReason?: string
+  routingSource?: 'description'
   id: number
   kind: IssueKind
   severity?: IssueSeverity
@@ -320,7 +383,10 @@ export interface PublishApproval {
 }
 
 /** 一条问题的流水线状态。 */
-export interface IssuePipeline {
+export interface IssuePipeline extends ReviewRecord {
+  jointRunId?: string
+  correction?: { status: 'pending' | 'blocked'; reason: string }
+  projectConfig?: ProjectAutoFix & { projectId: string }
   clarification?: string
   status: PipelineStatus
   /** 解析出的版本：tag 名或短提交。 */
@@ -426,7 +492,50 @@ export interface ChannelDiagnostic {
   lastCode: string
 }
 
-export interface Board {
+export interface ProjectAutoFix {
+  enabled: boolean
+  repoUrl: string
+  localPath: string
+  codePath?: string
+  baseBranch: string
+  deployRef: 'latest-tag' | 'latest-commit' | 'tag-pattern'
+  tagPattern: string
+  autoAnalyze: 'off' | 'high-bug' | 'all'
+  sddMode: 'auto' | 'on' | 'off'
+  testCommand: string
+  testTimeoutSec: number
+  prMode: 'compare-link' | 'api' | 'gh'
+}
+
+export interface Project {
+  id: string
+  name: string
+  archived: boolean
+  key: string
+  description: string
+  autoFix: ProjectAutoFix
+  ready: boolean
+  analysisReady?: boolean
+  inherited: boolean
+}
+
+export interface BotRoute {
+  projectIds: string[]
+  defaultProjectId: string | null
+  groups: { groupId: string; projectIds: string[] }[]
+}
+
+export interface ProjectState {
+  projects: Project[]
+  botProjects: Record<string, string>
+  botRoutes?: Record<string, BotRoute>
+  knownGroups?: Record<string, string[]>
+  enabled?: boolean
+}
+
+export interface Board extends ProjectState {
+  jointSupported?: boolean
+  rematchSupported?: boolean
   nextId: number
   issues: Issue[]
   channelDiagnostics?: ChannelDiagnostic[]

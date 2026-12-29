@@ -4,7 +4,7 @@
  * `panelActions` 严格对应 `contracts/http-routes.md` §5 的按钮门禁表；
  * Host 端的 `startAnalysis/startFix/publishFix` 仍是最终守门。
  */
-import type { Board, ChannelDiagnostic, Issue, IssuePipeline, IssueStatus } from './types'
+import type { Board, ChannelDiagnostic, Issue, IssuePipeline, IssueStatus, ReviewRecord, DecisionAnswer, JointRun } from './types'
 
 /** 旧版 Host 和停用渠道不显示状态，不透传未知错误文本。 */
 function channelStatusLabel(status?: string): string {
@@ -96,18 +96,38 @@ export function platformLabel(platform?: string): string {
 
 export const sourceOptions = ['qq', 'feishu', 'wecom'].map(value => ({ value, label: platformLabel(value) }))
 
+// 仅用于筛选，不作为真实 projectId 提交。旧问题缺失字段，显式 null 才是待分配。
+export const UNASSIGNED = ':unassigned'
+
+export function issueReady(ready: ReadonlySet<string>, id: Issue['projectId']) {
+  return id !== null && ready.has(id ?? 'default')
+}
+
+export function assignmentOptions(projects?: Board['projects']) {
+  return (projects ?? []).filter(p => !p.archived).map(p => ({ value: p.id, label: p.key ? `${p.name} · #${p.key}` : p.name }))
+}
+
 /** 同一平台的所有机器人合并计数，清空来源后显示全部。 */
-export function filterBoard(all: readonly Issue[], source: string, status: IssueStatus | 'all') {
+export function filterBoard(all: readonly Issue[], source: string, status: IssueStatus | 'all', projectId = '') {
   const counts = { all: 0, open: 0, doing: 0, review: 0, done: 0 }
   const issues: Issue[] = []
+  let unassigned = 0
   for (let i = all.length - 1; i >= 0; i--) {
-    const issue = all[i]
+    let issue = all[i]
     if (source && source !== platformKey(issue.platform)) continue
+    if (projectId && issue.tasks) {
+      const task = issue.tasks.find(item => item.projectId === projectId)
+      if (!task) continue
+      issue = { ...issue, projectId, tasks: [task], status: task.status }
+    }
+    const matchesStatus = status === 'all' || issue.status === status
+    if (matchesStatus && issue.projectId === null) unassigned++
+    if (projectId && projectId !== (issue.projectId === null ? UNASSIGNED : issue.projectId ?? 'default')) continue
     counts.all++
     counts[issue.status]++
-    if (status === 'all' || issue.status === status) issues.push(issue)
+    if (matchesStatus) issues.push(issue)
   }
-  return { counts, issues }
+  return { counts, issues, unassigned }
 }
 
 export function reviewItems(items: unknown): string[] {
@@ -121,14 +141,139 @@ export function feedbackForDisplay(issue: Pick<Issue, 'sourceText' | 'summary'>)
   return { label: source ? '用户反馈' : '问题摘要', text, preview: points.length > 140 ? points.slice(0, 139).join('') + '…' : text }
 }
 
-export type ReviewAction =
+export function reviewProjection(record: IssuePipeline | JointRun, parts: IssuePipeline[]) {
+  const review = record.review
+  const single = 'runId' in record ? undefined : record
+  const pipelines = single ? [single] : parts
+  const criteria = pipelines.flatMap(p => p.spec?.acceptanceCriteria?.map(a => a.text) ?? [])
+  return {
+    need: review?.need || single?.spec?.desiredBehavior || single?.brief?.summary || record.summary,
+    effects: review?.effects ?? pipelines.flatMap(p => reviewItems([p.spec?.desiredBehavior])),
+    steps: review?.steps ?? [],
+    assumptions: review?.assumptions ?? pipelines.flatMap(p => reviewItems(p.spec?.assumptions)),
+    criteria: review?.criteria ?? criteria,
+    risks: review?.risks ?? pipelines.flatMap(p => reviewItems(p.plan?.risks)),
+    decisions: review?.decisions ?? [],
+    questions: reviewItems('runId' in record ? record.questions : record.spec?.openQuestions),
+  }
+}
+
+export function reviewInput(record: ReviewRecord, values: DecisionAnswer[], note: string, confirm: boolean) {
+  const items = record.review?.decisions ?? []
+  const lines: string[] = []
+  const answers: DecisionAnswer[] = []
+  if (new Set(values.map(v => v.id)).size !== values.length || values.some(v => !items.some(d => d.id === v.id))) throw new Error('题目已变化，请重新审阅。')
+  items.forEach((d,i) => {
+    if (!Number.isInteger(d.recommendedIndex) || !d.options?.[d.recommendedIndex]) throw new Error('推荐选项无效，请重新分析。')
+    const v = values.find(a => a.id === d.id)
+    if (!v && !confirm) return
+    const answer = v && ('customText' in v ? v.customText.trim() : Number.isInteger(v.choiceIndex) && d.options[v.choiceIndex]?.label)
+    if (!v || !answer) throw new Error(`请先回答第 ${i+1} 题。`)
+    answers.push(v)
+    lines.push(`${i+1}. ${answer}`)
+  })
+  if (note.trim()) lines.push(note.trim())
+  const length = lines.join('\n').length
+  if (length > 1000) throw new Error(`答复共 ${length} 字，最多 1000 字。`)
+  if (!confirm && !length) throw new Error('请填写答复或补充信息后再分析。')
+  return { length, fields: { ...(record.review && {reviewVersion: record.reviewVersion, decisions: answers}), ...(note.trim() && {clarification:note.trim()}) } }
+}
+
+export type ReviewAction = (
   | { kind: 'fix'; analysisId: string; confirmAssumptions?: true }
-  | { kind: 'analyze'; analysisId: string; clarification: string }
+  | { kind: 'analyze'; analysisId: string }
+) & { reviewVersion?: string; decisions?: DecisionAnswer[]; clarification?: string }
+
+export type ActionKind = 'analyze' | 'fix' | 'publish' | 'publish-confirm'
+
+export type JointAction = 'analyze' | 'fix' | 'publish'
+
+/** 仅在整单上判定是否启用联合入口，分项目视图不能改变执行边界。 */
+export function jointView(board: Board, id: number) {
+  const issue = board.issues.find(row => row.id === id)
+  if (!issue?.tasks || issue.tasks.length < 2) return
+  const { tasks, joint } = issue
+  // 017 已开始的独立流水线不自动迁入联合流程。
+  if (!joint && tasks.some(task => task.pipeline || task.status !== 'open')) return
+  const participants = tasks.map(task => {
+    const project = board.projects.find(item => item.id === task.projectId)
+    return { task, project, name: project?.name ?? task.projectId }
+  })
+  const names = participants.map(row => row.name)
+  const published = tasks.some(({ pipeline: p }) => p?.prUrl || p?.prNumber || p?.publishedAt || p?.status === 'pr_ready')
+  const analysisBlock = participants.filter(({ project: p }) => !p?.analysisReady || p.archived).map(row => row.name)
+  const fixBlock = participants.filter(({ project: p }) => !p?.ready).map(row => row.name)
+  const unavailable = !board.jointSupported ? '联合流程不可用，请检查工具开关和插件版本。'
+    : board.autofix?.enabled === false ? '本机流水线已暂停。'
+    : joint && !joint.runId ? '缺少联合轮次，请刷新后核对。'
+    : analysisBlock.length ? `请核对项目归档状态和代码来源：${analysisBlock.join('、')}。` : ''
+  const retryPublish = joint?.phase === 'publish' && ['verified', 'failed'].includes(joint.status)
+  const pendingRemote = tasks.some(({ pipeline: p }) => p?.projectConfig?.repoUrl && p.status !== 'pr_ready')
+  const stalePlan = joint?.status === 'planned' && tasks.some(({ pipeline: p }) =>
+    p?.status !== 'analyzed' || p.jointRunId !== joint.runId)
+  const staleApproval = retryPublish && pendingRemote && (!joint.passed || tasks.some(({ projectId, pipeline: p }) => {
+    const approval = joint.approved?.find(entry => entry.projectId === projectId)
+    return !approval || p?.projectConfig?.projectId !== projectId || p.jointRunId !== joint.runId
+      || !['verified', 'pr_ready'].includes(p.status) || !verificationIsCurrent(p) || p.verification?.verdict !== 'verified'
+      || approval.analysisId !== p.analysisId || approval.commit !== p.fixCommit || approval.repo !== p.projectConfig.repoUrl
+  }))
+  const block = unavailable || (stalePlan ? '项目分析与当前方案不一致，请重新联合分析。'
+    : staleApproval ? '联合验收凭据缺失或已失效，不可发布。'
+    : fixBlock.length ? `需先启用项目自动修复：${fixBlock.join('、')}。` : '')
+  return {
+    id, title: issue.title, joint, names, participants, block,
+    analyze: !unavailable && !published && joint?.phase !== 'publish' && (!joint || ['planned', 'failed', 'partial'].includes(joint.status)),
+    fix: !block && !published && joint?.status === 'planned',
+    publish: !block && retryPublish && pendingRemote,
+  }
+}
+
+export type JointView = NonNullable<ReturnType<typeof jointView>>
+
+/** 已打开的对话框只对当时展示的轮次有效；绝不发送从任务派生的 projectId。 */
+export function jointBody(model: JointView, action: JointAction, runId?: string, draft = '') {
+  if (!model[action] || runId !== model.joint?.runId) throw new Error('联合流程或项目权限已变化，请刷新后重新审阅。')
+  const clarification = draft.trim()
+  if (clarification.length > 1000) throw new Error('补充信息不可超过 1000 字。')
+  return { id: model.id, action, ...(runId && { runId }), ...(action === 'fix' && { confirm: true }),
+    ...(action !== 'publish' && clarification && { clarification }) }
+}
+
+/** 重新识别会替换整条问题的归属，不能用单项目面板裁剪后的 tasks 判断。 */
+export function rematchBlock(board: Board | null, id: number, busy: boolean) {
+  if (board?.rematchSupported !== true) return '当前服务不支持重新识别，请重载插件后刷新。'
+  const original = board.issues.find(issue => issue.id === id)
+  if (!original) return '找不到原问题，请刷新。'
+  if (busy) return '该问题有操作正在进行，请稍后再试。'
+  if (original.joint) return '已进入联合流程，不能替换项目分工。'
+  if (original.status !== 'open' || original.pipeline || original.tasks?.some(task => task.status !== 'open' || task.pipeline)) {
+    return '仅当问题及全部任务均待处理、尚未启动代码分析时，才能重新识别。'
+  }
+  return ''
+}
+
+export function confidenceLabel(value?: number) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) return ''
+  if (value < .85 && value > .8499) return '<85%'
+  return `${Number((value * 100).toFixed(2))}%`
+}
+
+/** 禁止从父项的兼容字段推断操作目标，必须传入任务投影或单项目问题。 */
+export function actionBody(kind: ActionKind, issue: Pick<Issue, 'id' | 'projectId' | 'tasks' | 'correction' | 'pipeline'>, fields = {}) {
+  if (issue.correction) throw new Error('归属已纠偏，请从问题级联合流程操作。')
+  if (issue.pipeline?.correction && (kind !== 'analyze' || issue.pipeline.correction.status !== 'blocked')) {
+    throw new Error('项目归属尚未确认，暂不能执行该操作。')
+  }
+  if (issue.tasks || issue.projectId === null) throw new Error('请先选择项目任务。')
+  const target = issue.projectId === undefined ? { id: issue.id } : { id: issue.id, projectId: issue.projectId }
+  if (kind === 'publish-confirm') return { ...target, confirm: true }
+  return kind === 'publish' ? target : { ...fields, ...target }
+}
 
 /** 明确区分普通修复、确认假设、补充分析，永不发送发布确认字段。 */
 export function reviewAction(pipeline: IssuePipeline, choice: 'fix' | 'confirm' | 'clarify', draft = ''): ReviewAction | null {
   const { analysisId } = pipeline
-  if (!analysisId) return null
+  if (!analysisId || pipeline.correction) return null
   const pending = reviewItems(pipeline.spec?.openQuestions).length > 0
   if (choice === 'clarify') {
     const clarification = draft.trim()
@@ -417,11 +562,25 @@ export function specChangesForDisplay(pipeline: IssuePipeline | undefined | null
 }
 
 /** 与 Host `canStartAnalysis` 一致的按钮侧分析门禁。 */
-function canAnalyze(pipeline: IssuePipeline | undefined): boolean {
+function canAnalyze(pipeline: IssuePipeline | null | undefined): boolean {
   if (!pipeline) return true
   if (['preparing', 'analyzing', 'fixing', 'verifying'].includes(pipeline.status)) return false
   if (pipeline.prNumber || pipeline.prUrl || pipeline.publishedAt || pipeline.status === 'pr_ready') return false
   return true
+}
+
+/** 012 的 ready 已包含总开关；只有旧 Host 的默认项目可回退到全局 ready。 */
+export function readyProjects(board: Board | null, capability: 'ready' | 'analysisReady' = 'ready'): Set<string> {
+  const ids = new Set<string>()
+  if (!board || board.autofix?.enabled === false) return ids
+  if (board.projects?.some(project => typeof project.ready === 'boolean')) {
+    for (const project of board.projects) {
+      if ((project[capability] ?? project.ready) === true && !project.archived) ids.add(project.id)
+    }
+  } else if (board.autofix?.ready === true) {
+    ids.add('default')
+  }
+  return ids
 }
 
 export interface PanelActions {
@@ -437,13 +596,18 @@ export interface PanelActions {
  * - `verify_partial` 需要显式确认，`publish` 与 `confirmPartial` 同时为 true（按钮侧只渲染确认按钮）；
  * - 旧 `fixed`/旧 `analyzed` 缺 spec+plan 时不提供修复/发布，只允许重新分析。
  */
-export function panelActions(pipeline: IssuePipeline | undefined | null, autofixReady: boolean): PanelActions {
+export function panelActions(pipeline: IssuePipeline | undefined | null, autofixReady: boolean, analysisReady = autofixReady): PanelActions {
   const none: PanelActions = { analyze: false, fix: false, publish: false, confirmPartial: false }
-  if (!autofixReady) return none
+  if (!analysisReady) return none
+  if (pipeline?.correction) return { ...none, analyze: pipeline.correction.status === 'blocked' && canAnalyze(pipeline) }
+  if (!autofixReady) return { ...none, analyze: canAnalyze(pipeline) }
   if (!pipeline) return { ...none, analyze: true }
 
   const status = pipeline.status
   if (['preparing', 'analyzing', 'fixing', 'verifying'].includes(status)) return none
+  if (pipeline.projectConfig && !pipeline.projectConfig.repoUrl && ['verified', 'verify_partial'].includes(status)) {
+    return { ...none, analyze: canAnalyze(pipeline) }
+  }
   const structured = hasStructuredAnalysis(pipeline)
   const briefCurrent = briefIsCurrent(pipeline)
   const current = verificationIsCurrent(pipeline)

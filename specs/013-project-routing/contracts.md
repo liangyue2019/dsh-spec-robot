@@ -1,0 +1,2 @@
+# 契约
+问题库 GET 及 GET/POST /dsh-spec-robot/projects 保留 projects、botProjects，增加 botRoutes（只存已显式配置，未配置按旧逻辑）、knownGroups:Record<botId,string[]>（来自已登记问题 group: 前缀后原始群 ID，按机器人去重）。缺 botRoutes 时新界面不可写绑定。POST action=route,botId,projectIds,defaultProjectId,groups 直接传字段；create/edit 可选 botIds:string[]，不传保持关系；移动关联自动清除无效默认项，群规则若因移除成员变空拒绝保存并提示先改群规则。旧 bind 不得覆盖显式路由。POST action=assign,id:数字问题号,projectId:任一有效项目，只允许 null 且无流水线，成功返回项目数据和 issue。非法 400，服务错误 5xx，错误 {error}。
