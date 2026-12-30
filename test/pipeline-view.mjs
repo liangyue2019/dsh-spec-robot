@@ -1371,6 +1371,20 @@ check('022 业务审阅兼容历史内容，三题需独立选择且绑定当前
   assert.throws(()=>view.reviewInput({reviewVersion:'v',review:{decisions:[{...decisions[0],recommendedIndex:9}]}},[], '',false))
 })
 
+check('联合待决事项在折叠区外显示，结构化题目优先，旧题兼容，确认后不再提示', () => {
+  const question = '是否允许隐藏全部七个业务列？'
+  const decision = { id: 'Q1', question, required: true, options: [{label:'至少保留一个业务列'}, {label:'全部隐藏'}], recommendedIndex: 0 }
+  const joint = {runId:'current', status:'planned', review:{decisions:[decision]}, questions:[question]}
+  assert.deepEqual(view.pendingJointDecisions(joint), [decision])
+  assert.deepEqual(view.pendingJointDecisions({...joint, review:undefined}), [{question}])
+  assert.deepEqual(view.pendingJointDecisions({...joint, review:undefined, questions:[]}), [])
+  for (const status of ['analyzing','fixing','verifying','partial','published','failed']) {
+    assert.deepEqual(view.pendingJointDecisions({...joint, status}), [])
+  }
+  const panel = readFileSync(new URL('../src/client/JointPanel.tsx', import.meta.url), 'utf8')
+  assert.match(panel.slice(0, panel.indexOf('<details')), /待决事项.*pending\.length/)
+})
+
 check('022 联合卡片与弹窗共享业务正文，预览不再平铺接口约定', () => {
   const panel = readFileSync(new URL('../src/client/JointPanel.tsx', import.meta.url), 'utf8')
   const review = readFileSync(new URL('../src/client/Review.tsx', import.meta.url), 'utf8')

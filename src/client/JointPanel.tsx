@@ -2,7 +2,7 @@ import React, { useState } from 'react'
 import { Alert, Button, Input, Modal, Space, Tag, theme } from 'antd'
 import type { JointRun } from './types'
 import { PlanContent, PlanReview, StaleReview, safeReviewText } from './Review'
-import { jointBody, pipelineStatusLabel, type JointAction, type JointView } from './pipelineView'
+import { jointBody, pendingJointDecisions, pipelineStatusLabel, type JointAction, type JointView } from './pipelineView'
 
 const stages: Record<JointRun['status'], string> = {
   preparing: '准备工作区', analyzing: '联合分析中', planned: '待确认方案', fixing: '协同修复中',
@@ -40,6 +40,7 @@ export default function JointPanel({ model, visible, busy, onSubmit }: {
   const [error, setError] = useState('')
   const scope = `全部 ${names.length} 个项目：${names.join('、')}`
   const integration = joint?.integration
+  const pending = pendingJointDecisions(joint)
   const open = (action: JointAction) => {
     setError('')
     setDraft('')
@@ -77,6 +78,16 @@ export default function JointPanel({ model, visible, busy, onSubmit }: {
     <div style={{ color: visible < names.length ? token.colorWarningText : token.colorTextSecondary }}>
       {visible < names.length && `当前只显示 ${visible} 项。`}联合操作涉及{scope}。
     </div>
+    {pending.length > 0 && <section aria-label="待决事项" style={{ display: 'grid', gap: 6, padding: '8px 12px',
+      background: token.colorFillAlter, borderRadius: token.borderRadius, lineHeight: 1.6 }}>
+      <div><b>待决事项（{pending.length}）</b>{model.fix && <span style={{ color: token.colorTextSecondary }}> 在「确认联合方案」中答复</span>}</div>
+      {pending.map((item, index) => <div key={index}>
+        <div>{index + 1}. {'required' in item && item.required && <Tag color="gold">必答</Tag>}{safeReviewText(item.question)}</div>
+        {'options' in item && <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 16px', marginTop: 4 }}>
+          {item.options.map((option, k) => <span key={k}>{safeReviewText(option.label)} {k === item.recommendedIndex && <Tag color="blue">推荐</Tag>}</span>)}
+        </div>}
+      </div>)}
+    </section>}
     {block && !active && status !== 'published' &&
       <div style={{ color: token.colorWarningText }}>{block}</div>}
     {model.testWarning && (!joint || status === 'planned') && <div style={{ color: token.colorWarningText }}>{model.testWarning}</div>}
