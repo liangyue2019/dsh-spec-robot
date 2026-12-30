@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { sealFixSession } from './issueWorkspace.js'
+import { attachJointCoordinator } from './issueWorkspace.js'
 
 const stages = { analysis: '联合分析', fix: '协同修复', verify: '联合验证' }
 const reads = ['read', 'grep', 'glob']
@@ -44,7 +44,7 @@ function targets(name, args) {
 }
 
 function restrict(ctx, agent, stage, cwd, roots, child) {
-  const writing = child && stage === 'fix'
+  const writing = stage === 'fix'
   const report = child ? 'spec_robot_issue_pipeline' : 'spec_robot_joint'
   const allow = [...reads, report, ...(writing ? edits : [])]
   const tools = agent.ctx?.tools
@@ -58,10 +58,11 @@ function restrict(ctx, agent, stage, cwd, roots, child) {
       const write = edits.includes(exec.name)
       const work = ctx.get('workingDirectory')?.get(agent.session) ?? cwd
       if (relative(work, cwd) || physicalDir(work) !== cwd) return '联合会话工作目录已变化。'
-      if (write) {
+      if (write && stage === 'fix') {
         const policy = ctx.get('sandboxPolicy')?.resolve({ session: agent.session })
-        if (policy?.mode !== 'workspace-write' || relative(policy.workspaceRoot, cwd)) return '项目写入权限或工作区边界已变化。'
+        if (policy?.mode !== 'workspace-write' || physicalDir(policy.workspaceRoot) !== cwd) return '项目写入权限或工作区边界已变化。'
       }
+      if (write && stage !== 'fix') return '联合分析与验收协调者只读；项目改动必须由受限子会话完成。'
       if (args.pattern && exec.name === 'glob' && (isAbsolute(args.pattern) || args.pattern.includes('..'))) return '请使用目录内相对匹配模式。'
       const paths = targets(exec.name, args)
       if (paths.length && paths.every(path => typeof path === 'string' && path && !/[\0\r\n]/.test(path)
@@ -85,6 +86,7 @@ export function createJointRuntime(ctx) {
     restrict(ctx, agent, request.phase, request.cwd, request.roots, request.child)
     request.protected = true
   })
+  const disposers = []
 
   async function createLead({ id, phase, paths, title, root, workspaceId, round = 1, previousPaths, knownSessions = [] }) {
     lifetime.signal.throwIfAborted()
@@ -100,7 +102,15 @@ export function createJointRuntime(ctx) {
     const heading = `[#${id}] 第${round}轮 · ${stages[phase]} · ${title}`.slice(0, 80)
     const label = `[#${id}] ${title}`.slice(0, 80)
     if (phase === 'fix') {
-      // 原生 spawn 跟随创建者的 environment；修复协调者绝不挂接多根环境。
+      workspace = workspaceId && registry.get(workspaceId)
+      if (!workspace) throw new Error('联合修复工作区已不存在')
+      if (relative(registry.environments.mainDirectory(workspace.defaultEnvironmentId), cwd)) throw new Error('联合修复工作区与问题目录不一致')
+      if (workspace.title !== label && workspace.title !== `[#${id}] 联合分析 · ${title}`.slice(0, 80)) throw new Error('工作区名称已变更，请核对归属')
+      const resources = registry.environments.get(workspace.defaultEnvironmentId)?.resources
+      if (!resources || resources.length !== dirs.length + 1 || [cwd, ...dirs].some((path, index) =>
+        resources[index]?.kind !== 'dir' || relative(path, resources[index].path))) throw new Error('联合修复工作区目录与项目不一致，拒绝授权')
+      // Dedicated cwd roots the shell and agent tools. Extra Host grants are
+      // limited to this round's participating project worktrees.
       cwd = join(cwd, `fix-${randomUUID()}`)
       mkdirSync(cwd)
     } else {
@@ -129,39 +139,57 @@ export function createJointRuntime(ctx) {
           await registry.environments.setResources(workspace.defaultEnvironmentId, resources)
         }
         if (workspace.title !== label) await workspace.setTitle(label)
+      } else if (phase === 'fix') {
+        if (workspace.title !== label && workspace.title !== `[#${id}] 联合分析 · ${title}`.slice(0, 80)) {
+          throw new Error('工作区名称已变更，请先核对归属')
+        }
+        const resources = registry.environments.get(workspace.defaultEnvironmentId)?.resources
+        if (!resources || resources.length !== dirs.length + 1 ||
+          ![cwd, ...dirs].every((path, index) => resources[index]?.kind === 'dir' && !relative(path, resources[index].path))) {
+          throw new Error('联合修复工作区资源与本轮项目不一致，保留原登记。')
+        }
       }
     }
     const { sessionId } = await controller.create({ cwd })
     const { agent } = await controller.resolveAgent(sessionId)
     if (!agent?.id || !sessionId) throw new Error('未获得联合协调会话身份')
-    restrict(ctx, agent, phase, cwd, [cwd, ...dirs], false)
-    scopes.set(agent.id, { phase, cwd, roots: [cwd, ...dirs], child: false })
     if (phase === 'fix') {
       const sandbox = ctx.get('sandboxPolicy')
       const resolvePolicy = () => sandbox?.resolve({ session: agent.session })
-      if (resolvePolicy()?.mode === 'danger-full-access') ctx.get('permissionPresets')?.set(agent.session, 'workspace-write')
-      if (resolvePolicy()?.mode !== 'workspace-write' || registry.resolveBySession?.(sessionId)) {
-        throw new Error('无法保证修复会话的单目录写入边界')
+      if (resolvePolicy()?.mode === 'danger-full-access') {
+        const presets = ctx.get('permissionPresets')
+        if (!presets?.set) throw new Error('缺少受限写入权限服务')
+        presets.set(agent.session, 'workspace-write')
       }
+      const policy = resolvePolicy()
+      if (policy?.mode !== 'workspace-write' || physicalDir(policy.workspaceRoot) !== cwd) {
+        throw new Error('无法保证修复会话的受限写入边界')
+      }
+      if (!sandbox?.registerWritableRoot) throw new Error('宿主不支持项目专属写入目录')
+    }
+    restrict(ctx, agent, phase, cwd, [cwd, ...dirs], false)
+    scopes.set(agent.id, { phase, cwd, roots: [cwd, ...dirs], child: false })
+    if (phase === 'fix') {
+      const grants = []
+      try {
+        const attachedId = await attachJointCoordinator(ctx, { id, title }, root, sessionId, dirs, cwd, false)
+        if (attachedId !== workspaceId) throw new Error('修复会话与联合轮次工作区不一致')
+        await workspace.attachSession(sessionId)
+        if (ctx.get('workspaceRegistry').resolveBySession(sessionId)?.id !== workspaceId) throw new Error('修复会话未能归入联合工作区')
+        for (const dir of dirs) {
+          const dispose = ctx.get('sandboxPolicy').registerWritableRoot(agent.session, dir)
+          if (typeof dispose === 'function') grants.push(dispose)
+        }
+      } catch (error) {
+        for (const dispose of grants) dispose()
+        throw error
+      }
+      disposers.push(...grants)
     } else await workspace.attachSession(sessionId)
     ctx.get('sessionTitle')?.rename?.(agent.session, heading)
     lifetime.signal.throwIfAborted()
     leads.set(agent, { phase, dirs })
     return { agent, agentId: agent.id, sessionId, workspaceId: workspace?.id ?? workspaceId }
-  }
-
-  async function collectFix({ agent, sessionId, workspaceId, root }) {
-    lifetime.signal.throwIfAborted()
-    const registry = ctx.get('workspaceRegistry')
-    const workspace = registry.get(workspaceId)
-    if (!workspace || relative(registry.environments.mainDirectory(workspace.defaultEnvironmentId), root)
-      || leads.get(agent)?.phase !== 'fix' || agent.id !== sessionId) throw new Error('修复会话或问题工作区不匹配')
-    const owner = registry.resolveBySession(sessionId)
-    if (owner?.id === workspaceId) return
-    if (owner) throw new Error('修复会话已归入其他工作区')
-    await sealFixSession(ctx, agent.session, root)
-    lifetime.signal.throwIfAborted()
-    await workspace.attachSession(sessionId)
   }
 
   async function spawnChild({ parent, phase, worktree, text, onReady, label }) {
@@ -211,8 +239,9 @@ export function createJointRuntime(ctx) {
   async function dispose() {
     lifetime.abort()
     await Promise.allSettled([...running].map(activation => activation.dispose()))
+    for (const dispose of disposers.splice(0)) dispose?.()
     scopes.clear()
     unlisten?.()
   }
-  return { createLead, spawnChild, collectFix, dispose }
+  return { createLead, spawnChild, dispose }
 }

@@ -214,19 +214,7 @@ export function createJoint({ ctx, runtime, loadBoard, saveBoard, issueStorePath
       clearTimeout(timer)
       run.closed = true
       leads.delete(agentId)
-      try { await run.work } finally {
-        if (idle && run.phase === 'fix') {
-          try {
-            current(run)
-            await runtime.collectFix({ agent, sessionId, workspaceId, root })
-          } catch (error) {
-            // 展示归集失败不能触发重新修复，也不能跳过接下来的独立验证。
-            const warning = `修复会话未归集：${explain(error)}`
-            current(run, j => { j.workspaceWarning = warning })
-            ctx.logger?.warn?.(warning)
-          }
-        }
-      }
+      await run.work
     }
     requireState(run.report && run.finished, '协调会话结束但未提交完整结论，请检查会话。')
     if (run.phase === 'analysis') {

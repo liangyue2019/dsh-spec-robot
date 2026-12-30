@@ -5512,16 +5512,9 @@ async function withJoint(run) {
     async createLead({ id, phase, paths, root, workspaceId, round }) {
       assert.equal(id, 1)
       const lead = { ...await create(root), paths, root, round, requestedWorkspace: workspaceId, workspaceId: workspaceId ?? 'joint-workspace' }
+      if (phase === 'fix') h.controller.__fixSession = lead.sessionId
       leads.set(phase, lead)
       return lead
-    },
-    async collectFix({ agent, sessionId, workspaceId, root }) {
-      const fix = leads.get('fix')
-      assert.equal(agent, fix.agent)
-      assert.equal(sessionId, fix.sessionId)
-      assert.equal(workspaceId, leads.get('analysis').workspaceId)
-      assert.equal(root, fix.root)
-      fix.collected = true
     },
     async spawnChild({ parent, phase, worktree, text, onReady }) {
       assert.equal(parent.id, leads.get(phase)?.agentId)
@@ -5709,10 +5702,10 @@ check('019 联合分析 → 一次确认 → 串行修复 → 独立验证 → �
   assert.doesNotMatch(fixed.summary, /分析 agent-/)
   assert.deepEqual(joint().batches, [[api], [web]])
   assert.equal(children.length, 4)
-  assert.ok(!main.collected, '修复主会话结束前不可归入多目录工作区')
+  assert.equal(main.requestedWorkspace, leads.get('analysis').workspaceId)
+  assert.equal(h.controller.__fixSession, main.sessionId, '修复会话创建时就对应当前联合工作区')
   await finish(main, { summary: '两个项目均已修改' })
   const verifier = await lead('verify')
-  assert.ok(main.collected, '修复主会话结束后应归集')
   assert.equal(verifier.requestedWorkspace, leads.get('analysis').workspaceId)
   assert.equal(new Set([...leads.values()].map(l => l.agentId)).size, 3)
   const verifying = call(verifier, 'dispatch')

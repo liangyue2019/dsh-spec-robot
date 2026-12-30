@@ -38,6 +38,52 @@ export async function attachSingleSession(ctx, issue, worktree, sessionId) {
   return workspace.id
 }
 
+/** Attach a joint coordinator without widening its OS or tool write boundary. */
+export async function attachJointCoordinator(ctx, issue, root, sessionId, expectedPaths, privateRoot, attach = true) {
+  const registry = ctx.get?.('workspaceRegistry')
+  if (!registry?.findByMainDirectory || !registry.environments?.get || !registry.resolveBySession || !sessionId ||
+      !Number.isSafeInteger(issue.id) || issue.id <= 0 || !isAbsolute(root) || !lstatSync(root).isDirectory() ||
+      !samePath(root, realpathSync.native(root))) throw new Error('无法核验联合工作区归属。')
+  const paths = [...new Set(expectedPaths)]
+  if (paths.length < 2 || paths.some(path => !isAbsolute(path) || !lstatSync(path).isDirectory() || !samePath(path, realpathSync.native(path)))) {
+    throw new Error('联合项目目录无效或经过链接。')
+  }
+  const existing = await registry.findByMainDirectory(root)
+  const owner = registry.resolveBySession(sessionId)
+  if (existing.length > 1 || owner && owner.id !== existing[0]?.id) throw new Error('联合会话已有其他工作区归属。')
+  const label = `[#${issue.id}] ${issue.title}`.slice(0, 80)
+  const oldLabel = `[#${issue.id}] 联合分析 · ${issue.title}`.slice(0, 80)
+  const workspace = existing[0] ?? await registry.create(root, label)
+  function checked() {
+    const current = registry.get(workspace.id)
+    const resources = current && registry.environments.get(current.defaultEnvironmentId)?.resources
+    const headers = current?.getSessionHeaders()
+    const allowed = [root, ...paths]
+    if (!current || ![label, oldLabel].includes(current.title) || !resources ||
+        resources.length !== allowed.length || resources.some((resource, index) => resource.kind !== 'dir' || !samePath(resource.path, allowed[index])) ||
+        headers?.length !== current.sessionIds.length || headers.some(header => header.origin ||
+          !(allowed.some(path => samePath(header.cwd, path)) || (header.id === sessionId && samePath(privateRoot, header.cwd))))) {
+      throw new Error('联合工作区名称、会话或目录范围不匹配，未归集。')
+    }
+    return current
+  }
+  checked()
+  if (workspace.title !== label) await workspace.setTitle(label)
+  const current = checked()
+  if (attach) {
+    if (!current.sessionIds.includes(sessionId)) await current.attachSession(sessionId)
+    if (privateRoot && !samePath(privateRoot, registry.get(workspace.id)?.getSessionHeaders().find(header => header.id === sessionId)?.cwd)) {
+      throw new Error('联合修复会话的独立写入目录不匹配。')
+    }
+    if (registry.resolveBySession(sessionId)?.id !== workspace.id) throw new Error('联合会话未能归入问题工作区。')
+  }
+  return workspace.id
+}
+
+function samePath(expected, value) {
+  return typeof expected === 'string' && typeof value === 'string' && isAbsolute(value) && !relative(expected, value)
+}
+
 function checkDirectory(root, cwd) {
   if (!isAbsolute(root) || !isAbsolute(cwd) || !fixDir.test(basename(cwd)) || relative(root, dirname(cwd))
     || !lstatSync(cwd).isDirectory() || relative(cwd, realpathSync.native(cwd)) || readdirSync(cwd).length) {

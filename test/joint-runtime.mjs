@@ -13,24 +13,30 @@ function fixture(t) {
   const sessions = new Map(), attached = new Set(), calls = []
   let listener
   function newAgent(cwd, id = randomUUID()) {
-    const a = { id, session: { cwd, mode: 'danger-full-access' }, ctx: { tools: {
+    const session = { id, cwd, mode: 'danger-full-access', sandboxRoot: cwd }
+    session.setSandboxMode = name => { session.mode = name; session.sandboxRoot = session.cwd }
+    const a = { id, session, ctx: { tools: {
       restrict({ allow }) { a.allow = allow }, guard(fn) { a.check = (name, args = {}) => fn({ name, arguments: args, agent: a }) },
     } } }
     sessions.set(id, a)
     return a
   }
-  const workspace = { id: 'workspace', defaultEnvironmentId: 'env', attachSession: id => attached.add(id),
+  const workspace = { id: 'workspace', defaultEnvironmentId: 'env', sessionIds: [], attachSession(id){if(!this.sessionIds.includes(id))this.sessionIds.unshift(id);attached.add(id)},
+    getSessionHeaders(){return this.sessionIds.map(id=>({id,cwd:sessions.get(id).session.cwd}))},
     setTitle(title) { this.title = title } }
+  const grantCalls=[]
   const services = {
     workspaceRegistry: { create: (cwd, title) => { workspace.title = title; workspace.root = cwd; return workspace }, get: id => id === workspace.id ? workspace : undefined,
+      findByMainDirectory: async path => path === workspace.root ? [workspace] : [],
       environments: { mainDirectory: () => workspace.root, get: () => workspace.resources && ({ resources: workspace.resources }),
         setResources: (id, resources) => { assert.equal(id, 'env'); workspace.resources = resources } },
       resolveBySession: id => attached.has(id) ? workspace : undefined },
     sessionTitle: { rename(session, title) { session.title = title } },
     sessionController: { create: ({ cwd }) => ({ sessionId: newAgent(cwd).id }), resolveAgent: id => ({ agent: sessions.get(id) }) },
     workingDirectory: { get: session => session.cwd },
-    sandboxPolicy: { resolve: ({ session }) => ({ mode: session.mode, workspaceRoot: session.cwd }) },
-    permissionPresets: { set: (session, name) => { session.mode = name } },
+    sandboxPolicy: { resolve: ({ session }) => ({ mode: session.mode, workspaceRoot: session.sandboxRoot }),
+      registerWritableRoot(session, dir) { assert.ok(attached.has(session.id), 'grant occurs after the session appears in its Workspace');session.extraWritableRoots ??= new Set();session.extraWritableRoots.add(dir);grantCalls.push(dir);return () => session.extraWritableRoots.delete(dir) } },
+    permissionPresets: { set: (session, name) => session.setSandboxMode(name) },
     subagents: { async startActivation(spec) {
       assert.equal(spec.provider, 'spawn'); assert.equal(spec.delivery, 'caller')
       const child = newAgent(spec.cwd, spec.childId)
@@ -41,7 +47,8 @@ function fixture(t) {
       return { childId: child.id, result, async dispose() {} }
     } },
   }
-  const runtime = createJointRuntime({ get: name => services[name], on(name, fn) {
+  const effects = []
+  const runtime = createJointRuntime({ get: name => services[name], effect(fn) { effects.push(fn) }, on(name, fn) {
     assert.equal(name, 'agent/created'); listener = fn; return () => { listener = undefined }
   } })
   const lead = (phase, workspaceId) => runtime.createLead({ id: 12, title: '登录', root, paths, phase, workspaceId })
@@ -56,7 +63,7 @@ function fixture(t) {
     listener({ agent: next, source: 'compact' })
     return next
   }
-  return { services, runtime, lead, start, root, paths, workspace, attached, sessions, calls, compact }
+  return { services, runtime, lead, start, root, paths, workspace, attached, sessions, calls, compact, grantCalls }
 }
 
 test('020 工作区只用问题标题，历史会话保留且不同轮次可辨认', async t => {
@@ -116,12 +123,19 @@ test('019 分析及验证共享多根环境，子会话绑定先于投递，主�
   }
 })
 
-test('019 修复协调者不挂联合环境，子写入不越过自身工作区，补丁每个目标受检', async t => {
+test('025 修复协调会话创建时归组并获全部项目写根；项目外拒绝且子 Agent 仍按项目隔离', async t => {
   const f = fixture(t)
-  const parent = await f.lead('fix', 'workspace')
-  assert.ok(!f.attached.has(parent.sessionId))
+  const analysis = await f.lead('analysis')
+  const parent = await f.lead('fix', analysis.workspaceId)
+  assert.ok(f.attached.has(parent.sessionId))
+  assert.deepEqual(f.grantCalls, f.paths)
   assert.equal(parent.agent.session.mode, 'workspace-write')
-  assert.ok(parent.agent.check('write', { file_path: 'x' }))
+  assert.equal(f.workspace.sessionIds.includes(parent.sessionId), true)
+  assert.equal(parent.agent.check('write', { file_path: 'x' }), undefined)
+  assert.equal(parent.agent.check('write', { file_path: join(f.paths[0], 'src', 'x') }), undefined)
+  assert.equal(parent.agent.check('write', { file_path: join(f.paths[1], 'api', 'x') }), undefined)
+  assert.ok(parent.agent.check('write', { file_path: join(f.root, 'outside.txt') }))
+  assert.equal(parent.agent.check('read', { file_path: join(f.paths[1], 'src', 'x') }), undefined)
   const { agent, sessionId } = await f.start(parent, 'fix')
   const child = f.sessions.get(sessionId)
   assert.equal(child.check('write', { file_path: 'src/new/a' }), undefined)
@@ -137,6 +151,9 @@ test('019 修复协调者不挂联合环境，子写入不越过自身工作区�
   await agent.whenIdle()
   await assert.rejects(f.start(parent, 'verify'), /阶段/)
   await assert.rejects(f.start(parent, 'fix', 'completed', f.root), /项目/)
+  assert.deepEqual([...parent.agent.session.extraWritableRoots], f.paths)
+  await f.runtime.dispose()
+  assert.equal(parent.agent.session.extraWritableRoots.size, 0)
 })
 
 test('019 子会话异常停止一律拒绝、宿主禁用委派或权限不足不启动', async t => {
@@ -149,6 +166,10 @@ test('019 子会话异常停止一律拒绝、宿主禁用委派或权限不足�
   f.services.subagents.resolveMaxDepth = () => 0
   await assert.rejects(f.start(parent.agent, 'analysis'), /禁用/)
   delete f.services.permissionPresets
-  await assert.rejects(f.lead('fix'), /写入边界/)
+  const root=join(f.root,'fix-abcdef12-1234-4234-9234-1234567890ab')
+  mkdirSync(root)
+  f.workspace.root=f.root
+  f.workspace.resources=[{kind:'dir',path:f.root},...f.paths.map(path=>({kind:'dir',path}))]
+  await assert.rejects(f.runtime.createLead({id:12,title:'登录',root:f.root,paths:f.paths,phase:'fix',workspaceId:parent.workspaceId}), /受限写入权限服务/)
   assert.equal(f.calls.length, 4)
 })
