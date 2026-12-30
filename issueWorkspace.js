@@ -62,7 +62,8 @@ export async function attachJointCoordinator(ctx, issue, root, sessionId, expect
     if (!current || ![label, oldLabel].includes(current.title) || !resources ||
         resources.length !== allowed.length || resources.some((resource, index) => resource.kind !== 'dir' || !samePath(resource.path, allowed[index])) ||
         headers?.length !== current.sessionIds.length || headers.some(header => header.origin ||
-          !(allowed.some(path => samePath(header.cwd, path)) || (header.id === sessionId && samePath(privateRoot, header.cwd))))) {
+          !(allowed.some(path => samePath(header.cwd, path)) ||
+            (header.id === sessionId && samePath(privateRoot, header.cwd)) || isPrivateFixDirectory(root, header.cwd)))) {
       throw new Error('联合工作区名称、会话或目录范围不匹配，未归集。')
     }
     return current
@@ -82,6 +83,15 @@ export async function attachJointCoordinator(ctx, issue, root, sessionId, expect
 
 function samePath(expected, value) {
   return typeof expected === 'string' && typeof value === 'string' && isAbsolute(value) && !relative(expected, value)
+}
+
+function isPrivateFixDirectory(root, value) {
+  try {
+    return typeof value === 'string' && isAbsolute(value) && fixDir.test(basename(value)) &&
+      samePath(root, dirname(value)) && lstatSync(value).isDirectory() && samePath(value, realpathSync.native(value))
+  } catch {
+    return false
+  }
 }
 
 function checkDirectory(root, cwd) {

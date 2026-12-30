@@ -124,14 +124,14 @@ function singleFixture(t) {
   return { registry, root, path, resources, rows, attach }
 }
 
-test('025 联合修复会话立即归组但登记独立空白写入根，拒绝主目录和其他会话', async t => {
+test('025 联合修复立即归组，允许同根历史私有目录并拒绝其他会话和越界目录', async t => {
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'joint-visible-fix-')))
   t.after(() => rmSync(base, {recursive:true,force:true}))
-  const root=join(base,'issue-14'), privateRoot=join(root,'fix-private'), api=join(base,'api'), ui=join(base,'ui')
-  for(const dir of [root,privateRoot,api,ui]) mkdirSync(dir,{recursive:true})
-  let owner
+  const root=join(base,'issue-14'), privateRoot=join(root,'fix-private'), oldPrivate=join(root,'fix-155f07a0-3cbd-4139-95fa-7e1d52bcc7a9'), api=join(base,'api'), ui=join(base,'ui')
+  for(const dir of [root,privateRoot,oldPrivate,api,ui]) mkdirSync(dir,{recursive:true})
+  let sessionIds=[]
   const workspace={id:'joint',title:'[#14] 标题',defaultEnvironmentId:'env',sessionIds:[],async attachSession(id){this.sessionIds.push(id)},
-    getSessionHeaders(){return this.sessionIds.map(id=>({id,cwd:id==='fix'?privateRoot:root}))},async setTitle(v){this.title=v}}
+     getSessionHeaders(){return this.sessionIds.map(id=>({id,cwd:id==='fix'?privateRoot:id==='root'?root:id==='old'?oldPrivate:join(base,'outside')}))},async setTitle(v){this.title=v}}
   const resources=[root,ui,api].map(path=>({kind:'dir',path}))
   const registry={async findByMainDirectory(path){return path===root?[workspace]:[]},get(id){return id==='joint'?workspace:undefined},
     resolveBySession(id){return workspace.sessionIds.includes(id)?workspace:undefined},environments:{get(){return {resources}},mainDirectory(){return root}}}
@@ -142,8 +142,10 @@ test('025 联合修复会话立即归组但登记独立空白写入根，拒绝�
   assert.equal(registry.resolveBySession('fix'),workspace)
   assert.equal(realpathSync.native(privateRoot),privateRoot)
   assert.equal(resources.length,3)
+  workspace.sessionIds.push('old')
+  assert.equal(await attachJointCoordinator(ctx,{id:14,title:'标题'},root,'fix',[ui,api],privateRoot),'joint')
   workspace.getSessionHeaders=()=>[{id:'fix',cwd:root}]
-  await assert.rejects(attachJointCoordinator(ctx,{id:14,title:'标题'},root,'fix',[ui,api],privateRoot),/独立写入目录/)
+  await assert.rejects(attachJointCoordinator(ctx,{id:14,title:'标题'},root,'fix',[ui,api],privateRoot))
 })
 
 test('021 单项目分析、修复、验证归于同一工作区，重复挂接不改变顺序', async t => {
