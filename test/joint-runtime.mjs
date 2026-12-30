@@ -123,7 +123,7 @@ test('019 分析及验证共享多根环境，子会话绑定先于投递，主�
   }
 })
 
-test('025 修复协调会话创建时归组并获全部项目写根；项目外拒绝且子 Agent 仍按项目隔离', async t => {
+test('025 修复协调会话创建时归组并可写全部项目；项目外拒绝且子 Agent 仍按项目隔离', async t => {
   const f = fixture(t)
   const analysis = await f.lead('analysis')
   const parent = await f.lead('fix', analysis.workspaceId)
