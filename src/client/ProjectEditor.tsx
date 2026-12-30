@@ -55,6 +55,7 @@ export default function ProjectEditor({ project, bots, botError, state, busy: sa
   const repoUrl = fix.repoUrl.trim(), localPath = fix.localPath.trim()
   const hasSource = Boolean(repoUrl || localPath)
   const supportsCodePath = state.projects.some(p => typeof p.autoFix?.codePath === 'string')
+  const supportsJointTest = project ? !!project.jointTestSupported : state.projects.some(p => p.jointTestSupported)
   const supportsLayout = project?.layoutSupported ?? state.projects.some(p => p.layoutSupported)
   const layout = projectLayoutMode(project, fix.codePath)
   const migrating = layout === 'migrate'
@@ -69,6 +70,7 @@ export default function ProjectEditor({ project, bots, botError, state, busy: sa
     : draft.key.trim() && !/^[A-Z][A-Z0-9_-]{0,23}$/.test(draft.key.trim()) ? '标识须以字母开头，仅可使用字母、数字、短横线和下划线。'
     : fix.enabled && !hasSource ? '启用自动修复需要填写远程仓库或本地路径。'
     : pattern && !fix.tagPattern.trim() ? '请填写 Tag 正则。'
+    : !supportsJointTest && fix.jointTestCommand !== undefined ? '请重载插件并刷新页面后再保存联合测试命令。'
     : invalidTimeout ? '测试超时须为 1–3600 秒的整数。' : ''
 
   function update(patch: Partial<ProjectAutoFix>, affectsProbe = false) {
@@ -272,7 +274,16 @@ export default function ProjectEditor({ project, bots, botError, state, busy: sa
         </div>
         {sessionError && <Alert type="error" role="alert" message={sessionError} style={{ overflowWrap: 'anywhere' }} />}
         <div style={muted} role="status">{opening ? '正在准备项目源码和「自动审查」会话，停止等待不会撤销已创建的会话。' : sessionHint || '在项目工作区新建「自动审查」会话，先给出搭建方案，等你确认后再执行。'}</div>
-        {fix.enabled && <div style={muted}>自动分析只读，智能归属的问题需手动分析。修复需手动触发。仅填写可信命令；留空时最多部分验证，发布前需人工确认。</div>}
+        {fix.enabled && <>
+          <div style={muted}>自动分析只读，智能归属的问题需手动分析。修复需手动触发。单项目未配置测试命令时最多部分验证，发布前需人工确认。</div>
+          <label style={field}>联合测试命令（多项目）
+            <Input value={fix.jointTestCommand ?? ''} maxLength={4096} autoComplete="off" disabled={busy || !supportsJointTest}
+              placeholder="仅在一个参与项目配置" onChange={e => update({ jointTestCommand: e.target.value })} />
+          </label>
+          <div style={muted}>{supportsJointTest
+            ? '每轮只运行一次，使用上方超时。仅填写可信命令，不含凭据。通过 DSH_JOINT_MANIFEST 读取全部修复版本，在 DSH_JOINT_RESULT 写入逐项目验收回执。已分析的问题须重新联合分析。'
+            : '请重载插件并刷新页面后再配置联合测试命令。'}</div>
+        </>}
         <div style={field}>发布方式<Select aria-label="发布方式" disabled={busy || !fix.enabled || !repoUrl} value={fix.prMode} onChange={prMode => update({ prMode })}
           options={[{ value: 'compare-link', label: '推送并生成比对链接' }, { value: 'api', label: 'GitHub API 创建 PR' },
             ...(fix.prMode === 'gh' ? [{ value: 'gh', label: 'gh（旧配置，按比对链接处理）' }] : [])]} /></div>

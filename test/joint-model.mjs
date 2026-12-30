@@ -1,8 +1,25 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { leadPrompt, validateBatches, validateJointReport } from '../jointModel.js'
+import { integrationIsCurrent, leadPrompt, validateBatches, validateJointReport } from '../jointModel.js'
 
 const ids = ['web', 'api', 'default']
+test('025 联调回执不可复用旧轮、替代必要单仓测试或缺少任一仓证据', () => {
+  const runId = 'current'
+  const projects = ids.map(projectId => ({ projectId, analysisId: projectId, commit: projectId, evidence: '有效' }))
+  const integration = { status: 'passed', projects, evidence: '全员', runId }
+  const tasks = ids.map(projectId => ({ projectId, pipeline: { jointRunId: runId, analysisId: projectId, fixCommit: projectId,
+    projectConfig: {}, verification: { testRun: { source: 'joint', runId, commit: projectId, status: 'passed', ran: true } } } }))
+  const check = patch => integrationIsCurrent({ joint: { runId, requiresIntegration: true, integration: { ...integration, ...patch } }, tasks })
+  assert.equal(check(), true)
+  for (const patch of [{runId:'old'}, {status:'missing'}, {projects:projects.slice(1)}, {projects:[projects[0],projects[0],projects[2]]}]) assert.equal(check(patch), false)
+  const p = tasks[1].pipeline
+  p.verification.testRun.runId = 'old'
+  assert.equal(check(), false)
+  p.verification.testRun.runId = runId
+  p.projectConfig.testCommand = 'required'
+  assert.equal(check(), false)
+  assert.equal(integrationIsCurrent({joint:{runId,phase:'verify'},tasks:[]}), false)
+})
 const projects = ids.map(id => ({ id, name: `项目-${id}`, autoFix: { repoUrl: '不应输出地址' } }))
 const issue = {
   id: 12, title: '统一登录', summary: '新增登录入口', sourceText: '登录问题', reporter: '不应输出账号',

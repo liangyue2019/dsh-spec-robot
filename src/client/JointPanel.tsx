@@ -39,8 +39,7 @@ export default function JointPanel({ model, visible, busy, onSubmit }: {
   const [draft, setDraft] = useState('')
   const [error, setError] = useState('')
   const scope = `全部 ${names.length} 个项目：${names.join('、')}`
-  const missingTests = participants.filter(({ task, project }) =>
-    !(task.pipeline?.projectConfig ?? project?.autoFix)?.testCommand?.trim()).map(row => row.name)
+  const integration = joint?.integration
   const open = (action: JointAction) => {
     setError('')
     setDraft('')
@@ -72,23 +71,33 @@ export default function JointPanel({ model, visible, busy, onSubmit }: {
       {model.analyze && !joint && <Button size="small" disabled={busy} onClick={() => open('analyze')}>补充信息</Button>}
       {model.analyze && <Button size="small" type={joint ? 'default' : 'primary'} disabled={busy}
         onClick={() => joint ? open('analyze') : void execute('analyze')}>{joint ? '重新联合分析' : '联合分析'}</Button>}
-      {status === 'planned' && <Button size="small" type="primary" disabled={busy || !model.fix} onClick={() => open('fix')}>确认方案</Button>}
+      {status === 'planned' && <Button size="small" type="primary" disabled={busy || !model.fix} onClick={() => open('fix')}>确认联合方案</Button>}
       {model.publish && <Button size="small" type="primary" disabled={busy} onClick={() => open('publish')}>重试发布</Button>}
     </div>
     <div style={{ color: visible < names.length ? token.colorWarningText : token.colorTextSecondary }}>
       {visible < names.length && `当前只显示 ${visible} 项。`}联合操作涉及{scope}。
     </div>
-    {block && (!joint || model.analyze || status === 'planned' || status === 'verified' || status === 'failed') &&
+    {block && !active && status !== 'published' &&
       <div style={{ color: token.colorWarningText }}>{block}</div>}
-    {missingTests.length > 0 && (!joint || status === 'planned') && <div style={{ color: token.colorWarningText }}>
-      {missingTests.join('、')} 未配置测试命令，无法完整验证或发布。{joint ? '修改后需重新联合分析。' : ''}
-    </div>}
+    {model.testWarning && (!joint || status === 'planned') && <div style={{ color: token.colorWarningText }}>{model.testWarning}</div>}
     {!dialog && errorAlert}
     {joint?.workspaceWarning && <Alert type="warning" role="status" message={joint.workspaceWarning} showIcon />}
     {joint?.error && <Alert type="error" role="alert" message={joint.error} showIcon />}
     {(joint?.review || joint?.summary || joint?.contract) && <details key={joint.runId}>
       <summary style={{ cursor: 'pointer' }}>联合方案与约定</summary><Plan model={model} />
     </details>}
+    {integration && <div style={{ whiteSpace: 'pre-wrap' }}>
+      <b>联合环境测试：</b><Tag color={integration.status === 'passed' ? 'green' : integration.status === 'missing' ? 'gold' : 'red'}>
+        {integration.status === 'passed' ? '测试通过' : integration.status === 'missing' ? '未执行' : '测试失败'}
+      </Tag>{safeReviewText(integration.evidence)}
+      {!!integration.projects?.length && <details>
+        <summary style={{ cursor: 'pointer' }}>各项目测试版本与证据</summary>
+        {integration.projects.map(row => <div key={row.projectId}>
+          <b>{participants.find(p => p.task.projectId === row.projectId)?.name || row.projectId}</b>
+          {' · '}<code>{row.commit}</code>：{safeReviewText(row.evidence)}
+        </div>)}
+      </details>}
+    </div>}
     {joint?.verification && <div style={{ whiteSpace: 'pre-wrap' }}><b>联合验收：</b>{safeReviewText(joint.verification)}</div>}
     {joint && <details style={{ fontSize: 12, color: token.colorTextSecondary }}>
       <summary style={{ cursor: 'pointer' }}>协调会话与项目进度</summary>
@@ -109,7 +118,7 @@ export default function JointPanel({ model, visible, busy, onSubmit }: {
     </details>}
     {dialog?.action === 'fix' && (joint && model.fix && dialog.reviewKey === reviewKey && parts.length === participants.length
       ? <PlanReview id={id} title={model.title} joint={joint} busy={busy} parts={parts}
-          error={error} allowAnalyze={model.analyze} onCancel={() => setDialog(undefined)} submit={async (fix, fields) => {
+          error={error} testWarning={model.testWarning} allowAnalyze={model.analyze} onCancel={() => setDialog(undefined)} submit={async (fix, fields) => {
             const body = jointBody(model, fix ? 'fix' : 'analyze', dialog.runId, fields.clarification)
             await onSubmit({ ...body, ...fields })
             setDialog(undefined)

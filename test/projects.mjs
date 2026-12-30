@@ -32,6 +32,26 @@ function fixture(issues = [{ id: 1 }], { projects = [], validateLayout } = {}) {
 
 const rule = (projectIds, defaultProjectId = null, groups = []) => ({ projectIds, defaultProjectId, groups })
 
+test('025 仅持久化非空的联合测试命令；旧客户端漏传时保留，显式清空时移除', async () => {
+  const { call, read } = fixture()
+  const command = 'node integration.mjs'
+  const { projects: [original, saved] } = await call({ action: 'create', name: 'A', autoFix: { repoUrl, jointTestCommand: ` ${command} ` } })
+  assert.equal(original.jointTestSupported, true)
+  assert.equal(saved.jointTestSupported, true)
+  assert.equal(saved.autoFix.jointTestCommand, command)
+  const edit = { action: 'edit', id: saved.id, name: 'B' }
+  await call({ ...edit, autoFix: { repoUrl } })
+  assert.equal(read().projects[1].autoFix.jointTestCommand, command)
+  const before = read()
+  for (const jointTestCommand of [null, {}, 'test\0', 'test\nnext', 'a'.repeat(4097)]) {
+    await call({ ...edit, autoFix: { repoUrl, jointTestCommand } }, 400)
+  }
+  assert.deepEqual(read(), before)
+  await call({ ...edit, autoFix: { repoUrl, jointTestCommand: '   ' } })
+  assert.equal(Object.hasOwn(read().projects[1].autoFix, 'jointTestCommand'), false)
+  assert.equal(Object.hasOwn((await call()).projects[1].autoFix, 'jointTestCommand'), false)
+})
+
 test('024 新项目由 Host 决定版本，保存不建目录，拒绝重复、包含及来源交叉', async () => {
   const checked = []
   const { call, read } = fixture([], { validateLayout: policy => checked.push(policy) })

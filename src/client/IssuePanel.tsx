@@ -233,7 +233,7 @@ function VerificationBlock({ verification }: { verification: VerificationResult 
       </div>
       {testRun && testRun.configured ? (
         <div style={{ fontSize: 11, color: INK_SECONDARY, marginTop: 5, lineHeight: 1.55 }}>
-          <div>测试命令：<code>{testRun.command}</code></div>
+          <div>{testRun.source === 'joint' ? '测试来源：联合环境测试' : <>测试命令：<code>{safeReviewText(testRun.command)}</code></>}</div>
           <div>
             结果：{testRun.status}
             {testRun.exitCode !== null && testRun.exitCode !== undefined ? `，退出码 ${testRun.exitCode}` : ''}
@@ -243,7 +243,7 @@ function VerificationBlock({ verification }: { verification: VerificationResult 
             {testRun.outputTruncated ? '（输出已截断）' : ''}
           </div>
           <pre style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all', maxHeight: 160, overflow: 'auto', margin: '4px 0 0', fontSize: 11 }}>
-            {testRun.outputSummary || '（无输出）'}
+            {safeReviewText(testRun.outputSummary) || '（无输出）'}
           </pre>
         </div>
       ) : (

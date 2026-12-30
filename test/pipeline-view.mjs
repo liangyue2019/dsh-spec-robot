@@ -49,10 +49,56 @@ check('019 联合入口按整单判断，不将局部视图、既有进度或单
   assert.equal(view.jointView({ ...board, jointSupported: false }, 12).analyze, false)
   assert.equal(view.jointView({ ...board, issues: [{ ...issue, tasks: undefined }] }, 12), undefined)
   tasks[1].status = 'doing'
-  assert.equal(view.jointView(board, 12), undefined)
+  assert.equal(view.jointView(board, 12).analyze, true)
+  for (const status of ['review', 'done']) {
+    tasks[1].status = status
+    const blocked = view.jointView(board, visible.id)
+    assert.equal(blocked.analyze, false)
+    assert.match(blocked.block, /后端/)
+    assert.throws(() => view.jointBody(blocked, 'analyze'))
+  }
   tasks[1].status = 'open'
   tasks[1].pipeline = { status: 'analyzed' }
   assert.equal(view.jointView(board, 12), undefined)
+})
+
+check('025 联调命令仅可配置在一个成员；变更不影响已有快照，缺失不阻止确认', () => {
+  const { board, projects, issue, tasks } = jointFixture()
+  for (const p of projects) p.jointTestSupported = true
+  assert.equal(view.jointView(board, 12).analyze, true)
+  assert.match(view.jointView(board, 12).testWarning, /未配置联合测试命令/)
+  projects[1].autoFix = { jointTestCommand: 'node integration.mjs' }
+  assert.equal(view.jointView(board, 12).testWarning, '')
+  projects[0].autoFix = { jointTestCommand: 'node duplicate.mjs' }
+  assert.match(view.jointView(board, 12).testWarning, /前端、后端/)
+  issue.joint = { runId: 'now', status: 'planned', phase: 'analysis', requiresIntegration: true }
+  for (const task of tasks) task.pipeline = { status: 'analyzed', jointRunId: 'now', projectConfig: {} }
+  const planned = view.jointView(board, 12)
+  assert.equal(planned.fix, true)
+  assert.match(planned.testWarning, /未配置联合测试命令.*重新联合分析/)
+  tasks[0].pipeline.projectConfig.jointTestCommand = 'node integration.mjs'
+  assert.equal(view.jointView(board, 12).testWarning, '')
+})
+
+check('025 新轮次重试发布要求联调回执覆盖本轮全部项目、分析、提交与证据', () => {
+  const { board, issue, tasks } = jointFixture({ runId: 'now', status: 'failed', phase: 'publish', passed: true, requiresIntegration: true })
+  for (const t of tasks) t.pipeline = { status: 'verified', analysisId: 'a', fixCommit: 'c', jointRunId: 'now',
+    projectConfig: { repoUrl: 'remote', projectId: t.projectId }, verification: { analysisId: 'a', fixCommit: 'c', verdict: 'verified' } }
+  issue.joint.approved = tasks.map(({ projectId }) => ({ projectId, analysisId: 'a', commit: 'c', repo: 'remote' }))
+  const projects = issue.joint.approved.map(row => ({ ...row, evidence: '联调参与证明' }))
+  for (const t of tasks) t.pipeline.verification.testRun = { source:'joint', runId:'now', commit:'c', status:'passed', ran:true }
+  const integration = { runId: 'now', status: 'passed', evidence: '业务场景通过', projects }
+  const canRetry = () => view.jointView(board, 12).publish
+  assert.equal(canRetry(), false)
+  for (const patch of [{ status:'failed' }, { runId:'old' }, { evidence:' ' }, { projects:[] }, { projects:[...projects, projects[0]] },
+    ...[{ projectId:'p1' }, { commit:'old' }, { analysisId:'stale' }, { evidence:' ' }].map(changes => ({ projects:[{ ...projects[0], ...changes }, projects[1]] }))]) {
+    issue.joint.integration = { ...integration, ...patch }
+    assert.equal(canRetry(), false)
+  }
+  issue.joint.integration = integration
+  assert.equal(canRetry(), true)
+  tasks[0].pipeline.verification.testRun.runId = 'old'
+  assert.equal(canRetry(), false)
 })
 
 check('019 确认绑定当前轮次与全部项目权限；补充重分析不授权修复', () => {

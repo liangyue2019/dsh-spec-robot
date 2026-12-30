@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { dirname, join, resolve } from 'node:path'
 import { RequestError, readBody } from './bots.js'
 import { canStartAnalysis, canStartFix, verificationIsCurrent, publishGate } from './pipelineModel.js'
-import { leadPrompt, validateBatches, validateJointReport } from './jointModel.js'
+import { integrationIsCurrent, leadPrompt, validateBatches, validateJointReport } from './jointModel.js'
 import { reviewSchema, resolveAnswers } from './reviewModel.js'
 
 const active = new Set(['preparing', 'analyzing', 'fixing', 'verifying', 'publishing'])
@@ -24,7 +24,7 @@ const allVerified = issue => issue.tasks.every(({ projectId, pipeline: p }) =>
   ['verified', 'pr_ready'].includes(p.status) && verificationIsCurrent(p) && p.verification.verdict === 'verified')
 
 // Only the live coordinator can dispatch a phase. Persistent ids are evidence, not capabilities.
-export function createJoint({ ctx, runtime, loadBoard, saveBoard, issueStorePath, enabled, safe, projects, busy, execute }) {
+export function createJoint({ ctx, runtime, loadBoard, saveBoard, issueStorePath, enabled, safe, projects, busy, execute, integrate }) {
   const leads = new Map()
   const explain = e => safe(e instanceof Error ? e.message : '联合流程异常').slice(0, 1000)
   function current(run, mutate) {
@@ -66,12 +66,14 @@ export function createJoint({ ctx, runtime, loadBoard, saveBoard, issueStorePath
   function briefFor(issue) {
     const j = issue.joint
     return safe(JSON.stringify({ summary: j.summary, contract: j.contract, clarification: j.clarification,
+      priorClarifications: issue.priorClarifications?.filter(row => idsOf(issue).includes(row.projectId)),
       answer: j.answer, questions: j.questions, reviewContext: j.reviewContext, projects: issue.tasks.map(t => ({ projectId: t.projectId,
-        assignment: t.assignment, completed: t.pipeline?.fixCommit, files: t.pipeline?.fixFiles?.slice(0, 40) })) }, null, 2))
+        assignment: t.assignment, environment: t.pipeline?.environment, jointTestConfigured: !!t.pipeline?.projectConfig?.jointTestCommand,
+        completed: t.pipeline?.fixCommit, files: t.pipeline?.fixFiles?.slice(0, 40) })) }, null, 2))
   }
   async function batch(run, stage, ids) {
     const issue = current(run)
-    const joint = { phase: run.phase, parent: run.agent, runId: run.runId, brief: briefFor(issue) }
+    const joint = { phase: run.phase, parent: run.agent, runId: run.runId, brief: briefFor(issue), integration: run.integration }
     const results = await Promise.allSettled(ids.map(pid => execute(run.id, pid, stage, joint)))
     const latest = current(run)
     const problems = []
@@ -88,7 +90,8 @@ export function createJoint({ ctx, runtime, loadBoard, saveBoard, issueStorePath
     requireState(!problems.length, problems.join('；'))
   }
   function output(issue) {
-    return safe(JSON.stringify(issue.tasks.map(({ projectId, pipeline: p }) => ({ projectId, status: p.status,
+    const evidence = issue.joint.integration ? `联合环境实测：${JSON.stringify(issue.joint.integration)}\n` : ''
+    return safe(evidence + JSON.stringify(issue.tasks.map(({ projectId, pipeline: p }) => ({ projectId, status: p.status,
       summary: (issue.joint.phase === 'analysis' ? p.summary : p.fixSummary)?.slice(0, 2000),
       implementations: p.fixReport?.implementations, spec: p.spec && { desiredBehavior: p.spec.desiredBehavior,
         acceptanceCriteria: p.spec.acceptanceCriteria, assumptions: p.spec.assumptions, openQuestions: p.spec.openQuestions },
@@ -108,6 +111,18 @@ export function createJoint({ ctx, runtime, loadBoard, saveBoard, issueStorePath
       run.dispatched = true
       if (run.phase === 'fix') current(run, j => { j.batches = batches })
       run.work = (async () => {
+        if (run.phase === 'verify' && issue.joint.requiresIntegration) {
+          const recheck = () => {
+            requireState(!run.closed && !signal?.aborted, '联调已取消')
+            const latest = current(run)
+            checkProjects(loadBoard(), latest, 'verify')
+            return latest
+          }
+          run.integration = await integrate(issue, recheck)
+          recheck()
+          current(run, j => { j.integration = run.integration })
+          requireState(run.integration.status !== 'failed', run.integration.evidence)
+        }
         for (const group of batches) {
           requireState(!run.closed && !signal?.aborted, '派发已取消，不再启动后续批次')
           await batch(run, run.phase, group)
@@ -142,6 +157,7 @@ export function createJoint({ ctx, runtime, loadBoard, saveBoard, issueStorePath
     },
   }
   function publishCheck(issue) {
+    requireState(integrationIsCurrent(issue), '本轮联合环境测试未通过或已过期，不能发布')
     requireState(issue.joint.passed === true && allVerified(issue), '必须全部完整验证并通过跨项目验收')
     for (const { pipeline: p, projectId } of issue.tasks) {
       const evidence = issue.joint.approved?.find(t => t.projectId === projectId)
@@ -220,8 +236,10 @@ export function createJoint({ ctx, runtime, loadBoard, saveBoard, issueStorePath
       return start({ ...run, phase: 'verify' })
     } else {
       const result = current(run)
-      const partial = result.tasks.some(t => t.pipeline.status === 'verify_partial') && !result.tasks.some(t => t.pipeline.status === 'verify_failed')
-      const pass = run.report.passed && allVerified(result)
+      const integration = result.joint.integration
+      const partial = (integration?.status === 'missing' || result.tasks.some(t => t.pipeline.status === 'verify_partial')) &&
+        integration?.status !== 'failed' && !result.tasks.some(t => t.pipeline.status === 'verify_failed')
+      const pass = run.report.passed && allVerified(result) && integrationIsCurrent(result)
       current(run, j => {
         j.verification = run.report.summary
         j.passed = Boolean(pass)
@@ -265,10 +283,10 @@ export function createJoint({ ctx, runtime, loadBoard, saveBoard, issueStorePath
     }
     if (phase === 'analysis') {
       requireState(old ? ['planned', 'failed', 'partial'].includes(old.status) && old.phase !== 'publish'
-        : issue.tasks.every(t => !t.pipeline && t.status === 'open'), '已有独立进度或已发布，无法开始联合分析')
+        : issue.tasks.every(t => !t.pipeline && ['open', 'doing'].includes(t.status)), '已有独立进度、待审核或已完成，无法开始联合分析')
       requireState(issue.tasks.every(t => canStartAnalysis(t.pipeline)), '存在正在处理或已发布的任务')
       const history = old ?? issue.jointHistory
-      issue.joint = { runId: randomUUID(), phase, status: 'preparing', sessions: {}, clarification: text, startedAt: Date.now(),
+      issue.joint = { runId: randomUUID(), phase, status: 'preparing', sessions: {}, clarification: text, startedAt: Date.now(), requiresIntegration: true,
         ...(answers.reviewContext && {reviewContext: answers.reviewContext}),
         round: (history?.round ?? (old ? 1 : 0)) + 1, workspaceId: history?.workspaceId,
         workspacePaths: history?.workspacePaths ?? (old?.workspaceId ? issue.tasks.map(t => t.pipeline?.worktree) : undefined),
@@ -276,6 +294,7 @@ export function createJoint({ ctx, runtime, loadBoard, saveBoard, issueStorePath
         legacyRootId: old?.legacyRootId ?? (old?.workspaceId && !old.round ? old.runId : undefined) }
       delete issue.jointHistory
     } else if (phase === 'fix') {
+      requireState(old?.requiresIntegration === true, '旧方案未包含联合环境测试，请重新联合分析。')
       requireState(old?.status === 'planned' && confirm === true && issue.tasks.every(t => t.pipeline?.jointRunId === runId &&
         t.pipeline.status === 'analyzed' && canStartFix(t.pipeline)), '请先审阅并确认最新的完整方案')
       Object.assign(old, { phase, status: 'fixing', ...answers, confirmedAt: Date.now() })

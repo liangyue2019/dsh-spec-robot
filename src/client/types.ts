@@ -130,6 +130,13 @@ export interface JointRun extends ReviewRecord {
   answer?: string
   fixSummary?: string
   passed?: boolean
+  requiresIntegration?: boolean
+  integration?: {
+    status: 'passed' | 'failed' | 'missing'
+    runId: string
+    evidence: string
+    projects?: { projectId: string; analysisId: string; commit: string; evidence: string }[]
+  }
   approved?: { projectId: string; analysisId: string; commit: string; repo: string }[]
   questions?: string[]
   batches?: string[][]
@@ -327,6 +334,8 @@ export interface FixReportDraft {
 
 /** 插件实际执行测试命令的记录。 */
 export interface TestRun {
+  source?: 'joint'
+  runId?: string
   configured: boolean
   ran: boolean
   command: string
@@ -386,6 +395,7 @@ export interface PublishApproval {
 /** 一条问题的流水线状态。 */
 export interface IssuePipeline extends ReviewRecord {
   jointRunId?: string
+  environment?: { available: boolean; capabilities: string[] }
   correction?: { status: 'pending' | 'blocked'; reason: string }
   projectConfig?: ProjectAutoFix & { projectId: string }
   clarification?: string
@@ -505,6 +515,7 @@ export interface ProjectAutoFix {
   autoAnalyze: 'off' | 'high-bug' | 'all'
   sddMode: 'auto' | 'on' | 'off'
   testCommand: string
+  jointTestCommand?: string
   testTimeoutSec: number
   prMode: 'compare-link' | 'api' | 'gh'
 }
@@ -517,6 +528,7 @@ export interface Project {
   description: string
   autoFix: ProjectAutoFix
   layoutSupported?: boolean
+  jointTestSupported?: boolean
   ready: boolean
   analysisReady?: boolean
   inherited: boolean

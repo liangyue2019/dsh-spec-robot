@@ -56,10 +56,10 @@ export function StaleReview({ busy, onCancel }: { busy: boolean; onCancel: () =>
 
 type Part = { projectId: string; name: string; assignment?: string; pipeline: IssuePipeline }
 type Fields = ReturnType<typeof reviewInput>['fields']
-type Props = { id: number; title: string; parts: Part[]; joint?: JointRun; busy: boolean; error: string
+type Props = { id: number; title: string; parts: Part[]; joint?: JointRun; busy: boolean; error: string; testWarning?: string
   allowAnalyze: boolean; onCancel: () => void; submit: (fix: boolean, fields: Fields) => Promise<void> }
 
-export function PlanReview({ id, title, parts, joint, busy, error, allowAnalyze, onCancel, submit }: Props) {
+export function PlanReview({ id, title, parts, joint, busy, error, testWarning, allowAnalyze, onCancel, submit }: Props) {
   const { token } = theme.useToken()
   const record = joint ?? parts[0].pipeline
   const view = reviewProjection(record, parts.map(p => p.pipeline))
@@ -90,7 +90,7 @@ export function PlanReview({ id, title, parts, joint, busy, error, allowAnalyze,
     return n + `${i+1}. ${'customText' in a ? a.customText.trim() : view.decisions[i]?.options[a.choiceIndex]?.label ?? ''}`.length + 1
   }, draft.trim().length) - (answers.length && !draft.trim() ? 1 : 0)
   const warning = problem || error
-  const missingTests = parts.filter(p => !p.pipeline.projectConfig?.testCommand?.trim()).map(p => p.name)
+  const testHint = joint ? testWarning : !parts[0].pipeline.projectConfig?.testCommand?.trim() ? '缺少测试命令，最多部分验证。' : ''
   const remotes = parts.filter(p => p.pipeline.projectConfig?.repoUrl).map(p => p.name)
   return <Modal open centered width={780} title={<div style={{overflowWrap:'anywhere',paddingRight:28}}>#{id} · {safeReviewText(title)}</div>} onCancel={onCancel}
     closable={!busy} maskClosable={false} keyboard={!busy} styles={{body:{maxHeight:'min(65vh, calc(100dvh - 230px))',overflowY:'auto',paddingRight:8}}}
@@ -99,15 +99,15 @@ export function PlanReview({ id, title, parts, joint, busy, error, allowAnalyze,
       <Space wrap style={{justifyContent:'flex-end'}}>
         <Button disabled={busy} onClick={onCancel}>取消</Button>
         {allowAnalyze && <Button disabled={disabled} onClick={() => void send(false)}>补充并重新分析</Button>}
-        <Button type="primary" loading={busy} disabled={disabled} onClick={() => void send(true)}>确认方案并修复</Button>
+        <Button type="primary" loading={busy} disabled={disabled} onClick={() => void send(true)}>{joint ? '确认并联合修复' : '确认方案并修复'}</Button>
       </Space></div>}>
     <div style={{display:'grid',gridTemplateColumns:'minmax(0, 1fr)',gap:17,overflowWrap:'anywhere',lineHeight:1.7,whiteSpace:'pre-wrap'}}>
       <div style={{padding:12,borderRadius:token.borderRadiusLG,background:token.colorFillAlter}}>
         <b>{joint ? `本次涉及全部 ${parts.length} 个项目` : '本次修复项目'}：</b>{parts.map(p=>p.name).join('、')}
         <div>确认后启动{joint ? '协同修复和联合验证' : '修复和独立验证'}。{remotes.length
-          ? `${joint ? '各项目及联合验收均完整通过' : '验证通过'}后，${remotes.join('、')} 可能按策略推送修复分支或创建草稿 PR，不会自动合并。`
+          ? `${joint ? '各项目及联合验收均完整通过' : '验证通过'}后，${remotes.join('、')} 将自动按仓库策略推送修复分支或创建草稿 PR，不会自动合并。`
           : '发布范围请核对下方执行环境。'}</div>
-        {!!missingTests.length && <div style={{color:token.colorWarningText}}>{missingTests.join('、')} 缺少测试命令，最多部分验证。</div>}
+        {testHint && <div style={{color:token.colorWarningText}}>{testHint}</div>}
       </div>
       <PlanContent title={title} joint={joint} parts={parts} editor={{answers,update,disabled}} />
       <label>其他补充要求（选填，请勿填写凭据）
@@ -185,7 +185,11 @@ export function PlanContent({title, joint, parts, editor}: Pick<Props, 'title' |
         <b>{name}</b><div>仓库：{safeReviewText(p.projectConfig?.localPath || p.projectConfig?.repoUrl || p.spec?.repo || '未记录')}</div>
         <div>基线：{safeReviewText(p.baseBranch)} {safeReviewText(p.baseSha || p.ref || '未记录')}</div>
         <div>工作区：{safeReviewText(p.worktree || '未记录')}</div>
-        <div>测试命令：{safeReviewText(p.projectConfig?.testCommand || '未配置，最多部分验证')}</div>
+        {p.environment && <div>测试环境：{p.environment.available
+          ? `已发现说明${p.environment.capabilities.length ? `（${p.environment.capabilities.join('、')}）` : ''}，不代表已运行`
+          : '未发现可用说明'}</div>}
+        <div>单仓测试：{p.projectConfig?.testCommand ? '已配置' : joint?.requiresIntegration ? '未配置，须由联调回执覆盖' : '未配置，最多部分验证'}</div>
+        {joint?.requiresIntegration && p.projectConfig?.jointTestCommand && <div>联合测试：在本项目工作区执行</div>}
         <div>发布：{!p.projectConfig ? '未记录' : p.projectConfig.repoUrl
           ? `${safeReviewText(p.projectConfig.repoUrl)} · ${p.projectConfig.prMode === 'api' ? '草稿 PR' : '比对链接'}`
           : '仅本地，不推送'}</div></div>)}</details>

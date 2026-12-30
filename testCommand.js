@@ -29,6 +29,7 @@ function toBuffer(chunk) {
  *   cwd: string,
  *   timeoutMs?: number,
  *   maxOutputBytes?: number,
+ *   jointFiles?: { manifest: string, result: string },
  *   spawnImpl?: Function,
  * }} options 参数。
  * @returns {Promise<object>} TestRun（configured/ran/command/status/exitCode/signal/timedOut/durationMs/outputSummary/outputTruncated）。
@@ -91,7 +92,10 @@ export function runTestCommand(options = {}) {
     }
 
     try {
-      child = spawnImpl(command, { cwd, shell: true, windowsHide: true })
+      const files = options.jointFiles
+      const spawnOptions = { cwd, shell: true, windowsHide: true }
+      if (files) spawnOptions.env = { ...process.env, DSH_JOINT_MANIFEST: files.manifest, DSH_JOINT_RESULT: files.result }
+      child = spawnImpl(command, spawnOptions)
     } catch (error) {
       settle('error', null, null)
       return

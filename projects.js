@@ -212,7 +212,7 @@ export function checkCodeSource({ localPath, codePath }) {
 }
 
 // 白名单构造独立策略；全局并发和凭据不属于项目。
-function policy(input = {}, legacy = false) {
+function policy(input = {}, legacy = false, previousJointCommand) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new RequestError('项目修复配置无效。')
   const { enabled = false, testTimeoutSec = 600 } = input
   if (typeof enabled !== 'boolean') throw new RequestError('项目修复开关无效。')
@@ -221,11 +221,18 @@ function policy(input = {}, legacy = false) {
   }
   const source = validateSource(input, { required: enabled, legacy })
   const codePath = codeDirectory(input.codePath, source.localPath)
+  // 旧客户端省略字段时延续已保存命令；显式提交空串才清除。全局策略不继承联调命令。
+  const { jointTestCommand: raw = previousJointCommand } = input
+  const jointTestCommand = legacy ? '' : text(raw, '联合测试命令')
+  if (jointTestCommand.length > 4096 || /[\r\n]/.test(jointTestCommand)) {
+    throw new RequestError('联合测试命令须为单行，最多 4096 个字符。')
+  }
   return {
     enabled, ...source, ...(codePath ? { codePath } : {}),
     autoAnalyze: choice(input.autoAnalyze, ['all', 'high-bug', 'off'], '自动分析规则'),
     sddMode: choice(input.sddMode, ['auto', 'off', 'on'], 'SDD 模式'),
     testCommand: text(input.testCommand, '测试命令'), testTimeoutSec,
+    ...(jointTestCommand && { jointTestCommand }),
     prMode: choice(input.prMode, ['compare-link', 'api', 'gh'], '发布方式'),
   }
 }
@@ -246,7 +253,7 @@ export function projectView(board, globalAutoFix = {}) {
     autoFix.codePath ??= '' // 即使未配置也声明支持，旧 Host 不会回传此字段。
     const analysisReady = enabled && !archived && Boolean(autoFix.repoUrl || autoFix.localPath)
     const ready = analysisReady && autoFix.enabled
-    return { id, name, archived, key, description, autoFix, ready, analysisReady, inherited, layoutSupported: true }
+    return { id, name, archived, key, description, autoFix, ready, analysisReady, inherited, layoutSupported: true, jointTestSupported: true }
   })
   return { projects, botProjects: board.botProjects, botRoutes: board.botRoutes, knownGroups: knownGroups(board.issues), enabled }
 }
@@ -315,7 +322,7 @@ function details(projects, body, current, projectId, global, validateLayout) {
   if (key && projects.some(p => p !== current && p.key === key)) throw new RequestError('项目标识已存在。')
   const description = text(body.description, '项目说明')
   if (description.length > 500) throw new RequestError('项目说明最多 500 字。')
-  const autoFix = policy(body.autoFix)
+  const autoFix = policy(body.autoFix, false, current?.autoFix?.jointTestCommand)
   if (body.autoFix?.codePath === undefined && current?.autoFix?.codePath) {
     autoFix.codePath = codeDirectory(current.autoFix.codePath, autoFix.localPath)
   }

@@ -5412,10 +5412,36 @@ check('017 同编号多任务拒绝缺失和错误目标，状态按项目汇总
   } finally { h.cleanup() }
 })
 
-check('017 同编号多任务并发分析、修复、验证与离线发布，报告按绑定会话隔离', async () => {
+check('025 多项目不因手改状态解锁单仓入口，联合分析沿用补充答复', () => withJoint(async ({ h, web, api, analyze, post }) => {
+  const board = h.readBoard()
+  const row = board.issues[0]
+  row.priorClarifications = [{ projectId: web, text: '辅助列固定' }]
+  row.tasks[0].status = 'done'
+  writeFileSync(h.issueStorePath, JSON.stringify(board))
+  assert.equal((await post('analyze')).body.ok, false)
+  row.tasks[0].status = 'doing'
+  writeFileSync(h.issueStorePath, JSON.stringify(board))
+  const tool = await h.tools.spec_robot_autofix.execute({ action: 'analyze', id: 1, projectId: api }, {})
+  assert.equal(tool.ok, false)
+  assert.match(tool.summary, /联合/)
+  assert.equal((await h.callRoute('/dsh-spec-robot/analyze', { id: 1, projectId: web })).body.ok, false)
+  assert.equal(h.controller.sessions.length, 0)
+  await analyze()
+  assert.match(h.controller.prompts[0].text, /辅助列固定/)
+  assert.ok(h.controller.prompts.slice(1).every(p => /辅助列固定/.test(p.text)))
+  const old = h.readBoard()
+  delete old.issues[0].joint.requiresIntegration
+  writeFileSync(h.issueStorePath, JSON.stringify(old))
+  assert.equal((await post('fix', {runId:old.issues[0].joint.runId, confirm:true})).body.ok, false)
+}))
+
+check('017 历史同编号多任务并发分析、修复、验证与离线发布，报告按绑定会话隔离', async () => {
   const h = createPipelineHarness({ githubRepo: true })
   try {
     const [web, api] = await seedSharedIssue(h)
+    const legacy = h.readBoard()
+    legacy.issues[0].tasks[0].pipeline = { status: 'failed', analysisId: 'prior-analysis' }
+    writeFileSync(h.issueStorePath, JSON.stringify(legacy))
     const both = async (action) => {
       const [route, tool] = await Promise.all([
         h.callRoute(`/dsh-spec-robot/${action}`, { id: 1, projectId: web }),
@@ -5631,7 +5657,22 @@ check('020 中断后重试沿用工作区，同目录不同问题库的相同编
 
 check('019 联合分析 → 一次确认 → 串行修复 → 独立验证 → 联合通过前不发布', () => withJoint(async ({ h, web, api, joint, leads, children, post, lead, call, worker, finish, analyze, fix, pushed }) => {
   assert.equal(h.webServer.routes.get('/dsh-spec-robot/joint')?.auth, 'required')
+  const script = join(h.repo.root, 'check both.cjs')
+  writeFileSync(script, `
+    const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict')
+    const m = JSON.parse(fs.readFileSync(process.env.DSH_JOINT_MANIFEST))
+    assert.equal(m.projects.length, 2)
+    m.projects.forEach((p,i) => {
+      const actual = fs.readFileSync(path.join(p.worktree,'src','app.js'),'utf8').trim()
+      assert.equal(actual, 'export const value = 2 // joint ' + i)
+      Object.assign(p, {passed:true, evidence:'读取修复值 2 项目 ' + i})
+    })
+    fs.writeFileSync(__filename+'.once', '1', {flag:'wx'})
+    fs.writeFileSync(process.env.DSH_JOINT_RESULT, JSON.stringify({...m,passed:true,evidence:'两仓值一致'}))
+  `)
+  await saveProject(h, 'WEB', projectPolicy('', { repoUrl: h.repoUrl, testCommand: '', jointTestCommand: `node "${script}"` }), web)
   const runId = await analyze()
+  assert.equal(joint().requiresIntegration, true)
   assert.equal((await post('fix', { runId })).body.ok, false)
   assert.equal((await post('fix', { runId: 'stale', confirm: true })).body.ok, false)
   assert.equal((await h.callRoute('/dsh-spec-robot/fix', { id: 1, projectId: web })).body.ok, false)
@@ -5674,6 +5715,13 @@ check('019 联合分析 → 一次确认 → 串行修复 → 独立验证 → �
   const verified = await verifying
   assert.ok(verified.ok, verified.summary)
   assert.match(verified.summary, /任务 1 改为 2/)
+  assert.match(verified.summary, /两仓值一致/)
+  assert.equal(joint().integration.status, 'passed')
+  assert.equal(joint().integration.runId, runId)
+  const [uiRun, serviceRun] = h.readIssue().tasks.map(t => t.pipeline.verification.testRun)
+  assert.equal(uiRun.source, 'joint')
+  assert.equal(serviceRun.command, 'node --version')
+  assert.ok(h.controller.prompts.filter(p => checks.some(c => c.sessionId === p.sessionId)).every(p => p.text.includes('两仓值一致')))
   assert.doesNotMatch(verified.summary, /分析 agent-/)
   assert.equal(pushed(), '')
   assert.equal((await post('publish', { runId })).body.ok, false)
@@ -5685,6 +5733,24 @@ check('019 联合分析 → 一次确认 → 串行修复 → 独立验证 → �
     assert.equal(pipeline.status, 'pr_ready')
     assert.equal(gitSync(['rev-parse', `refs/heads/${pipeline.fixBranch}`], h.repo.bare), pipeline.fixCommit)
   }
+}))
+
+check('025 联调命令退出成功但未提供回执时停止派发，不能发布', () => withJoint(async ({h, web, api, post, lead, call, worker, finish, analyze, fix, pushed, joint, children}) => {
+  await saveProject(h, 'WEB', projectPolicy('', { repoUrl: h.repoUrl, testCommand: 'node --version', jointTestCommand: 'node --version' }), web)
+  const runId = await analyze()
+  assert.ok((await post('fix', { runId, confirm:true })).body.ok)
+  const main = await lead('fix')
+  const fixing = call(main, 'dispatch', { batches: [[web, api]] })
+  await Promise.all((await Promise.all([worker('fix',0),worker('fix',1)])).map(fix))
+  assert.ok((await fixing).ok)
+  await finish(main, {summary:'完成'})
+  const verifier = await lead('verify')
+  assert.equal((await call(verifier, 'dispatch')).ok, false)
+  h.idle(verifier.sessionId)
+  await waitFor(() => joint().status === 'failed', '无联调回执不放行')
+  assert.equal(joint().integration.status, 'failed')
+  assert.equal(children.some(c => c.phase === 'verify'), false)
+  assert.equal(pushed(), '')
 }))
 
 check('019 仅分析项目允许参与规划但阻断整单修复', () => withJoint(async ({ h, web, post, leads, children, analyze, pushed }) => {
@@ -5744,6 +5810,7 @@ check('019 并行修复后单侧部分验证，主会话声称通过也不能发
   const result = await verifying
   assert.ok(result.ok, result.summary)
   assert.deepEqual(h.readIssue().tasks.map(t => t.pipeline.status), ['verify_partial', 'verified'])
+  assert.equal(joint().integration.status, 'missing')
   await finish(verifier, { summary: '模型误判全部通过', passed: true })
   await waitFor(() => joint().status === 'partial', '部分验证收尾')
   assert.equal(joint().passed, false)
@@ -5775,6 +5842,13 @@ check('024 自定义根直接检出、拒绝共用，切换默认目录保留历
     assert.notEqual(cache(first), cache(second))
     const reused = (await runAnalysis(h)).issue.pipeline
     assert.equal(reused.worktree, first.worktree)
+    assert.equal(reused.environment.available, false)
+    mkdirSync(join(codePath, 'environment'), { recursive: true })
+    writeFileSync(join(codePath, 'environment', 'README.md'), 'Chrome 127.0.0.1:8888 测试口令 forbidden-demo')
+    const refreshed = (await runAnalysis(h)).issue.pipeline
+    assert.deepEqual(refreshed.environment.capabilities, ['Chrome', '127.0.0.1:8888'])
+    assert.match(h.controller.prompts.at(-1).text, /Chrome.*8888/)
+    assert.doesNotMatch(h.controller.prompts.at(-1).text, /forbidden-demo/)
     await saveProject(h, 'A', { ...policy, codePath: '' }, a.id)
     assert.equal(h.readIssue().pipeline.worktree, first.worktree)
     const next = (await runAnalysis(h)).issue.pipeline

@@ -4,7 +4,7 @@
  * `panelActions` 严格对应 `contracts/http-routes.md` §5 的按钮门禁表；
  * Host 端的 `startAnalysis/startFix/publishFix` 仍是最终守门。
  */
-import type { Board, ChannelDiagnostic, Issue, IssuePipeline, IssueStatus, ReviewRecord, DecisionAnswer, JointRun } from './types'
+import type { Board, ChannelDiagnostic, Issue, IssuePipeline, IssueStatus, ReviewRecord, DecisionAnswer, JointRun, ProjectTask } from './types'
 
 /** 旧版 Host 和停用渠道不显示状态，不透传未知错误文本。 */
 function channelStatusLabel(status?: string): string {
@@ -188,30 +188,56 @@ export type ActionKind = 'analyze' | 'fix' | 'publish' | 'publish-confirm'
 
 export type JointAction = 'analyze' | 'fix' | 'publish'
 
+function currentIntegration(joint: JointRun, tasks: ProjectTask[]) {
+  const result = joint.integration
+  if (!joint.requiresIntegration && !result) return !tasks.some(t => t.pipeline?.verification?.testRun?.source === 'joint')
+  if (result?.status !== 'passed' || result.runId !== joint.runId || !result.evidence?.trim() ||
+    !Array.isArray(result.projects) || result.projects.length !== tasks.length) return false
+  return tasks.every(({ projectId, pipeline }) => {
+    const test = pipeline?.verification?.testRun
+    if (!pipeline || test?.status !== 'passed' || !test.ran || test.commit !== pipeline.fixCommit) return false
+    if (pipeline.projectConfig?.testCommand ? test.source === 'joint' || test.command !== pipeline.projectConfig.testCommand
+      : test.source !== 'joint' || test.runId !== joint.runId) return false
+    return result.projects?.some(row => row?.projectId === projectId && row.analysisId === pipeline.analysisId &&
+      row.commit === pipeline.fixCommit && row.evidence?.trim())
+  })
+}
+
 /** 仅在整单上判定是否启用联合入口，分项目视图不能改变执行边界。 */
 export function jointView(board: Board, id: number) {
   const issue = board.issues.find(row => row.id === id)
   if (!issue?.tasks || issue.tasks.length < 2) return
   const { tasks, joint } = issue
-  // 017 已开始的独立流水线不自动迁入联合流程。
-  if (!joint && tasks.some(task => task.pipeline || task.status !== 'open')) return
+  // 仅保留 017 已开始的独立流水线；手动修改状态不构成独立分析进度。
+  if (!joint && tasks.some(task => task.pipeline)) return
   const participants = tasks.map(task => {
     const project = board.projects.find(item => item.id === task.projectId)
     return { task, project, name: project?.name ?? task.projectId }
   })
   const names = participants.map(row => row.name)
+  const closed = participants.filter(({ task }) => !['open', 'doing'].includes(task.status)).map(row => row.name)
+  // 分析前看当前配置；确认时以本轮快照为准，不把后续设置冒充已生效。
+  const configs = participants.map(({ name, task, project }) => ({ name, config: joint ? task.pipeline?.projectConfig : project?.autoFix }))
+  const requiresIntegration = joint ? joint.requiresIntegration : participants.some(({ project }) => project?.jointTestSupported)
+  const owners = configs.filter(({ config }) => config?.jointTestCommand?.trim()).map(row => row.name)
+  const missing = configs.filter(({ config }) => !config?.testCommand?.trim()).map(row => row.name)
+  const warning = requiresIntegration
+    ? owners.length === 1 ? '' : `${owners.length ? `${owners.join('、')} 重复配置了联合测试命令` : '未配置联合测试命令'}。请在「项目管理 → 编辑 → 联合测试命令」仅为一个参与项目配置，否则无法完整验收或发布。`
+    : missing.length ? `${missing.join('、')} 未配置测试命令，无法完整验证或发布。` : ''
+  const testWarning = warning && joint ? `${warning}修改后需重新联合分析。` : warning
   const published = tasks.some(({ pipeline: p }) => p?.prUrl || p?.prNumber || p?.publishedAt || p?.status === 'pr_ready')
   const analysisBlock = participants.filter(({ project: p }) => !p?.analysisReady || p.archived).map(row => row.name)
   const fixBlock = participants.filter(({ project: p }) => !p?.ready).map(row => row.name)
   const unavailable = !board.jointSupported ? '联合流程不可用，请检查工具开关和插件版本。'
     : board.autofix?.enabled === false ? '本机流水线已暂停。'
     : joint && !joint.runId ? '缺少联合轮次，请刷新后核对。'
+    : !joint && closed.length ? `请先让助手将 ${closed.join('、')} 的任务状态改回待处理或处理中，再联合分析。`
     : analysisBlock.length ? `请核对项目归档状态和代码来源：${analysisBlock.join('、')}。` : ''
   const retryPublish = joint?.phase === 'publish' && ['verified', 'failed'].includes(joint.status)
   const pendingRemote = tasks.some(({ pipeline: p }) => p?.projectConfig?.repoUrl && p.status !== 'pr_ready')
-  const stalePlan = joint?.status === 'planned' && tasks.some(({ pipeline: p }) =>
-    p?.status !== 'analyzed' || p.jointRunId !== joint.runId)
-  const staleApproval = retryPublish && pendingRemote && (!joint.passed || tasks.some(({ projectId, pipeline: p }) => {
+  const stalePlan = joint?.status === 'planned' && ((!joint.requiresIntegration && participants.some(row => row.project?.jointTestSupported)) ||
+    tasks.some(({ pipeline: p }) => p?.status !== 'analyzed' || p.jointRunId !== joint.runId))
+  const staleApproval = retryPublish && pendingRemote && (!joint.passed || !currentIntegration(joint, tasks) || tasks.some(({ projectId, pipeline: p }) => {
     const approval = joint.approved?.find(entry => entry.projectId === projectId)
     return !approval || p?.projectConfig?.projectId !== projectId || p.jointRunId !== joint.runId
       || !['verified', 'pr_ready'].includes(p.status) || !verificationIsCurrent(p) || p.verification?.verdict !== 'verified'
@@ -221,7 +247,7 @@ export function jointView(board: Board, id: number) {
     : staleApproval ? '联合验收凭据缺失或已失效，不可发布。'
     : fixBlock.length ? `需先启用项目自动修复：${fixBlock.join('、')}。` : '')
   return {
-    id, title: issue.title, joint, names, participants, block,
+    id, title: issue.title, joint, names, participants, block, testWarning,
     analyze: !unavailable && !published && joint?.phase !== 'publish' && (!joint || ['planned', 'failed', 'partial'].includes(joint.status)),
     fix: !block && !published && joint?.status === 'planned',
     publish: !block && retryPublish && pendingRemote,
