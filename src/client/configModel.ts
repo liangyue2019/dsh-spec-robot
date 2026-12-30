@@ -38,19 +38,32 @@ export function descriptionSource({ repoUrl, localPath, baseBranch }: Source) {
   return { repoUrl: repoUrl.trim(), localPath: localPath.trim(), baseBranch: baseBranch.trim() }
 }
 
-export async function openEnvironmentSession(ctx: Pick<ClientContext, 'get'> | undefined, source: Source,
+export function projectLayoutMode(project: Project | undefined, nextPath = '') {
+  if (!project) return 'direct'
+  if (!project.layoutSupported) return 'unsupported'
+  const { layoutVersion, codePath, repoUrl, localPath } = project.autoFix
+  if (layoutVersion === 2 || (!repoUrl && !localPath && !codePath)) return 'direct'
+  const pathKey = (value = '') => {
+    const path = value.trim()
+    return /^[a-z]:[\\/]/i.test(path) ? path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() : path.replace(/\/+$/, '')
+  }
+  return nextPath.trim() && pathKey(nextPath) !== pathKey(codePath) ? 'migrate' : 'legacy'
+}
+
+export async function openEnvironmentSession(ctx: Pick<ClientContext, 'get'> | undefined, projectId: string,
   lock: { current: AbortController | undefined }, post = fetch) {
   if (lock.current) return false
+  if (typeof projectId !== 'string' || !projectId.trim()) throw new Error('请先保存项目。')
   const workspace = ctx?.get?.<{ openSession(id: string): void }>('uiWorkspace')
   if (typeof workspace?.openSession !== 'function') throw new Error('当前环境不支持会话跳转，请在 DSH 工作区中打开。')
   const controller = new AbortController()
   lock.current = controller
   const { signal } = controller
-  const timeout = setTimeout(() => controller.abort('timeout'), 90_000)
+  const timeout = setTimeout(() => controller.abort('timeout'), 400_000)
   try {
     const response = await post('/dsh-spec-robot/projects/test-environment', {
       method: 'POST', signal, mode: 'same-origin', redirect: 'error', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(descriptionSource(source)),
+      body: JSON.stringify({ projectId }),
     }).catch(() => null)
     if (!response && !signal.aborted) throw new Error('连接中断，请先检查会话列表，避免重复创建。')
     const data = await response?.json().catch(() => null)

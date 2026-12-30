@@ -21,25 +21,24 @@ const checks = []
 function check(name, fn) { checks.push([name, fn]) }
 const valueOf = (values) => (path) => values[path]
 
-check('023 方案会话仅提交当前来源，防止重复创建，成功后跳转一次', async () => {
+check('024 方案会话仅提交已保存的项目 ID，防止重复创建，成功后跳转一次', async () => {
   const calls = [], opened = [], lock = {}
   const ctx = { get: key => key === 'uiWorkspace' ? { openSession: id => opened.push(id) } : undefined }
-  const source = { repoUrl: ' https://example.org/a.git ', localPath: '', baseBranch: ' main ', testCommand: 'private' }
+  const projectId = 'project-24'
   const post = async (url, init) => {
     calls.push([url, init.method, JSON.parse(init.body)])
     return Response.json({ sessionId: 'session-23' })
   }
-  const start = () => model.openEnvironmentSession(ctx, source, lock, post)
+  const start = () => model.openEnvironmentSession(ctx, projectId, lock, post)
+  await assert.rejects(model.openEnvironmentSession(ctx, '', lock, post), /保存项目/)
   assert.deepEqual(await Promise.all([start(), start()]), [true, false])
-  assert.deepEqual(calls, [['/dsh-spec-robot/projects/test-environment', 'POST', {
-    repoUrl: 'https://example.org/a.git', localPath: '', baseBranch: 'main',
-  }]])
+  assert.deepEqual(calls, [['/dsh-spec-robot/projects/test-environment', 'POST', { projectId }]])
   assert.deepEqual(opened, ['session-23'])
   assert.equal(lock.current, undefined)
 })
 
 check('023 导航不可用不创建，投递失败不跳转，跳转失败保留会话标识', async () => {
-  const source = { repoUrl: '', localPath: '/repo', baseBranch: '' }, lock = {}
+  const source = 'saved-project', lock = {}
   const ctx = { get: () => ({ openSession() { throw new Error('private') } }) }
   let requests = 0
   const create = async () => { requests++; return Response.json({ sessionId: 'session-23' }) }
@@ -54,6 +53,19 @@ check('023 导航不可用不创建，投递失败不跳转，跳转失败保留
     lock.current.abort('timeout'); throw new Error('cancelled')
   }), /超时/)
   assert.equal(lock.current, undefined)
+})
+
+check('024 只有旧版已配置项目改填新路径才需要单独切换，旧 Host 不显示迁移', () => {
+  const old = { layoutSupported: true, autoFix: { localPath: '/source', repoUrl: '', codePath: '/old' } }
+  assert.equal(model.projectLayoutMode(old, ' /new '), 'migrate')
+  assert.equal(model.projectLayoutMode(old, ' /old '), 'legacy')
+  assert.equal(model.projectLayoutMode({ ...old, autoFix: { ...old.autoFix, codePath: 'D:\\Code' } }, 'd:/code/'), 'legacy')
+  assert.equal(model.projectLayoutMode(old, ''), 'legacy')
+  assert.equal(model.projectLayoutMode({ ...old, layoutSupported: undefined }, '/new'), 'unsupported')
+  assert.equal(model.projectLayoutMode({ ...old, autoFix: { ...old.autoFix, layoutVersion: 2 } }, '/new'), 'direct')
+  assert.equal(model.projectLayoutMode({ ...old, autoFix: { ...old.autoFix, localPath: '' } }, '/new'), 'migrate')
+  assert.equal(model.projectLayoutMode({ ...old, autoFix: { repoUrl: '', localPath: '', codePath: '' } }, '/new'), 'direct')
+  assert.equal(model.projectLayoutMode(undefined, '/new'), 'direct')
 })
 
 check('015 浏览调用宿主目录选择器，取消不回填，失败可手输', async () => {

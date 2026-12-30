@@ -498,6 +498,7 @@ export interface ProjectAutoFix {
   repoUrl: string
   localPath: string
   codePath?: string
+  layoutVersion?: 2
   baseBranch: string
   deployRef: 'latest-tag' | 'latest-commit' | 'tag-pattern'
   tagPattern: string
@@ -515,6 +516,7 @@ export interface Project {
   key: string
   description: string
   autoFix: ProjectAutoFix
+  layoutSupported?: boolean
   ready: boolean
   analysisReady?: boolean
   inherited: boolean

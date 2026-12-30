@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { RequestError } from '../bots.js'
 import * as routing from '../projects.js'
@@ -9,12 +11,13 @@ const localPath = resolve('fixture repo')
 const repoUrl = 'https://example.org/team/app.git'
 const legacy = { enabled: true, repoUrl: localPath, baseBranch: 'stable', deployRef: 'latest-tag', maxConcurrent: 2 }
 
-function fixture(issues = [{ id: 1 }]) {
+function fixture(issues = [{ id: 1 }], { projects = [], validateLayout } = {}) {
   let board = withProjects({ issues })
+  board.projects.push(...projects)
   const instances = new Map([['qq', {}], ['wx', {}]])
   const global = { ...legacy }
   const handler = projectHandler({ loadBoard: () => withProjects(structuredClone(board)), saveBoard: next => { board = next },
-    instances, botStore: { start() {}, available: () => true }, getAutoFix: () => global })
+    instances, botStore: { start() {}, available: () => true }, getAutoFix: () => global, validateLayout })
   async function call(body, expected = 200) {
     let status, data
     await handler({ method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json' },
@@ -28,6 +31,66 @@ function fixture(issues = [{ id: 1 }]) {
 }
 
 const rule = (projectIds, defaultProjectId = null, groups = []) => ({ projectIds, defaultProjectId, groups })
+
+test('024 新项目由 Host 决定版本，保存不建目录，拒绝重复、包含及来源交叉', async () => {
+  const checked = []
+  const { call, read } = fixture([], { validateLayout: policy => checked.push(policy) })
+  const codePath = resolve('isolated-output', 'app')
+  const create = autoFix => ({ action: 'create', name: 'B', autoFix })
+  const { projects: [inherited, project] } = await call({ ...create({ repoUrl, codePath, layoutVersion: 1 }), name: 'A' })
+  assert.equal(inherited.autoFix.layoutVersion, undefined)
+  assert.equal(project.layoutSupported, true)
+  assert.equal(project.autoFix.layoutVersion, 2)
+  assert.equal(checked[0].projectId, project.id)
+  assert.equal(existsSync(codePath), false)
+  const before = read()
+  for (const candidate of [codePath, resolve(codePath, '..'), resolve(codePath, 'nested'), resolve(localPath, 'nested')]) {
+    await call(create({ repoUrl, codePath: candidate }), 400)
+  }
+  await call(create({ localPath: resolve(codePath, 'src') }), 400)
+  await call(create({ localPath: resolve(codePath, '..') }), 400)
+  await call(create({ localPath: resolve('myroot', 'src'), codePath: resolve('myroot') }), 400)
+  await call({ action: 'edit', name: 'A', id: project.id, autoFix: { repoUrl: `${repoUrl}-new`, codePath } }, 400)
+  assert.deepEqual(read(), before)
+})
+
+test('024 无来源与保存路径的旧项目首次绑定采用新版，校验失败不落库', async () => {
+  const projects = [{ id: 'empty', name: '空项目', archived: false, autoFix: {} }]
+  const { call, read } = fixture([], { projects, validateLayout: policy => {
+    if (policy.codePath) throw new RequestError('归属不匹配')
+  } })
+  const edit = { action: 'edit', id: 'empty', name: '空项目' }
+  const before = read()
+  await call({ ...edit, autoFix: { repoUrl, codePath: resolve('claimed') } }, 400)
+  assert.deepEqual(read(), before)
+  const saved = await call({ ...edit, autoFix: { repoUrl } })
+  assert.equal(saved.projects[1].autoFix.layoutVersion, 2)
+})
+
+test('024 旧共享绑定维持原状，仅明确切换至新空目录，旧任务不改写', async t => {
+  const nonempty = mkdtempSync(resolve(tmpdir(), 'layout-migration-'))
+  t.after(() => rmSync(nonempty, { recursive: true, force: true }))
+  writeFileSync(resolve(nonempty, '.dsh-spec-robot.json'), '{}')
+  const old = resolve('old-shared')
+  const source = { codePath: old, repoUrl }
+  const projects = ['A', 'B'].map(name => ({ name, id: name, autoFix: source, archived: false }))
+  const issues = [{ id: 1, projectId: 'A', pipeline: { worktree: resolve(old, 'old-task'), projectConfig: source } }]
+  const { call, read } = fixture(issues, { projects })
+  const edit = { action: 'edit', name: 'A', id: 'A', autoFix: { ...source, layoutVersion: 2 } }
+  assert.equal((await call(edit)).projects[1].autoFix.layoutVersion, undefined)
+  const next = resolve('new-empty')
+  const change = { ...edit, autoFix: { ...source, codePath: next } }
+  await call(change, 400)
+  for (const codePath of ['', old, resolve(old, 'child'), nonempty]) {
+    await call({ ...edit, migrateLayout: true, autoFix: { ...source, codePath } }, 400)
+  }
+  assert.equal(read().projects[1].autoFix.codePath, old)
+  const migrated = await call({ ...change, migrateLayout: true })
+  assert.equal(migrated.projects[1].autoFix.layoutVersion, 2)
+  assert.equal(migrated.projects[1].autoFix.codePath, next)
+  assert.equal(migrated.projects[2].autoFix.codePath, old)
+  assert.deepEqual(read().issues, issues)
+})
 
 test('015 代码保存路径独立于本地来源，可回读、兼容旧客户端、省略保留、显式清空', async () => {
   const { call } = fixture()
@@ -146,8 +209,8 @@ test('编辑、重读、旧改名、归档和总开关均不串用或覆盖项�
     autoFix: { ...autoFix, mirrorDir: 'ignored', maxConcurrent: 100 } })
   assert.equal(project.key, 'B2-B')
   assert.equal(project.ready, true)
-  assert.deepEqual(project.autoFix, { ...autoFix, codePath: '' })
-  assert.deepEqual(read().projects[1].autoFix, autoFix)
+  assert.deepEqual(project.autoFix, { ...autoFix, codePath: '', layoutVersion: 2 })
+  assert.deepEqual(read().projects[1].autoFix, { ...autoFix, layoutVersion: 2 })
   const id = project.id
   await call({ action: 'edit', id, name: '后台', key: 'B2-B', description: '管理系统', autoFix })
   await call({ action: 'rename', id, name: '后台2' })

@@ -288,50 +288,93 @@ function mockProjectModel(f, respond) {
   return () => { f.ctx.get = get }
 }
 
-check('023 测试环境只发一条只读规划请求，缺说明降级，策略或投递失败不泄密', () => withChannelFixture(async start => {
+check('024 环境咨询绑定保存项目与常驻源码，保护本地改动、基线和工作区归属', () => withChannelFixture(async start => {
   const f = start({ wecomSecret: 'fixture-document-marker' })
   const repo = createRepoFixture()
   try {
     const endpoint = 'projects/test-environment'
-    const body = { localPath: repo.work, baseBranch: 'main', testCommand: 'ignored-command' }
+    const codePath = join(repo.root, 'project root')
+    const projectPath = join(codePath, 'project')
+    const autoFix = { localPath: repo.work, baseBranch: 'main', testCommand: 'ignored-command', codePath }
+    const { projects: [, project] } = await f.projects({ action: 'create', name: 'Gfast-Ui', autoFix })
+    const body = { projectId: project.id }
     const calls = []
-    let mode, count = 0
-    const session = { append(event, data) { assert.equal(event, 'sandbox/mode'); mode = data.mode } }
+    let mode, workspace, title
+    const session = { header: { cwd: projectPath }, append(event, data) { assert.equal(event, 'sandbox/mode'); mode = data.mode } }
+    const registry = {
+      findByMainDirectory: () => workspace ? [workspace] : [],
+      create(cwd, label) {
+        assert.equal(cwd, projectPath)
+        return workspace = { id: 'ws', title: label, sessionIds: [], defaultEnvironmentId: 'env',
+          getSessionHeaders() { return this.sessionIds.map(() => session.header) } }
+      },
+      get: id => id === 'ws' ? workspace : undefined,
+      resolveBySession: id => workspace.sessionIds.includes(id) ? workspace : undefined,
+      environments: { get: () => ({ resources: [{ kind: 'dir', path: projectPath }] }) },
+    }
     const controller = {
-      create({ cwd }) { assert.notEqual(cwd, repo.work); return { sessionId: `s${++count}` } },
+      create({ workspaceId }) {
+        assert.equal(workspaceId, workspace.id)
+        const sessionId = `s${workspace.sessionIds.length + 1}`
+        workspace.sessionIds.push(sessionId)
+        return { sessionId }
+      },
+      rename(request) { title = request.title },
       resolveAgent() { return { agent: { session } } },
       prompt(payload) { assert.equal(mode, 'read-only'); calls.push(payload) },
     }
     const policy = { resolve: () => ({ mode }) }
     const get = f.ctx.get
-    f.ctx.get = key => key === 'sessionController' ? controller : key === 'sandboxPolicy' ? policy : get?.(key)
+    f.ctx.get = key => ({ sessionController: controller, sandboxPolicy: policy, workspaceRegistry: registry })[key] ?? get?.(key)
     assert.equal((await f.request(endpoint)).status, 405)
     assert.equal((await f.request(endpoint, {})).status, 400)
-    assert.equal(count, 0)
-    gitSync(['mv', 'README.md', 'readme.me'], repo.work)
-    writeFileSync(join(repo.work, 'readme.me'), '# test repo\n密码：hidden-password-value\nfixture-document-marker\n')
-    gitSync(['add', 'readme.me'], repo.work)
-    gitSync(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'alternate docs'], repo.work)
-    const result = await f.request(endpoint, body)
-    assert.deepEqual(result.response, { sessionId: 's1' })
+    assert.equal((await f.request(endpoint, { ...body, localPath: repo.work })).status, 400)
+    assert.equal((await f.request(endpoint, { projectId: 'missing' })).status, 404)
+    assert.equal(workspace, undefined)
+    assert.equal(existsSync(join(codePath, 'repos')), false)
+    const [result, duplicate] = await Promise.all([f.request(endpoint, body), f.request(endpoint, body)])
+    assert.equal(duplicate.status, 409)
+    assert.deepEqual(result.response, { sessionId: 's1' }, result.response.error)
+    assert.equal(workspace.title, 'Gfast-Ui')
+    assert.equal(title, '[Gfast-Ui] 测试环境搭建')
+    assert.equal(gitSync(['rev-parse', 'HEAD'], projectPath), repo.baseSha)
+    assert.equal(gitSync(['rev-parse', '--abbrev-ref', 'HEAD'], projectPath), 'HEAD')
+    assert.equal(existsSync(join(codePath, 'environment')), true)
     assert.equal(calls.length, 1)
     assert.equal(calls[0].sessionId, 's1')
-    assert.match(calls[0].content[0].text, /test repo/)
-    assert.match(calls[0].content[0].text, /Docker/)
-    assert.doesNotMatch(calls[0].content[0].text, /ignored-command|hidden-password-value|fixture-document-marker/)
-    gitSync(['mv', 'readme.me', 'other.md'], repo.work)
-    writeFileSync(join(repo.work, 'go.mod'), 'module demo\ngo 1.25\n')
-    gitSync(['add', 'go.mod'], repo.work)
-    gitSync(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'no docs'], repo.work)
+    const prompt = calls[0].content[0].text
+    assert.match(prompt, /Gfast-Ui/)
+    assert.match(prompt, /README/)
+    assert.match(prompt, /Docker/)
+    assert.match(prompt, /test-environment\.md/)
+    assert.doesNotMatch(prompt, /ignored-command|test repo|fixture-document-marker|"evidence"/)
+    writeFileSync(join(projectPath, 'README.md'), '用户修改')
     assert.equal((await f.request(endpoint, body)).status, 200)
-    assert.match(calls[1].content[0].text, /go\.mod/)
-    assert.match(calls[1].content[0].text, /未找到/)
+    assert.match(calls[1].content[0].text, /本地改动/)
+    assert.equal(readFileSync(join(projectPath, 'README.md'), 'utf8'), '用户修改')
+    workspace.title = '用户自定义工作区'
+    assert.equal((await f.request(endpoint, body)).status, 409)
+    assert.equal(workspace.title, '用户自定义工作区')
+    assert.equal(workspace.sessionIds.length, 2)
+    workspace.title = 'Gfast-Ui'
     controller.prompt = () => { throw Error('fixture-document-marker') }
     const failed = await f.request(endpoint, body)
     assert.match(failed.response.error, /投递/)
     assert.doesNotMatch(failed.response.error, /fixture-document-marker/)
     policy.resolve = () => ({ mode: 'workspace-write' })
     assert.match((await f.request(endpoint, body)).response.error, /只读/)
+    gitSync(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'new baseline'], repo.work)
+    assert.match((await f.request(endpoint, body)).response.error, /基线/)
+    assert.equal(gitSync(['rev-parse', 'HEAD'], projectPath), repo.baseSha)
+    assert.equal(readFileSync(join(projectPath, 'README.md'), 'utf8'), '用户修改')
+    const another = join(repo.root, 'other-worktree')
+    gitSync(['worktree', 'add', '--detach', another, repo.baseSha], join(codePath, 'repos'))
+    rmSync(join(projectPath, '.git'))
+    writeFileSync(join(projectPath, '.git'), readFileSync(join(another, '.git')))
+    assert.match((await f.request(endpoint, body)).response.error, /不属于本项目/)
+    assert.equal(readFileSync(join(projectPath, 'README.md'), 'utf8'), '用户修改')
+    await f.projects({ action: 'archive', id: project.id })
+    assert.equal((await f.request(endpoint, body)).status, 404)
   } finally { removeTempDir(repo.root) }
 }))
 
@@ -5700,25 +5743,26 @@ check('019 并行修复后单侧部分验证，主会话声称通过也不能发
   assert.equal(pushed(), '')
 }))
 
-check('015 自定义代码目录按项目隔离，改路径不搬旧工作区，清空后恢复默认', async () => {
+check('024 自定义根直接检出、拒绝共用，切换默认目录保留历史', async () => {
   const { resolveDataPaths } = await import('../index.js')
   const h = createPipelineHarness()
   try {
     const codePath = join(h.repo.root, 'code output')
     const policy = projectPolicy(h.repo.work, { codePath })
     const a = await saveProject(h, 'A', policy)
-    const b = await saveProject(h, 'B', policy)
+    assert.equal(a.autoFix.layoutVersion, 2)
+    assert.equal((await h.callRoute('/dsh-spec-robot/projects', { action: 'create', name: '冲突', autoFix: policy })).status, 400)
+    const b = await saveProject(h, 'B', projectPolicy(h.repo.work))
     assert.equal(existsSync(codePath), false)
     seedProjectIssues(h, a, b)
     const first = (await runAnalysis(h)).issue.pipeline
     const second = (await runAnalysis(h, { id: 2 })).issue.pipeline
-    const root = join(codePath, 'dsh-spec-robot')
     const cache = p => join(gitSync(['rev-parse', '--path-format=absolute', '--git-common-dir'], p.worktree))
-    for (const p of [first, second]) {
-      assert.equal(p.projectConfig.codePath, codePath)
-      assert.ok(p.worktree.startsWith(join(root, 'worktrees')))
-      assert.ok(cache(p).startsWith(join(root, 'repos')))
-    }
+    assert.equal(first.projectConfig.codePath, codePath)
+    assert.equal(first.worktree, join(codePath, 'worktrees', 'issue-1'))
+    assert.equal(cache(first), join(codePath, 'repos', '.git'))
+    assert.ok(existsSync(join(codePath, '.dsh-spec-robot.json')))
+    assert.ok(second.worktree.startsWith(resolveDataPaths().autofix))
     assert.notEqual(cache(first), cache(second))
     const reused = (await runAnalysis(h)).issue.pipeline
     assert.equal(reused.worktree, first.worktree)
@@ -5726,8 +5770,39 @@ check('015 自定义代码目录按项目隔离，改路径不搬旧工作区，
     assert.equal(h.readIssue().pipeline.worktree, first.worktree)
     const next = (await runAnalysis(h)).issue.pipeline
     assert.ok(next.worktree.startsWith(resolveDataPaths().autofix))
+    assert.notEqual(cache(next), cache(second))
     assert.ok(existsSync(join(first.worktree, '.git')))
     assert.equal(gitSync(['status', '--porcelain'], h.repo.work), '')
+  } finally { h.cleanup() }
+})
+
+check('024 旧布局可复用，显式迁移只切换未来任务，标识冲突拒绝重新分析', async () => {
+  const h = createPipelineHarness()
+  try {
+    const codePath = join(h.repo.root, 'legacy')
+    const autoFix = projectPolicy(h.repo.work, { codePath })
+    const a = await saveProject(h, 'A', autoFix)
+    seedProjectIssues(h, a)
+    const board = h.readBoard()
+    delete board.projects.find(p => p.id === a.id).autoFix.layoutVersion
+    writeFileSync(h.issueStorePath, JSON.stringify(board))
+    const first = (await runAnalysis(h)).issue.pipeline
+    assert.ok(first.worktree.startsWith(join(codePath, 'dsh-spec-robot', 'worktrees')))
+    assert.equal((await runAnalysis(h)).issue.pipeline.worktree, first.worktree)
+    const root = join(h.repo.root, 'next')
+    const body = { action: 'edit', id: a.id, name: a.name, key: 'A', autoFix: { ...autoFix, codePath: root } }
+    const edit = data => h.callRoute('/dsh-spec-robot/projects', data)
+    assert.equal((await edit(body)).status, 400)
+    assert.equal((await edit({ ...body, migrateLayout: true })).status, 200)
+    assert.equal(h.readIssue().pipeline.worktree, first.worktree)
+    assert.equal(existsSync(root), false)
+    const next = (await runAnalysis(h)).issue.pipeline
+    assert.equal(next.worktree, join(root, 'worktrees', 'issue-1'))
+    assert.equal(gitSync(['rev-parse', 'HEAD'], first.worktree), first.baseSha)
+    writeFileSync(join(root, '.dsh-spec-robot.json'), '{}')
+    writeFileSync(join(next.worktree, 'keep.txt'), 'keep')
+    assert.equal((await h.tools.spec_robot_autofix.execute({ action: 'analyze', id: 1 }, {})).ok, false)
+    assert.equal(readFileSync(join(next.worktree, 'keep.txt'), 'utf8'), 'keep')
   } finally { h.cleanup() }
 })
 

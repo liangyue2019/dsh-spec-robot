@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
-import { lstatSync, realpathSync } from 'node:fs'
+import { lstatSync, readdirSync, realpathSync } from 'node:fs'
 import { readBody, RequestError } from './bots.js'
 
 export const DEFAULT_PROJECT = 'default'
@@ -237,6 +237,7 @@ export function projectView(board, globalAutoFix = {}) {
     let autoFix
     try {
       autoFix = policy(inherited ? globalAutoFix : stored, inherited)
+      if (stored?.layoutVersion === 2) autoFix.layoutVersion = 2
     } catch (error) {
       // 不能回显旧凭据地址，也不能让坏配置阻止其他项目收集或回退到默认仓库。
       if (!(error instanceof RequestError)) throw error
@@ -245,12 +246,68 @@ export function projectView(board, globalAutoFix = {}) {
     autoFix.codePath ??= '' // 即使未配置也声明支持，旧 Host 不会回传此字段。
     const analysisReady = enabled && !archived && Boolean(autoFix.repoUrl || autoFix.localPath)
     const ready = analysisReady && autoFix.enabled
-    return { id, name, archived, key, description, autoFix, ready, analysisReady, inherited }
+    return { id, name, archived, key, description, autoFix, ready, analysisReady, inherited, layoutSupported: true }
   })
   return { projects, botProjects: board.botProjects, botRoutes: board.botRoutes, knownGroups: knownGroups(board.issues), enabled }
 }
 
-function details(projects, body, current) {
+function overlaps(a, b) {
+  return !!a && !!b && (contains(a, b) || contains(b, a))
+}
+
+// 旧默认项目可能将本地路径直接保存在 repoUrl。比较实际目录也要覆盖目录链接。
+function localSource(config) {
+  const path = config?.localPath || config?.repoUrl
+  if (typeof path !== 'string' || !isAbsolute(path)) return ''
+  try { return realpathSync(path) }
+  catch (error) {
+    if (error.code === 'ENOENT') return resolve(path)
+    throw new RequestError('无法核实本地来源路径，请检查权限。')
+  }
+}
+
+function validateBinding(projects, body, current, next, projectId, global, validateLayout) {
+  const effective = p => p?.autoFix ?? (p?.id === DEFAULT_PROJECT ? global : {})
+  const old = effective(current)
+  const root = next.codePath
+  const moved = root && (!old.codePath || relative(old.codePath, root) !== '')
+  const wasConfigured = !!(old.repoUrl || old.localPath)
+  const sourceChanged = (old.repoUrl || '') !== next.repoUrl || (old.localPath || '') !== next.localPath
+  const migrate = body.migrateLayout === true
+  if (root) checkCodeDirectory(root)
+  if (migrate) {
+    if (!current || old.layoutVersion === 2 || !moved || overlaps(root, old.codePath)) {
+      throw new RequestError('切换新版布局须为旧项目选择独立的新空目录。')
+    }
+    if (lstatSync(root, { throwIfNoEntry: false }) && readdirSync(root).length) {
+      throw new RequestError('切换新版布局仅允许新建或空目录，不会移动旧文件。')
+    }
+  }
+  // 版本由持久化策略和明确的迁移动作决定，忽略浏览器提交的版本号。
+  if (!current || old.layoutVersion === 2 || migrate || (!wasConfigured && !old.codePath && (next.localPath || next.repoUrl || root))) {
+    next.layoutVersion = 2
+  } else if (moved) {
+    throw new RequestError('请选择切换新版布局并确认后再变更代码保存目录。')
+  }
+  if (!next.layoutVersion && !sourceChanged) return // 保留旧版共享根和已有源绑定。
+  if (root && old.layoutVersion === 2 && !moved && wasConfigured && sourceChanged) {
+    throw new RequestError('仓库来源已变化，请选择新的代码保存目录。')
+  }
+  const source = localSource(next)
+  if (overlaps(root, source) || (moved && overlaps(root, old.codePath))) {
+    throw new RequestError('代码保存路径不能与本地源仓库或原目录重叠。')
+  }
+  for (const project of projects) {
+    if (project === current) continue
+    const other = effective(project)
+    if (overlaps(root, other.codePath) || overlaps(source, other.codePath) || (root && overlaps(root, localSource(other)))) {
+      throw new RequestError('代码保存目录与其他项目的保存路径或本地来源重叠。')
+    }
+  }
+  validateLayout({ ...next, projectId })
+}
+
+function details(projects, body, current, projectId, global, validateLayout) {
   const name = projectName(projects, body.name, current)
   const rawKey = text(body.key, '项目标识')
   if (rawKey && !/^[a-z][a-z0-9_-]{0,23}$/i.test(rawKey)) throw new RequestError('项目标识须以字母开头，仅支持字母、数字、短横线和下划线，最多 24 位。')
@@ -262,16 +319,18 @@ function details(projects, body, current) {
   if (body.autoFix?.codePath === undefined && current?.autoFix?.codePath) {
     autoFix.codePath = codeDirectory(current.autoFix.codePath, autoFix.localPath)
   }
-  if (autoFix.codePath) checkCodeDirectory(join(autoFix.codePath, 'dsh-spec-robot'))
+  validateBinding(projects, body, current, autoFix, projectId, global, validateLayout)
+  if (autoFix.codePath && !autoFix.layoutVersion) checkCodeDirectory(join(autoFix.codePath, 'dsh-spec-robot'))
   checkCodeSource(autoFix)
   return { name, key, description, autoFix }
 }
 
-function change(board, body, instances) {
+function change(board, body, instances, global, validateLayout) {
   const { projects, botProjects, botRoutes } = board
   const { action, botId, projectId } = body
   if (action === 'create') {
-    const project = { id: randomUUID(), ...details(projects, body), archived: false }
+    const id = randomUUID()
+    const project = { id, ...details(projects, body, undefined, id, global, validateLayout), archived: false }
     updateMembership(board, project, body.botIds, instances)
     projects.push(project)
     return
@@ -302,7 +361,7 @@ function change(board, body, instances) {
   const project = projects.find(p => p.id === body.id)
   if (!project) throw new RequestError('项目不存在，请刷新。')
   if (action === 'edit') {
-    Object.assign(project, details(projects, body, project))
+    Object.assign(project, details(projects, body, project, project.id, global, validateLayout))
     updateMembership(board, project, body.botIds, instances)
   } else if (action === 'rename') project.name = projectName(projects, body.name, project)
   else if (action === 'restore') project.archived = false
@@ -318,7 +377,7 @@ function change(board, body, instances) {
   } else throw new RequestError('未知项目操作。')
 }
 
-export function projectHandler({ loadBoard, saveBoard, instances, botStore, getAutoFix = () => ({}) }) {
+export function projectHandler({ loadBoard, saveBoard, instances, botStore, getAutoFix = () => ({}), validateLayout = () => {} }) {
   return async (req, res) => {
     const send = (status, body) => {
       res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
@@ -334,7 +393,7 @@ export function projectHandler({ loadBoard, saveBoard, instances, botStore, getA
       }
       // 读取、校验、更新与写回必须连续，避免覆盖并发入站登记。
       const board = loadBoard()
-      const issue = change(board, body, instances)
+      const issue = change(board, body, instances, getAutoFix() ?? {}, validateLayout)
       saveBoard(board)
       send(200, { ...projectView(board, getAutoFix()), issue })
     } catch (error) {

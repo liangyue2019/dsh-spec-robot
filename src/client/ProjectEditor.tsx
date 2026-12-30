@@ -1,12 +1,12 @@
 import React, { useContext, useEffect, useRef, useState } from 'react'
 import { Alert, Button, Drawer, Input, InputNumber, Select, Switch, theme } from 'antd'
 import type { Project, ProjectAutoFix, ProjectState } from './types'
-import { applyDescription, descriptionSource, drawerInset, openEnvironmentSession, pickProjectDirectory, projectReadError, relatedBots, type Bot } from './configModel'
+import { applyDescription, descriptionSource, drawerInset, openEnvironmentSession, pickProjectDirectory, projectLayoutMode, projectReadError, relatedBots, type Bot } from './configModel'
 import { DirectoryContext } from './DirectoryContext'
 import { platformLabel } from './pipelineView'
 
 type Draft = Pick<Project, 'name' | 'key' | 'description' | 'autoFix'> & { botIds?: string[] }
-export type ProjectSave = Draft & ({ action: 'create' } | { action: 'edit'; id: string })
+export type ProjectSave = Draft & ({ action: 'create' } | { action: 'edit'; id: string; migrateLayout?: true })
 type Probe = { state: 'running' | 'success' | 'error'; message: string }
 
 function draftOf(project?: Project): Draft {
@@ -55,6 +55,14 @@ export default function ProjectEditor({ project, bots, botError, state, busy: sa
   const repoUrl = fix.repoUrl.trim(), localPath = fix.localPath.trim()
   const hasSource = Boolean(repoUrl || localPath)
   const supportsCodePath = state.projects.some(p => typeof p.autoFix?.codePath === 'string')
+  const supportsLayout = project?.layoutSupported ?? state.projects.some(p => p.layoutSupported)
+  const layout = projectLayoutMode(project, fix.codePath)
+  const migrating = layout === 'migrate'
+  const modified = draft !== initial && JSON.stringify(draft) !== JSON.stringify(initial)
+  const sessionHint = sessionBlocked ? '请先保存或放弃共享设置和机器人草稿。'
+    : !supportsLayout ? '请重载插件并刷新页面后再搭建测试环境。'
+    : !hasSource ? '请先填写远程仓库地址或本地仓库路径。'
+    : !project || modified ? '请先保存项目，再搭建测试环境。' : ''
   const pattern = fix.deployRef === 'tag-pattern'
   const invalidTimeout = !Number.isInteger(fix.testTimeoutSec) || fix.testTimeoutSec < 1 || fix.testTimeoutSec > 3600
   const invalid = !draft.name.trim() ? '请输入项目名称。'
@@ -122,12 +130,11 @@ export default function ProjectEditor({ project, bots, botError, state, busy: sa
   }
 
   async function planEnvironment() {
-    if (busy || planning.current || !hasSource || generating || picking || project?.archived || sessionBlocked) return
-    if (draft !== initial && !window.confirm('将使用当前仓库和基线打开新会话。未保存的项目修改会丢失，继续吗？')) return
+    if (busy || planning.current || !project || sessionHint || generating || picking || project.archived) return
     setOpening(true)
     setSessionError('')
     try {
-      if (await openEnvironmentSession(ctx, fix, planning)) (onSessionOpened ?? onCancel)()
+      if (await openEnvironmentSession(ctx, project.id, planning)) (onSessionOpened ?? onCancel)()
     } catch (cause) {
       setSessionError(cause instanceof Error ? cause.message : '无法打开测试环境会话，请稍后重试。')
     } finally { setOpening(false) }
@@ -154,13 +161,14 @@ export default function ProjectEditor({ project, bots, botError, state, busy: sa
   }
 
   function cancel() {
-    if (!busy && (draft === initial || window.confirm('放弃尚未保存的项目修改？'))) onCancel()
+    if (!busy && (!modified || window.confirm('放弃尚未保存的项目修改？'))) onCancel()
   }
 
-  function save() {
-    if (busy || picker.current || generating || invalid) return
+  function save(migrateLayout = false) {
+    if (busy || picker.current || generating || invalid || migrating !== migrateLayout) return
+    if (migrateLayout && !window.confirm(`确认保存当前修改，并切换到新版独占目录？\n${fix.codePath?.trim()}\n仅新任务使用此目录，不会搬移旧代码、未推送提交或历史会话。`)) return
     const values = { ...draft, name: draft.name.trim(), key: draft.key.trim(), autoFix: { ...fix, repoUrl, localPath } }
-    onSave(project ? { action: 'edit', id: project.id, ...values } : { action: 'create', ...values })
+    onSave(project ? { action: 'edit', id: project.id, ...values, ...(migrateLayout ? { migrateLayout: true } : {}) } : { action: 'create', ...values })
   }
 
   return <Drawer open rootStyle={drawerInset} width={536} title={project ? '编辑项目' : '新建项目'} onClose={cancel}
@@ -170,7 +178,7 @@ export default function ProjectEditor({ project, bots, botError, state, busy: sa
         <span style={muted} role="status">{invalid}</span>
         <div style={{ display: 'flex', gap: 8 }}>
           <Button disabled={busy} onClick={cancel}>取消</Button>
-          <Button type="primary" loading={saving} disabled={opening || !!invalid || generating || !!picking} onClick={save}>{project ? '保存项目' : '创建项目'}</Button>
+          <Button type="primary" loading={saving} disabled={opening || !!invalid || generating || !!picking || migrating} onClick={() => save()}>{project ? '保存项目' : '创建项目'}</Button>
         </div>
       </div>
     </>}>
@@ -218,13 +226,18 @@ export default function ProjectEditor({ project, bots, botError, state, busy: sa
       <div style={field}>代码保存路径
         <div style={row}>
           <Input aria-label="代码保存路径" disabled={busy || !!picking || !supportsCodePath} allowClear value={fix.codePath ?? ''}
-            placeholder="留空使用插件默认目录，例如可填 D:\RobotCode"
+            placeholder="项目专用空目录，留空使用默认位置"
             onChange={e => { setPickError(''); update({ codePath: e.target.value }) }} />
           <Button aria-label="浏览代码保存路径" disabled={busy || !!picking || !supportsCodePath} loading={picking === 'codePath'} onClick={() => browse('codePath')}>浏览</Button>
         </div>
       </div>
       {pickError && <Alert type="warning" role="alert" message={pickError} />}
-      <div style={muted}>{supportsCodePath ? '请填本机绝对目录，不要选源仓库。缓存和修复工作区写入其下的 dsh-spec-robot 文件夹。清空并保存恢复默认；仅影响新分析，已有任务继续使用原目录。' : '当前插件尚不支持代码保存路径，请重载插件并刷新页面。'}</div>
+      <div style={muted}>{!supportsCodePath ? '当前插件尚不支持代码保存路径，请重载插件并刷新页面。'
+        : !supportsLayout ? '当前插件仍使用旧版目录，请重载插件并刷新页面。'
+        : layout === 'legacy' ? '旧布局：自定义路径下保留 dsh-spec-robot 子目录。填写新的独占空目录后，可单独确认切换到新版布局。清空并保存恢复默认位置。'
+        : '请选择项目独占的空目录，不能与源仓库或其他项目重叠。其下直接使用 repos、project、worktrees 和 environment；清空并保存恢复默认位置。'}</div>
+      {migrating && <Alert type="warning" role="status" message="切换目录仅影响新任务，不搬移旧代码或历史会话。"
+        description={<Button disabled={busy || !!invalid || generating || !!picking} onClick={() => save(true)}>保存并切换到新布局</Button>} />}
       <div style={pair}>
         <label style={field}>基线分支<Input disabled={busy} value={fix.baseBranch} placeholder="留空使用仓库默认分支"
           onChange={e => update({ baseBranch: e.target.value }, true)} /></label>
@@ -248,8 +261,9 @@ export default function ProjectEditor({ project, bots, botError, state, busy: sa
           <div style={field}>
             <div style={{ ...row, flexWrap: 'wrap', gap: 4 }}>
               <span>测试命令</span>
-              <Button size="small" loading={opening} disabled={busy || !hasSource || generating || !!picking || !!project?.archived || sessionBlocked}
-                onClick={planEnvironment}>搭建测试环境</Button>
+              {opening ? <Button size="small" onClick={() => planning.current?.abort()}>停止等待</Button>
+                : <Button size="small" disabled={busy || !!sessionHint || generating || !!picking || !!project?.archived}
+                  onClick={planEnvironment}>搭建测试环境</Button>}
             </div>
             <Input aria-label="测试命令" value={fix.testCommand} disabled={busy || !fix.enabled} placeholder="例如 pnpm test" onChange={e => update({ testCommand: e.target.value })} />
           </div>
@@ -257,7 +271,7 @@ export default function ProjectEditor({ project, bots, botError, state, busy: sa
             style={{ width: '100%' }} onChange={value => update({ testTimeoutSec: value ?? 0 })} /></label>
         </div>
         {sessionError && <Alert type="error" role="alert" message={sessionError} style={{ overflowWrap: 'anywhere' }} />}
-        <div style={muted} role="status">{opening ? '正在创建测试环境会话…' : sessionBlocked ? '请先保存或放弃共享设置和机器人草稿，再打开方案会话。' : !hasSource ? '请先填写远程仓库地址或本地仓库路径。' : '搭建测试环境会打开新会话，根据项目说明和本机工具提出方案，不会自动安装。'}</div>
+        <div style={muted} role="status">{opening ? '正在准备项目源码和只读会话，停止等待不会撤销已创建的会话。' : sessionHint || '在常驻项目源码中打开只读会话，检查本机工具并给出搭建方案，不会自动安装。'}</div>
         {fix.enabled && <div style={muted}>自动分析只读，智能归属的问题需手动分析。修复需手动触发。仅填写可信命令；留空时最多部分验证，发布前需人工确认。</div>}
         <div style={field}>发布方式<Select aria-label="发布方式" disabled={busy || !fix.enabled || !repoUrl} value={fix.prMode} onChange={prMode => update({ prMode })}
           options={[{ value: 'compare-link', label: '推送并生成比对链接' }, { value: 'api', label: 'GitHub API 创建 PR' },
