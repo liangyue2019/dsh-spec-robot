@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react'
 import { Alert, Button, Input, Modal, Radio, Space, Tag, theme } from 'antd'
-import { feedbackForDisplay, platformLabel, reviewProjection, reviewInput } from './pipelineView'
+import { decisionInput, feedbackForDisplay, platformLabel, reviewProjection, reviewInput } from './pipelineView'
 import type { ReviewAction } from './pipelineView'
 import type { Issue, IssuePipeline, JointRun, DecisionAnswer } from './types'
 
@@ -57,9 +57,9 @@ export function StaleReview({ busy, onCancel }: { busy: boolean; onCancel: () =>
 type Part = { projectId: string; name: string; assignment?: string; pipeline: IssuePipeline }
 type Fields = ReturnType<typeof reviewInput>['fields']
 type Props = { id: number; title: string; parts: Part[]; joint?: JointRun; busy: boolean; error: string; testWarning?: string
-  allowAnalyze: boolean; onCancel: () => void; submit: (fix: boolean, fields: Fields) => Promise<void> }
+  decisionsOnly?: boolean; allowAnalyze: boolean; onCancel: () => void; submit: (fix: boolean, fields: Fields) => Promise<void> }
 
-export function PlanReview({ id, title, parts, joint, busy, error, testWarning, allowAnalyze, onCancel, submit }: Props) {
+export function PlanReview({ id, title, parts, joint, busy, error, testWarning, decisionsOnly, allowAnalyze, onCancel, submit }: Props) {
   const { token } = theme.useToken()
   const record = joint ?? parts[0].pipeline
   const view = reviewProjection(record, parts.map(p => p.pipeline))
@@ -80,8 +80,8 @@ export function PlanReview({ id, title, parts, joint, busy, error, testWarning, 
     setProblem('')
     lock.current = true
     try {
-      const { fields } = reviewInput(record, answers, draft, fix)
-      await submit(fix, fields)
+      if (decisionsOnly && joint) await submit(false, decisionInput(joint, answers, draft).fields)
+      else await submit(fix, reviewInput(record, answers, draft, fix).fields)
     } catch (e) { setProblem(e instanceof Error ? e.message : '提交失败，请重试。') }
     finally { lock.current = false }
   }
@@ -92,34 +92,34 @@ export function PlanReview({ id, title, parts, joint, busy, error, testWarning, 
   const warning = problem || error
   const testHint = joint ? testWarning : !parts[0].pipeline.projectConfig?.testCommand?.trim() ? '缺少测试命令，最多部分验证。' : ''
   const remotes = parts.filter(p => p.pipeline.projectConfig?.repoUrl).map(p => p.name)
-  return <Modal open centered width={780} title={<div style={{overflowWrap:'anywhere',paddingRight:28}}>#{id} · {safeReviewText(title)}</div>} onCancel={onCancel}
+  return <Modal open centered width={decisionsOnly ? 620 : 780} title={<div style={{overflowWrap:'anywhere',paddingRight:28}}>#{id} · {decisionsOnly && '待选事项 · '}{safeReviewText(title)}</div>} onCancel={onCancel}
     closable={!busy} maskClosable={false} keyboard={!busy} styles={{body:{maxHeight:'min(65vh, calc(100dvh - 230px))',overflowY:'auto',paddingRight:8}}}
     footer={<div style={{display:'grid',gap:10}}>
       {warning && <Alert role="alert" type="error" message={safeReviewText(warning)} />}
       <Space wrap style={{justifyContent:'flex-end'}}>
         <Button disabled={busy} onClick={onCancel}>取消</Button>
-        {allowAnalyze && <Button disabled={disabled} onClick={() => void send(false)}>补充并重新分析</Button>}
-        <Button type="primary" loading={busy} disabled={disabled} onClick={() => void send(true)}>{joint ? '确认并联合修复' : '确认方案并修复'}</Button>
+        {allowAnalyze && <Button type={decisionsOnly ? 'primary' : 'default'} loading={decisionsOnly && busy} disabled={disabled} onClick={() => void send(false)}>{decisionsOnly ? '提交并重新分析' : '补充并重新分析'}</Button>}
+        {!decisionsOnly && <Button type="primary" loading={busy} disabled={disabled} onClick={() => void send(true)}>{joint ? '确认并联合修复' : '确认方案并修复'}</Button>}
       </Space></div>}>
     <div style={{display:'grid',gridTemplateColumns:'minmax(0, 1fr)',gap:17,overflowWrap:'anywhere',lineHeight:1.7,whiteSpace:'pre-wrap'}}>
       <div style={{padding:12,borderRadius:token.borderRadiusLG,background:token.colorFillAlter}}>
         <b>{joint ? `本次涉及全部 ${parts.length} 个项目` : '本次修复项目'}：</b>{parts.map(p=>p.name).join('、')}
-        <div>确认后启动{joint ? '协同修复和联合验证' : '修复和独立验证'}。{remotes.length
+        {decisionsOnly ? <div>提交后将根据答复重新联合分析，替换当前方案。新方案仍需确认，不会启动修复或发布。</div> : <div>确认后启动{joint ? '协同修复和联合验证' : '修复和独立验证'}。{remotes.length
           ? `${joint ? '各项目及联合验收均完整通过' : '验证通过'}后，${remotes.join('、')} 将自动按仓库策略推送修复分支或创建草稿 PR，不会自动合并。`
-          : '发布范围请核对下方执行环境。'}</div>
-        {testHint && <div style={{color:token.colorWarningText}}>{testHint}</div>}
+          : '发布范围请核对下方执行环境。'}</div>}
+        {!decisionsOnly && testHint && <div style={{color:token.colorWarningText}}>{testHint}</div>}
       </div>
-      <PlanContent title={title} joint={joint} parts={parts} editor={{answers,update,disabled}} />
-      <label>其他补充要求（选填，请勿填写凭据）
+      <PlanContent title={title} joint={joint} parts={parts} decisionsOnly={decisionsOnly} editor={{answers,update,disabled}} />
+      <label>{decisionsOnly && !view.decisions.length ? '按题号填写答复（必填，请勿填写凭据）' : '其他补充要求（选填，请勿填写凭据）'}
         <Input.TextArea disabled={disabled} rows={3} value={draft} maxLength={1000} onChange={e=>{setDraft(e.target.value); setProblem('')}} />
       </label>
-      <div style={{color:total>1000 ? token.colorError : token.colorTextSecondary,fontSize:13}}>答复合计 {total}/1000 字，将保存并发送给 Agent。{allowAnalyze && '补充并重新分析将替换原方案、修复及验证记录，可能丢弃未推送的改动，不会启动修复。'}</div>
+      <div style={{color:total>1000 ? token.colorError : token.colorTextSecondary,fontSize:13}}>答复合计 {total}/1000 字，将保存并发送给 Agent。{allowAnalyze && !decisionsOnly && '补充并重新分析将替换原方案、修复及验证记录，可能丢弃未推送的改动，不会启动修复。'}</div>
     </div>
   </Modal>
 }
 
 /** 卡片和确认弹窗使用相同的分区与快照；只有弹窗持有可编辑的答复。 */
-export function PlanContent({title, joint, parts, editor}: Pick<Props, 'title' | 'joint' | 'parts'> & {
+export function PlanContent({title, joint, parts, editor, decisionsOnly}: Pick<Props, 'title' | 'joint' | 'parts' | 'decisionsOnly'> & {
   editor?: { answers: DecisionAnswer[]; update: (answer: DecisionAnswer) => void; disabled: boolean }
 }) {
   const { token } = theme.useToken()
@@ -131,13 +131,7 @@ export function PlanContent({title, joint, parts, editor}: Pick<Props, 'title' |
     : <span style={{ color: token.colorTextSecondary }}>{empty}</span>
   const section = (name: string, content: React.ReactNode) => <section style={{ display:'grid',gap:6, minWidth: 0 }}>
     <strong style={{ color:token.colorTextHeading }}>{name}</strong>{content}</section>
-  return <div style={{display:'grid',gridTemplateColumns:'minmax(0, 1fr)',gap:17,overflowWrap:'anywhere',lineHeight:1.7,whiteSpace:'pre-wrap'}}>
-      {section('需求理解', safeReviewText(need))}
-      {section('预期效果',list(view.effects.filter(effect => effect !== need)))}
-      {section('实施方案',view.steps.length ? list(view.steps) : (record.summary !== need && safeReviewText(record.summary)) || '详见原方案与技术实现详情。')}
-      {section('项目分工',parts.map(p=><div key={p.projectId}><Tag>{p.name}</Tag>{safeReviewText(p.assignment || p.pipeline.spec?.desiredBehavior || '本项目负责实施')}</div>))}
-      {section('当前假设',list(view.assumptions,'未记录假设'))}
-      {section('待决事项',view.decisions.length ? view.decisions.map((d,i)=>{
+  const questions = view.decisions.length ? view.decisions.map((d,i)=>{
         if (!editor) {
           const saved = record.reviewAnswers?.find(a => a.id === d.id)
           return <div key={d.id}>
@@ -164,7 +158,15 @@ export function PlanContent({title, joint, parts, editor}: Pick<Props, 'title' |
           {custom && <Input.TextArea aria-label={`第${i+1}题自定义回答`} disabled={disabled} value={answer.customText} maxLength={1000}
             onChange={e=>update({id:d.id,customText:e.target.value})} />}
         </fieldset>
-      }) : view.questions.length ? <>{list(view.questions)}{editor && <div>旧方案没有预设选项。可在下方按题号补充，留空确认表示按现有假设继续。</div>}</> : '无待决事项')}
+      }) : view.questions.length ? <>{list(view.questions)}{editor && !decisionsOnly && <div>旧方案没有预设选项。可在下方按题号补充，留空确认表示按现有假设继续。</div>}</> : '无待决事项'
+  if (decisionsOnly) return <>{questions}</>
+  return <div style={{display:'grid',gridTemplateColumns:'minmax(0, 1fr)',gap:17,overflowWrap:'anywhere',lineHeight:1.7,whiteSpace:'pre-wrap'}}>
+      {section('需求理解', safeReviewText(need))}
+      {section('预期效果',list(view.effects.filter(effect => effect !== need)))}
+      {section('实施方案',view.steps.length ? list(view.steps) : (record.summary !== need && safeReviewText(record.summary)) || '详见原方案与技术实现详情。')}
+      {section('项目分工',parts.map(p=><div key={p.projectId}><Tag>{p.name}</Tag>{safeReviewText(p.assignment || p.pipeline.spec?.desiredBehavior || '本项目负责实施')}</div>))}
+      {section('当前假设',list(view.assumptions,'未记录假设'))}
+      {section('待决事项',questions)}
       {section('验收标准',list(view.criteria))}
       {section('影响范围及风险',list(view.risks,'未单列风险，请核对实施范围。'))}
       <details><summary style={{cursor:'pointer'}}>技术实现详情</summary>

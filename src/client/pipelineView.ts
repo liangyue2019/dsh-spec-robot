@@ -165,6 +165,12 @@ export function pendingJointDecisions(joint?: JointRun): Array<ReviewPlan['decis
   return decisions.length ? decisions : questions.map(question => ({ question }))
 }
 
+// 专用答题弹窗要求答完全部结构化题目；旧版文字题只接受非空补充。
+export function decisionInput(record: JointRun, values: DecisionAnswer[], note: string) {
+  if (!pendingJointDecisions(record).length) throw new Error('待选事项已变化，请刷新后重试。')
+  return reviewInput(record, values, note, !!record.review?.decisions.length)
+}
+
 export function reviewInput(record: ReviewRecord, values: DecisionAnswer[], note: string, confirm: boolean) {
   const items = record.review?.decisions ?? []
   const lines: string[] = []

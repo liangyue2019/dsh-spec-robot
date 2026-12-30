@@ -31,7 +31,7 @@ export default function JointPanel({ model, visible, busy, onSubmit }: {
 }) {
   const { token } = theme.useToken()
   const { id, joint, participants, names, block } = model
-  const [dialog, setDialog] = useState<{ action: JointAction; runId?: string; reviewKey: string }>()
+  const [dialog, setDialog] = useState<{ action: JointAction | 'decisions'; runId?: string; reviewKey: string }>()
   const reviewKey = JSON.stringify([id, joint?.runId, joint?.reviewVersion, participants.map(({ task }) =>
     [task.projectId, task.status, task.pipeline?.analysisId, task.pipeline?.status])])
   const parts = participants.flatMap(({ task, name }) => task.pipeline
@@ -41,7 +41,7 @@ export default function JointPanel({ model, visible, busy, onSubmit }: {
   const scope = `全部 ${names.length} 个项目：${names.join('、')}`
   const integration = joint?.integration
   const pending = pendingJointDecisions(joint)
-  const open = (action: JointAction) => {
+  const open = (action: JointAction | 'decisions') => {
     setError('')
     setDraft('')
     setDialog({ action, runId: joint?.runId, reviewKey })
@@ -72,22 +72,14 @@ export default function JointPanel({ model, visible, busy, onSubmit }: {
       {model.analyze && !joint && <Button size="small" disabled={busy} onClick={() => open('analyze')}>补充信息</Button>}
       {model.analyze && <Button size="small" type={joint ? 'default' : 'primary'} disabled={busy}
         onClick={() => joint ? open('analyze') : void execute('analyze')}>{joint ? '重新联合分析' : '联合分析'}</Button>}
+      {pending.length > 0 && <Button size="small" disabled={busy || !model.analyze}
+        onClick={() => open('decisions')}>待选事项（{pending.length}）</Button>}
       {status === 'planned' && <Button size="small" type="primary" disabled={busy || !model.fix} onClick={() => open('fix')}>确认联合方案</Button>}
       {model.publish && <Button size="small" type="primary" disabled={busy} onClick={() => open('publish')}>重试发布</Button>}
     </div>
     <div style={{ color: visible < names.length ? token.colorWarningText : token.colorTextSecondary }}>
       {visible < names.length && `当前只显示 ${visible} 项。`}联合操作涉及{scope}。
     </div>
-    {pending.length > 0 && <section aria-label="待决事项" style={{ display: 'grid', gap: 6, padding: '8px 12px',
-      background: token.colorFillAlter, borderRadius: token.borderRadius, lineHeight: 1.6 }}>
-      <div><b>待决事项（{pending.length}）</b>{model.fix && <span style={{ color: token.colorTextSecondary }}> 在「确认联合方案」中答复</span>}</div>
-      {pending.map((item, index) => <div key={index}>
-        <div>{index + 1}. {'required' in item && item.required && <Tag color="gold">必答</Tag>}{safeReviewText(item.question)}</div>
-        {'options' in item && <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 16px', marginTop: 4 }}>
-          {item.options.map((option, k) => <span key={k}>{safeReviewText(option.label)} {k === item.recommendedIndex && <Tag color="blue">推荐</Tag>}</span>)}
-        </div>}
-      </div>)}
-    </section>}
     {block && !active && status !== 'published' &&
       <div style={{ color: token.colorWarningText }}>{block}</div>}
     {model.testWarning && (!joint || status === 'planned') && <div style={{ color: token.colorWarningText }}>{model.testWarning}</div>}
@@ -127,20 +119,22 @@ export default function JointPanel({ model, visible, busy, onSubmit }: {
         </div>
       })}
     </details>}
-    {dialog?.action === 'fix' && (joint && model.fix && dialog.reviewKey === reviewKey && parts.length === participants.length
-      ? <PlanReview id={id} title={model.title} joint={joint} busy={busy} parts={parts}
+    {(dialog?.action === 'fix' || dialog?.action === 'decisions') && (joint &&
+      (dialog.action === 'decisions' ? model.analyze && pending.length > 0 : model.fix) &&
+      dialog.reviewKey === reviewKey && parts.length === participants.length
+      ? <PlanReview id={id} title={model.title} joint={joint} busy={busy} parts={parts} decisionsOnly={dialog.action === 'decisions'}
           error={error} testWarning={model.testWarning} allowAnalyze={model.analyze} onCancel={() => setDialog(undefined)} submit={async (fix, fields) => {
-            const body = jointBody(model, fix ? 'fix' : 'analyze', dialog.runId, fields.clarification)
+            const body = jointBody(model, dialog.action === 'fix' && fix ? 'fix' : 'analyze', dialog.runId, fields.clarification)
             await onSubmit({ ...body, ...fields })
             setDialog(undefined)
           }} />
       : <StaleReview busy={busy} onCancel={() => setDialog(undefined)} />)}
-    {dialog && dialog.action !== 'fix' && <Modal open centered title={`#${id} · ${title}`} onCancel={() => setDialog(undefined)}
+    {dialog && (dialog.action === 'analyze' || dialog.action === 'publish') && <Modal open centered title={`#${id} · ${title}`} onCancel={() => setDialog(undefined)}
       closable={!busy} maskClosable={!busy} keyboard={!busy} styles={{ body: { maxHeight: '60vh', overflowY: 'auto', overflowWrap: 'anywhere' } }}
       footer={<Space wrap>
         <Button disabled={busy} onClick={() => setDialog(undefined)}>取消</Button>
         <Button type="primary" loading={busy} disabled={busy || !model[dialog.action] || dialog.runId !== joint?.runId}
-          onClick={() => void execute(dialog.action, dialog.runId, draft)}>
+          onClick={() => void execute(dialog.action === 'publish' ? 'publish' : 'analyze', dialog.runId, draft)}>
           {dialog.action === 'publish' ? '确认重试发布' : joint ? '确认重新分析' : '开始联合分析'}
         </Button>
       </Space>}>

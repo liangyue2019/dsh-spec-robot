@@ -1371,7 +1371,7 @@ check('022 业务审阅兼容历史内容，三题需独立选择且绑定当前
   assert.throws(()=>view.reviewInput({reviewVersion:'v',review:{decisions:[{...decisions[0],recommendedIndex:9}]}},[], '',false))
 })
 
-check('联合待决事项在折叠区外显示，结构化题目优先，旧题兼容，确认后不再提示', () => {
+check('联合待选事项按钮打开专用弹窗，结构化题目优先，旧题兼容，确认后隐藏', () => {
   const question = '是否允许隐藏全部七个业务列？'
   const decision = { id: 'Q1', question, required: true, options: [{label:'至少保留一个业务列'}, {label:'全部隐藏'}], recommendedIndex: 0 }
   const joint = {runId:'current', status:'planned', review:{decisions:[decision]}, questions:[question]}
@@ -1382,7 +1382,23 @@ check('联合待决事项在折叠区外显示，结构化题目优先，旧题�
     assert.deepEqual(view.pendingJointDecisions({...joint, status}), [])
   }
   const panel = readFileSync(new URL('../src/client/JointPanel.tsx', import.meta.url), 'utf8')
-  assert.match(panel.slice(0, panel.indexOf('<details')), /待决事项.*pending\.length/)
+  assert.match(panel.slice(0, panel.indexOf('<details')), /open\('decisions'\).*待选事项（\{pending.length\}）/)
+  assert.ok(!panel.includes('pending.map('))
+})
+
+check('待选事项提交只生成重分析请求，须答完必答，拒绝旧轮和空文字题', () => {
+  const joint = {runId:'current', status:'planned', reviewVersion:'v2', review:{decisions:['Q1','Q2'].map(id =>
+    ({id, question:id, required:true, options:[{label:'保留'},{label:'隐藏'}],recommendedIndex:0}))}}
+  const answers = [{id:'Q1',choiceIndex:1},{id:'Q2',customText:'仅此页面'}]
+  assert.throws(() => view.decisionInput(joint, answers.slice(0,1), '补充'), /第 2 题/)
+  const fields = view.decisionInput(joint, answers, ' 补充 ').fields
+  const model = {id:14,joint,analyze:true,fix:false}
+  assert.deepEqual({...view.jointBody(model,'analyze','current'),...fields},
+    {id:14,action:'analyze',runId:'current',reviewVersion:'v2',decisions:answers,clarification:'补充'})
+  assert.throws(() => view.jointBody(model,'analyze','old'))
+  const legacy = {runId:'current',status:'planned',questions:['保留？']}
+  assert.throws(() => view.decisionInput(legacy, [], ' '))
+  assert.deepEqual(view.decisionInput(legacy, [], '保留').fields, {clarification:'保留'})
 })
 
 check('022 联合卡片与弹窗共享业务正文，预览不再平铺接口约定', () => {

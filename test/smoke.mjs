@@ -5600,6 +5600,17 @@ async function withJoint(run) {
   } finally { h.cleanup() }
 }
 
+check('022 待选事项提交后将选择送入新联合分析，不启动修复', () => withJoint(async ({ h,joint,leads,analyze,pushed }) => {
+  const runId = await analyze(false, {}, sampleReview)
+  const decision = sampleReview.decisions[0]
+  const next = await analyze(false, {runId, reviewVersion:joint().reviewVersion, decisions:[{id:decision.id,choiceIndex:1}]})
+  assert.notEqual(next, runId)
+  assert.ok(h.controller.prompts.find(p => p.sessionId === leads.get('analysis').sessionId).text.includes(decision.options[1].label))
+  assert.equal(joint().status,'planned')
+  assert.equal(leads.has('fix'),false)
+  assert.equal(pushed(),'')
+}))
+
 check('022 重置后联合分析沿用工作区，旧轮与缺答被拒绝，自定义回答进入新协调会话', () => withJoint(async ({ h,joint,leads,post,lead,analyze }) => {
   const b=h.readBoard()
   b.issues[0].jointHistory={round:1,workspaceId:'joint-workspace',previousSessions:['prior']}
