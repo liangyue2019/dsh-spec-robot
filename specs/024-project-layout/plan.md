@@ -13,5 +13,5 @@ Node 22 ESM 与 Git Worktree；React、TypeScript、Ant Design，DSH 公开服�
 
 ## Project Structure
 - [选型](research.md)、[数据模型](data-model.md)、[接口](contracts/layout.md)、[验收](quickstart.md)。
-- `projectLayout.js` 集中路径和归属检查；`projects.js` 管理策略与迁移；`index.js` 连接缓存、工作副本与只读会话；`package.json` 包含运行模块。
+- `projectLayout.js` 集中路径和归属检查；`projects.js` 管理策略与迁移；`index.js` 在环境会话投递前通过宿主 `permissionPresets` 设置并回读 `auto`；`package.json` 包含运行模块。
 - `src/client` 展示独占目录与旧版迁移确认，环境咨询使用项目身份；`test/` 覆盖两版、冲突、历史保留和会话；同步说明及 `dist/client.js`。

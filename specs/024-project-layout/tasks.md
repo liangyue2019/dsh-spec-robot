@@ -11,7 +11,8 @@
 - [X] T003 [P] [US1] 在 `test/smoke.mjs` 覆盖新布局、默认隔离、项目咨询首条消息、真实工作路径与复用。
 - [X] T004 [P] [US1] 在 `src/client/ProjectEditor.tsx` 和 `src/client/configModel.ts` 依据已保存项目发起咨询，更新 `test/settings-model.mjs`。
 - [X] T005 [US1] 在 `projects.js` 保存新项目策略，按 [data-model.md](data-model.md) 约束 `Policy.layoutVersion` 与 `Policy.codePath`，拒绝冲突和未知非空根。
-- [X] T006 [US1] 在 `index.js` 统一接入缓存、问题副本、环境目录及常驻源码，按保存项目投递简明只读任务，不重置已有源码。
+- [X] T006 [US1] 在 `index.js` 统一接入缓存、问题副本、环境目录及常驻源码，按保存项目投递简明任务，不重置已有源码。
+- [X] T006a [US1] 仅为「搭建测试环境」新会话选择自动审查，同步编辑器说明，覆盖权限失败时不投递的情形。
 
 ## Phase 4: US2 安全过渡（P1）
 独立验收：旧绑定照常工作，单独确认后未来新任务使用新空根，历史路径和提交不变；错误输入无覆盖。

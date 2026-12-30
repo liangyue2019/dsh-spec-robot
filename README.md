@@ -155,7 +155,7 @@ https://github.com/liangyue2019/dsh-spec-robot.git
 
 ### 搭建测试环境
 
-在项目编辑器填写本地 Git 根目录或远程地址，按需指定基线分支。点击测试命令旁的 **搭建测试环境**，无需先填测试命令。插件会打开项目工作区内可修改的会话；Agent 先读取 README、依赖、启动配置和已有测试环境说明，先给方案并等待确认。测试环境说明文档放在 `project/.specify/memory/test-environment.md`，本地环境搭建和启动文件放在 `environment` 目录，并在说明文档中记录文件位置和操作方法。
+在项目编辑器保存本地 Git 根目录或远程地址，按需指定基线分支。点击测试命令旁的 **搭建测试环境**，无需先填测试命令。插件在项目布局根目录新建「自动审查」会话；若预设不可用或未生效，不发送请求。Agent 先读取项目材料并给出方案，等待确认后再执行。搭建和启动文件放在 `environment` 目录，完整说明写入 `environment/README.md`。仅当 `project/.specify` 已存在时，另在 `project/.specify/memory/test-environment.md` 写入指向完整说明的索引。
 
 新会话的工作区覆盖项目布局根目录，既能读取 `project` 常驻源码，也能在 `environment` 下创建搭建文件。项目工作区与问题修复副本相互独立。
 

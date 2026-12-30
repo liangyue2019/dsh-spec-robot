@@ -1874,9 +1874,12 @@ export function apply(ctx, rawConfig) {
       if (!project || project.archived) throw new RequestError('项目不存在或已归档。', 404)
       if (!sourceOf(project.autoFix)) throw new RequestError('请先配置并保存项目仓库。')
       const controller = ctx.get?.('sessionController')
-      const policy = ctx.get?.('sandboxPolicy')
-      if (!controller?.create || !controller.resolveAgent || !controller.prompt || !policy?.resolve) {
-        return send(503, { error: '只读会话服务未就绪，请检查宿主后重试。' })
+      const presets = ctx.get?.('permissionPresets')
+      if (!controller?.create || !controller.resolveAgent || !controller.prompt) {
+        return send(503, { error: '会话服务未就绪，请检查宿主后重试。' })
+      }
+      if (!presets?.set || !presets.current) {
+        return send(503, { error: '自动审查权限服务未就绪，请检查宿主后重试。' })
       }
       const storePath = issueStorePath()
       const key = operationKey('environment', projectId)
@@ -1899,19 +1902,16 @@ export function apply(ctx, rawConfig) {
       const label = safeModelText(project.name).replace(/[\r\n]/g, ' ').trim() || '项目'
       const text = [
         `请为当前项目「${label}」搭建本地测试环境。`,
-        '1. 读取项目 README、依赖、启动配置和已有测试环境说明。',
+        '1. 读取项目 README、依赖、启动配置和 environment/README.md。',
         '2. 先给出测试环境搭建方案，等待用户确认后再执行。',
-        '3. 生成的测试环境说明文档放在 project/.specify/memory/test-environment.md。',
-        '4. 本地环境搭建、启动文件放在 environment 目录；测试环境说明文档中说明这些文件的位置和如何操作。',
+        '3. 完整测试环境说明文档放在 environment/README.md。若 project/.specify 目录已存在（项目启用了 SDD），再新增 project/.specify/memory/test-environment.md，并在其中指明参照 environment/README.md；没有 .specify 时不要创建该索引文档。',
+        '4. 本地环境搭建和启动文件放在 environment 目录；在 environment/README.md 说明这些文件的位置和如何操作。',
       ].join('\n')
       failure = '无法创建测试环境方案会话，请检查宿主会话服务。'
       const workspace = await environmentWorkspace(workspaceCwd, label)
       const { sessionId } = await controller.create(workspace ? { workspaceId: workspace.id } : { cwd: workspaceCwd })
       if (typeof sessionId !== 'string' || !sessionId) return send(502, { error: failure })
-      failure = '无法确认新会话工作区写入策略，未投递请求。'
       const { agent } = await controller.resolveAgent(sessionId)
-      agent.session.append('sandbox/mode', { mode: 'workspace-write' })
-      if ((await policy.resolve({ session: agent.session })).mode !== 'workspace-write') return send(503, { error: failure })
       if (!agent.session.header?.cwd || relative(workspaceCwd, agent.session.header.cwd)) throw new RequestError('会话目录与项目工作区不一致，未投递请求。', 409)
       failure = '无法设置项目会话标题，未投递请求。'
       const title = `[${label}] 测试环境搭建`
@@ -1920,6 +1920,9 @@ export function apply(ctx, rawConfig) {
       checkProject()
       workspace?.verify(sessionId)
       if (res.destroyed) return
+      failure = '无法为新会话启用「自动审查」，请检查宿主的自动审查设置。未投递请求。'
+      presets.set(agent.session, 'auto')
+      if (presets.current(agent.session) !== 'auto') return send(503, { error: failure })
       failure = `会话 ${sessionId} 已创建，但方案请求投递未确认，请先检查会话。`
       await controller.prompt({ requestId: randomUUID(), sessionId, mode: 'queue', content: [{ type: 'text', text }] }, new AbortController().signal)
       send(200, { sessionId })

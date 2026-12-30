@@ -299,33 +299,37 @@ check('024 环境咨询绑定保存项目与常驻源码，保护本地改动、
     const { projects: [, project] } = await f.projects({ action: 'create', name: 'Gfast-Ui', autoFix })
     const body = { projectId: project.id }
     const calls = []
-    let mode, workspace, title
-    const session = { header: { cwd: projectPath }, append(event, data) { assert.equal(event, 'sandbox/mode'); mode = data.mode } }
+    let workspace, title
+    const sessions = new Map()
     const registry = {
       findByMainDirectory: () => workspace ? [workspace] : [],
       create(cwd, label) {
-        assert.equal(cwd, projectPath)
+        assert.equal(cwd, codePath)
         return workspace = { id: 'ws', title: label, sessionIds: [], defaultEnvironmentId: 'env',
-          getSessionHeaders() { return this.sessionIds.map(() => session.header) } }
+          getSessionHeaders() { return this.sessionIds.map(id => sessions.get(id).header) } }
       },
       get: id => id === 'ws' ? workspace : undefined,
       resolveBySession: id => workspace.sessionIds.includes(id) ? workspace : undefined,
-      environments: { get: () => ({ resources: [{ kind: 'dir', path: projectPath }] }) },
+      environments: { get: () => ({ resources: [{ kind: 'dir', path: codePath }] }) },
     }
     const controller = {
       create({ workspaceId }) {
         assert.equal(workspaceId, workspace.id)
         const sessionId = `s${workspace.sessionIds.length + 1}`
+        sessions.set(sessionId, { id: sessionId, header: { cwd: codePath }, preset: 'workspace-write' })
         workspace.sessionIds.push(sessionId)
         return { sessionId }
       },
       rename(request) { title = request.title },
-      resolveAgent() { return { agent: { session } } },
-      prompt(payload) { assert.equal(mode, 'read-only'); calls.push(payload) },
+      resolveAgent(id) { return { agent: { session: sessions.get(id) } } },
+      prompt(payload) { assert.equal(sessions.get(payload.sessionId).preset, 'auto'); calls.push(payload) },
     }
-    const policy = { resolve: () => ({ mode }) }
+    const presets = {
+      set(session, name) { session.preset = name },
+      current(session) { return session.preset },
+    }
     const get = f.ctx.get
-    f.ctx.get = key => ({ sessionController: controller, sandboxPolicy: policy, workspaceRegistry: registry })[key] ?? get?.(key)
+    f.ctx.get = key => ({ sessionController: controller, permissionPresets: presets, workspaceRegistry: registry })[key] ?? get?.(key)
     assert.equal((await f.request(endpoint)).status, 405)
     assert.equal((await f.request(endpoint, {})).status, 400)
     assert.equal((await f.request(endpoint, { ...body, localPath: repo.work })).status, 400)
@@ -344,13 +348,14 @@ check('024 环境咨询绑定保存项目与常驻源码，保护本地改动、
     assert.equal(calls[0].sessionId, 's1')
     const prompt = calls[0].content[0].text
     assert.match(prompt, /Gfast-Ui/)
-    assert.match(prompt, /README/)
-    assert.match(prompt, /Docker/)
-    assert.match(prompt, /test-environment\.md/)
+    assert.match(prompt, /读取项目 README、依赖、启动配置和 environment\/README\.md/)
+    assert.match(prompt, /先给出测试环境搭建方案，等待用户确认后再执行/)
+    assert.match(prompt, /若 project\/\.specify 目录已存在.*test-environment\.md.*参照 environment\/README\.md/)
+    assert.match(prompt, /搭建和启动文件放在 environment 目录/)
     assert.doesNotMatch(prompt, /ignored-command|test repo|fixture-document-marker|"evidence"/)
     writeFileSync(join(projectPath, 'README.md'), '用户修改')
     assert.equal((await f.request(endpoint, body)).status, 200)
-    assert.match(calls[1].content[0].text, /本地改动/)
+    assert.equal(calls[1].content[0].text, prompt)
     assert.equal(readFileSync(join(projectPath, 'README.md'), 'utf8'), '用户修改')
     workspace.title = '用户自定义工作区'
     assert.equal((await f.request(endpoint, body)).status, 409)
@@ -361,8 +366,12 @@ check('024 环境咨询绑定保存项目与常驻源码，保护本地改动、
     const failed = await f.request(endpoint, body)
     assert.match(failed.response.error, /投递/)
     assert.doesNotMatch(failed.response.error, /fixture-document-marker/)
-    policy.resolve = () => ({ mode: 'workspace-write' })
-    assert.match((await f.request(endpoint, body)).response.error, /只读/)
+    controller.prompt = payload => calls.push(payload)
+    presets.current = () => 'workspace-write'
+    assert.match((await f.request(endpoint, body)).response.error, /自动审查/)
+    presets.set = () => { throw Error('auto unavailable') }
+    assert.match((await f.request(endpoint, body)).response.error, /自动审查/)
+    assert.equal(calls.length, 2)
     gitSync(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'new baseline'], repo.work)
     assert.match((await f.request(endpoint, body)).response.error, /基线/)
     assert.equal(gitSync(['rev-parse', 'HEAD'], projectPath), repo.baseSha)

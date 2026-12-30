@@ -271,7 +271,7 @@ export default function ProjectEditor({ project, bots, botError, state, busy: sa
             style={{ width: '100%' }} onChange={value => update({ testTimeoutSec: value ?? 0 })} /></label>
         </div>
         {sessionError && <Alert type="error" role="alert" message={sessionError} style={{ overflowWrap: 'anywhere' }} />}
-        <div style={muted} role="status">{opening ? '正在准备项目源码和只读会话，停止等待不会撤销已创建的会话。' : sessionHint || '在常驻项目源码中打开只读会话，检查本机工具并给出搭建方案，不会自动安装。'}</div>
+        <div style={muted} role="status">{opening ? '正在准备项目源码和「自动审查」会话，停止等待不会撤销已创建的会话。' : sessionHint || '在项目工作区新建「自动审查」会话，先给出搭建方案，等你确认后再执行。'}</div>
         {fix.enabled && <div style={muted}>自动分析只读，智能归属的问题需手动分析。修复需手动触发。仅填写可信命令；留空时最多部分验证，发布前需人工确认。</div>}
         <div style={field}>发布方式<Select aria-label="发布方式" disabled={busy || !fix.enabled || !repoUrl} value={fix.prMode} onChange={prMode => update({ prMode })}
           options={[{ value: 'compare-link', label: '推送并生成比对链接' }, { value: 'api', label: 'GitHub API 创建 PR' },
